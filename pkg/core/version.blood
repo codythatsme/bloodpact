@@ -1,6 +1,6 @@
 namespace core
 
-/// This program's version. The first one that knew other machines is 0.2.0.
+/// This program's version.
 pub const VERSION: str = "0.3.0"
 
 /// Where its instructions and new versions are.
@@ -26,5 +26,5 @@ priv fn older(machine: str, host: str) -> Option<Side> {
     .None
 }
 
-/// The `i`th number of a version such as "0.2.0". What isn't one counts as 0.
+/// The `i`th number of a version such as "1.2.3". What isn't one counts as 0.
 priv fn part(parts: Vec<str>, i: u64) -> u64 { if i < parts.len() { std.num.parse_u64(parts[i]) ?? 0 } else { 0 } }

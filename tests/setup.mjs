@@ -1,4 +1,4 @@
-// `host setup`, `go-back` and `uninstall` on made-up Macs: the test build with its real installer inside, in a real terminal, with a real service.
+// `host setup` and `host uninstall` on made-up Macs: the test build with its real installer inside, in a real terminal, with a real service.
 //   node tests/setup.mjs             everything
 //   node tests/setup.mjs TEXT        only the groups with TEXT in their name. TRIAL=PATH uses that test build instead of a fresh one,
 //                                    and SCREEN=1 shows what a person sees
@@ -125,19 +125,18 @@ async function newMac() {
   const genuine = op.replace('base=Path(__file__).resolve().parent; state=str(base/"state")', `base=Path(${J(to('/vault'))}); state=${J(to(STATE))}`); assert.notEqual(genuine, op); write('/apps/op', genuine, 0o755); write('/genuine', genuine);
   m.vaults = (...names) => write('/vault/vaults.json', J(names.map((name, i) => ({id: i ? String(i).repeat(26) : account, name})))); m.vaults('Agents'); write('/vault/items.json', J([item('Demo', pw, ['https://demo.example'])])); write('/titled', '  Zoë\u2019s \u202eBox \u0406\u3164 工 🎉 '); write('/stopping', '.7');
 
-  /** Version 0.N.0 of the program. The same number and `build` is the same program. `serve` is what it runs as the service instead. */
-  m.version = (n, {serve, build = ''} = {}) => {
-    const file = `/release-${n}${build}/vault-approval`, set = `/set-${n}${build}.json`, said = `vault-approval 0.${n}.0`, env = mac ? {DYLD_INSERT_LIBRARIES: library, TEST_ROOT: ca + '/root.pem', TEST_HERE: `${NAME}:${outside}:127.0.0.1,${OWN}:${outside}:127.0.0.1`} : {};
+  /** The Nth version of the program. The same number is the same program. `serve` is what it runs as the service instead. */
+  m.version = (n, {serve} = {}) => {
+    const file = `/release-${n}/vault-approval`, set = `/set-${n}.json`, env = mac ? {DYLD_INSERT_LIBRARIES: library, TEST_ROOT: ca + '/root.pem', TEST_HERE: `${NAME}:${outside}:127.0.0.1,${OWN}:${outside}:127.0.0.1`} : {};
     write(set, J({root: to(ROOT), state: to(STATE), service_uid: uid, root_uid: uid, op: to(ROOT) + '/op', lifetime_ms: 180000, gap_ms: 0, pasteboard: `${label}.test.${process.pid}`, home: to('/home'),
       mac: {plist: to(PLIST), client: to(CLIENT), lock: to('/private/var'), path: `${to('/bin')}:/usr/bin:/bin`, program: to(file), port, outside}})); fs.mkdirSync(path.dirname(to(file)), {recursive: true});
-    if (!mac) return write(file, `#!/bin/bash\n# ${n}${build}\n[ "$1" = --version ] && echo ${said} && exit\n${serve ? `[ "$2" = serve ] && exec ${serve.map(x => `'${x}'`).join(' ')}\n` : ''}exec ${trial} ${to(set)} "$@"\n`, 0o755), file;
+    if (!mac) return write(file, `#!/bin/bash\n# ${n}\n${serve ? `[ "$2" = serve ] && exec ${serve.map(x => `'${x}'`).join(' ')}\n` : ''}exec ${trial} ${to(set)} "$@"\n`, 0o755), file;
     // Signed as the real one is, so this also shows that it runs that way.
     const list = a => `{${a.map(x => J(x) + ', ').join('')}NULL}`;
     fs.writeFileSync(to(file) + '.c', `#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>
 int main(int n, char **a) {
   char *all[99], *command[] = ${list([trial, to(set)])}, *serve[] = ${list(serve ?? [trial, to(set)])}, **from = n > 2 && !strcmp(a[2], "serve") ? serve : command; int k = 0;
-  if (n > 1 && !strcmp(a[1], "--version")) return puts(${J(said)}) < 0;
-  ${Object.entries({...env, VERSION: n + build}).map(([k, v]) => `setenv(${J(k)}, ${J(v)}, 1);`).join(' ')}
+  ${Object.entries({...env, VERSION: String(n)}).map(([k, v]) => `setenv(${J(k)}, ${J(v)}, 1);`).join(' ')}
   while (from[k]) { all[k] = from[k]; k++; }
   for (int i = 1; i <= n; i++) all[k++] = a[i];
   execv(all[0], all); return 126;
@@ -168,8 +167,8 @@ int main(int n, char **a) {
   m.kill = (all = true) => { const pid = terminal(); if (pid > 1) try { process.kill(all ? -pid : pid, 'SIGKILL'); } catch { } };
   m.command = (args, input = '') => new Promise(res => { const p = spawn(to(CLIENT), args, {cwd: to('/home'), env: {PATH: '/usr/bin:/bin'}}), all = []; p.stdin.on('error', () => {}); p.stdin.end(input); for (const s of [p.stdout, p.stderr]) s.on('data', d => all.push(d)); p.on('close', () => res(String(Buffer.concat(all)).trim())); });
   m.works = async () => { assert.equal((await m.command(['status'])).split('\n')[0], 'ready'); assert.match(await m.command(['list']), /^"Demo"  login/, 'it can\'t read the vault'); };
-  /** Every installed file with its permissions, without the socket, the log and, unless asked for, what is kept of an earlier version. */
-  m.files = (...more) => Object.fromEntries(['/Library', '/private', '/usr'].flatMap(d => fs.readdirSync(to(d), {recursive: true}).map(f => `${d}/${f}`)).filter(f => !/\/run\b|\.log$|\/op\//.test(f) && (more.includes('previous') || !f.includes('/previous')))
+  /** Every installed file with its permissions, without the socket and the log. */
+  m.files = () => Object.fromEntries(['/Library', '/private', '/usr'].flatMap(d => fs.readdirSync(to(d), {recursive: true}).map(f => `${d}/${f}`)).filter(f => !/\/run\b|\.log$|\/op\//.test(f))
     .sort().map(f => { const s = fs.statSync(to(f)); return [f, (s.mode & 0o777).toString(8) + ' ' + (s.isFile() ? sha(read(f)).toString('hex').slice(0, 16) : 'folder')]; }));
 
   /** A phone at `address`. It scans the square, or types the code, and says yes to what is waiting. */
@@ -194,12 +193,12 @@ const when = async test => { for (const end = Date.now() + 150000; !test(); awai
 const count = (m, what) => m.calls().filter(c => c.startsWith(what)).length, next = (m, what) => { const n = count(m, what); return when(() => count(m, what) > n); };
 /** Runs it, and expects that the running service never noticed and that no file is different. */
 async function untouched(m, program, args, ...said) {
-  const files = m.files('previous'), pid = m.pid(), n = count(m, 'launchctl'); refused(await m.run(program, args), ...said); assert.deepEqual(m.files('previous'), files); assert.equal(m.pid(), pid); assert.equal(count(m, 'launchctl'), n, 'it touched the service');
+  const files = m.files(), pid = m.pid(), n = count(m, 'launchctl'); refused(await m.run(program, args), ...said); assert.deepEqual(m.files(), files); assert.equal(m.pid(), pid); assert.equal(count(m, 'launchctl'), n, 'it touched the service');
 }
 /** Runs it so that it doesn't work, and expects everything as it was. */
 async function undone(m, program, args, {during, unheard} = {}) {
-  const files = m.files('previous'), r = await m.run(program, args, [], {during}); if (!unheard) { assert.notEqual(r.code, 0, r.out); assert(r.out.includes('What was here before is back, and answers: ready'), r.out); }
-  assert.deepEqual(m.files('previous'), files); await m.works(); return r;
+  const files = m.files(), r = await m.run(program, args, [], {during}); if (!unheard) { assert.notEqual(r.code, 0, r.out); assert(r.out.includes('What was here before is back, and answers: ready'), r.out); }
+  assert.deepEqual(m.files(), files); await m.works(); return r;
 }
 /** Ctrl-C until it ends. */
 const ctrlC = async (type, p) => { while (p.exitCode === null && p.signalCode === null) { type('\x03'); await sleep(500); } };
@@ -219,7 +218,7 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     m.vaults('Agents', 'Work'); m.write('/clipboard', token); const first = await m.run(a, ['setup'], [['Quit your agents first', ''], ['Return to use it', '\n'], ['Waiting for the phone', x => me.enroll(x)], ['Waiting for approval', () => me.yes()], ['approved\n', ''],
       [PROMPT, '\n'], ['Nothing was typed', ''], [PROMPT, 'hunter2\n'], ['which starts with ops_', ''], [PROMPT, wrong + '\n'], ['1Password didn\'t accept that token', ''], [PROMPT, token + '\n'], ['opens Agents and Work', () => m.vaults('Agents')], [PROMPT, token + '\n'], ['The token opens the vault "Agents" and nothing else', ''], ['Your clipboard is empty again', ''], ['Nothing rings your phone yet', '']]);
     assert.equal(String(m.read('/clipboard')), '');
-    done(first, m.address + ' leads to this Mac.', 'Ready.'); await m.works(); const files = m.files('previous'); assert.deepEqual(Object.keys(files).filter(f => f.startsWith(ROOT)), installed); assert.equal(files[ROOT + '/vault-approval'].split(' ')[1], files[CLIENT].split(' ')[1]);
+    done(first, m.address + ' leads to this Mac.', 'Ready.'); await m.works(); const files = m.files(); assert.deepEqual(Object.keys(files).filter(f => f.startsWith(ROOT)), installed); assert.equal(files[ROOT + '/vault-approval'].split(' ')[1], files[CLIENT].split(' ')[1]);
     assert.deepEqual([ROOT, path.dirname(ROOT), path.dirname(CLIENT), CLIENT, PLIST, STATE, ...['vault-approval', 'op', 'config.json', 'wrapping.key'].map(f => `${ROOT}/${f}`), ...['account.sealed', 'passkeys.json'].map(f => `${STATE}/${f}`)].map(f => files[f].split(' ')[0]), ['755', '755', '755', '755', '644', '711', '750', '750', '640', '640', '600', '600']);
     // Root owns everything that decides, and the service can only read it. In the service's own folder, root changes nothing: it would follow a link there.
     const calls = m.calls(), of = (owner, group, mode, file) => assert(calls.some(c => c.startsWith('install ') && c.includes(`-o ${owner} -g ${group}`) && c.includes(`-m ${mode}`) && c.split(' ').includes(m.to(file))), `${file} isn't ${owner}:${group} ${mode}`);
@@ -231,19 +230,19 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     assert(calls.some(c => c.startsWith(`sudo -H -u #${uid} /usr/bin/env TAILSCALE_BE_CLI=1 ${m.to('/apps/tailscale')} serve --bg --https=${m.outside} `))); assert.equal(count(m, 'tailscale'), calls.filter(c => c.startsWith('sudo -H') && c.includes('/apps/tailscale')).length);
 
     // Again: nothing to do, and nothing is done.
-    const pid = m.pid(); m.write(PLIST, m.read(PLIST), 0o644); done(await m.run(CLIENT, ['setup']), 'Installed already', 'Ready.'); assert.equal(m.pid(), pid); assert.deepEqual(m.files('previous'), files); assert.equal(count(m, 'tailscale serve'), 1);
+    const pid = m.pid(); m.write(PLIST, m.read(PLIST), 0o644); done(await m.run(CLIENT, ['setup']), 'Installed already', 'Ready.'); assert.equal(m.pid(), pid); assert.deepEqual(m.files(), files); assert.equal(count(m, 'tailscale serve'), 1);
     fs.chmodSync(m.to(STATE + '/vault-approval.log'), 0o644); done(await m.run(CLIENT, ['setup'])); assert.equal(fs.statSync(m.to(STATE + '/vault-approval.log')).mode & 0o777, 0o600);
-    refused(await m.run(CLIENT, ['go-back']), 'no earlier version'); for (const what of ['setup', 'uninstall']) refused(await m.run(CLIENT, [what], [], {owner: uid + 1}), 'Another account on this Mac set this up: ann.'); assert(m.launched());
-    done(await m.run(CLIENT, ['uninstall']), 'removed', 'Revoke its service account', `${m.to('/apps/tailscale')} serve --https=${m.outside} off`); assert(!m.launched()); assert.deepEqual(Object.keys(m.files('previous')).filter(f => f.includes('vault-approval')), []); assert.deepEqual(fs.readdirSync(m.to('/users')), []);
+    for (const what of ['setup', 'uninstall']) refused(await m.run(CLIENT, [what], [], {owner: uid + 1}), 'Another account on this Mac set this up: ann.'); assert(m.launched());
+    done(await m.run(CLIENT, ['uninstall']), 'removed', 'Revoke its service account', `${m.to('/apps/tailscale')} serve --https=${m.outside} off`); assert(!m.launched()); assert.deepEqual(Object.keys(m.files()).filter(f => f.includes('vault-approval')), []); assert.deepEqual(fs.readdirSync(m.to('/users')), []);
     refused(await m.run(a, ['uninstall']), 'nothing to remove'); await m.setUp(m.version(2));
     // Over SSH macOS may refuse to remove a user. Everything else is gone, and the person hears what is left, also when setting up again.
-    const remove = 'sudo dscl . -delete /Users/_vaultapproval'; m.write('/remote', ''); done(await m.run(CLIENT, ['uninstall']), 'removed', 'hidden user is left', remove, 'Revoke its service account'); assert.deepEqual(Object.keys(m.files('previous')).filter(f => f.includes('vault-approval')), []);
+    const remove = 'sudo dscl . -delete /Users/_vaultapproval'; m.write('/remote', ''); done(await m.run(CLIENT, ['uninstall']), 'removed', 'hidden user is left', remove, 'Revoke its service account'); assert.deepEqual(Object.keys(m.files()).filter(f => f.includes('vault-approval')), []);
     refused(await m.run(a, ['setup'], [['Return to use it', '\n']]), 'in use already', remove); for (const f of fs.readdirSync(m.to('/users'))) fs.rmSync(m.to('/users/' + f)); fs.rmSync(m.to('/remote')); await m.setUp(a);
     // Cut off just after the user was removed, or while the user was made: it can be run again.
     fs.rmSync(m.to('/users/Users:_vaultapproval')); done(await m.run(CLIENT, ['uninstall']), 'removed'); assert.deepEqual(fs.readdirSync(m.to('/users')), []); await m.setUp(a);
     // Cut off in the middle of the last step, when what says whose folder it is has gone already. Both commands go on from there.
     const half = async () => { m.write('/bin/rm', '#!/bin/sh\nif [ "$1" = -rf ] && [ -f "$2/installed" ]; then /bin/rm "$2/installed"; kill -9 $PPID; exit; fi\nexec /bin/rm "$@"\n', 0o755); assert.notEqual((await m.run(CLIENT, ['uninstall'])).code, 0); fs.rmSync(m.to('/bin/rm')); assert(!m.read(CLIENT)); };
-    await half(); done(await m.run(a, ['uninstall']), 'removed'); assert.deepEqual(Object.keys(m.files('previous')).filter(f => f.includes('vault-approval')), []); await m.setUp(a); await half(); await m.setUp(a);
+    await half(); done(await m.run(a, ['uninstall']), 'removed'); assert.deepEqual(Object.keys(m.files()).filter(f => f.includes('vault-approval')), []); await m.setUp(a); await half(); await m.setUp(a);
   }),
 
   group('what a person can run into: each says what to do, and the same command carries on', async m => {
@@ -271,10 +270,10 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
 
   group('settings can be changed with a file, a bad one changes nothing, and another address needs the phone again', async m => {
     const {me} = await m.setUp(m.version(1)), before = m.config(), change = (what, meet = []) => { m.write('/home/c.json', typeof what === 'string' ? what : J(what)); return m.run(CLIENT, ['setup', '--change', 'c.json'], meet.length ? [['Return goes on', '\n'], ...meet] : []); };
-    const files = m.files('previous'), pid = m.pid(); for (const [what, said] of [[{token: 'x'}, '"token" in it, which isn\'t a setting'], [{uid: 501}, '"uid"'], ['{“notify”: null}', 'curly'], ['[]', 'JSON object'], [{notify: {url: 'http://10.0.0.5/x'}}, '"notify" can\'t be used'], [{notify: 'https://a.example/x'}, '"notify" can\'t be used'], [{notify: {url: 'https://a.example', header: {}}}, '"notify" can\'t be used'], [{notify: {url: 'https://a.example', body: {a: '{{titel}}'}}}, '"notify"'], [{origin: 'http://a.example'}, 'can\'t be used'], [{origin: 'https://10.0.0.5'}, 'not a number'], [{port: 80}, 'can\'t be used'], [{name: '...'}, 'can\'t be used'], [{pins: {'a.example': 'x'}}, 'can\'t be used']]) refused(await change(what), said, 'nothing was changed');
-    refused(await m.run(CLIENT, ['setup', '--change', 'nowhere.json']), 'nowhere.json'); assert.deepEqual(m.files('previous'), files); assert.equal(m.pid(), pid);
+    const files = m.files(), pid = m.pid(); for (const [what, said] of [[{token: 'x'}, '"token" in it, which isn\'t a setting'], [{uid: 501}, '"uid"'], ['{“notify”: null}', 'curly'], ['[]', 'JSON object'], [{notify: {url: 'http://10.0.0.5/x'}}, '"notify" can\'t be used'], [{notify: 'https://a.example/x'}, '"notify" can\'t be used'], [{notify: {url: 'https://a.example', header: {}}}, '"notify" can\'t be used'], [{notify: {url: 'https://a.example', body: {a: '{{titel}}'}}}, '"notify"'], [{origin: 'http://a.example'}, 'can\'t be used'], [{origin: 'https://10.0.0.5'}, 'not a number'], [{port: 80}, 'can\'t be used'], [{name: '...'}, 'can\'t be used'], [{pins: {'a.example': 'x'}}, 'can\'t be used']]) refused(await change(what), said, 'nothing was changed');
+    refused(await m.run(CLIENT, ['setup', '--change', 'nowhere.json']), 'nowhere.json'); assert.deepEqual(m.files(), files); assert.equal(m.pid(), pid);
     // The file may not say what a person thinks it does, so they see it first. It never shows a key.
-    const looked = await m.run(CLIENT, ['setup', '--change', (m.write('/home/c.json', J({notify, pins: {'a.example:443': 'cd'.repeat(32)}})), 'c.json')], [[`notify: "${notify.url}"\n    it was: nothing`, ''], ['pins: {"a.example:443":"cdcd', ''], ['it was: {}', ''], ['Return goes on', '\x03']]); assert.notEqual(looked.code, 0); assert(!looked.out.includes(bellKey)); assert.deepEqual(m.files('previous'), files); assert.equal(m.pid(), pid);
+    const looked = await m.run(CLIENT, ['setup', '--change', (m.write('/home/c.json', J({notify, pins: {'a.example:443': 'cd'.repeat(32)}})), 'c.json')], [[`notify: "${notify.url}"\n    it was: nothing`, ''], ['pins: {"a.example:443":"cdcd', ''], ['it was: {}', ''], ['Return goes on', '\x03']]); assert.notEqual(looked.code, 0); assert(!looked.out.includes(bellKey)); assert.deepEqual(m.files(), files); assert.equal(m.pid(), pid);
     // A notifier rings at once, and a wrong one says why. The key is in no list of programs.
     let looking = true, leaked = false; (async () => { while (looking) { try { leaked ||= execFileSync('/bin/ps', ['-axww', '-o', 'command=']).includes(bellKey); } catch { } await sleep(20); } })();
     done(await change({notify, pins: {'router.home:443': 'ab'.repeat(32)}}, [['Your phone should ring.', ''], ['Waiting for approval', () => me.yes()]]), 'approved'); looking = false; assert(!leaked, 'the key was in the list of programs'); assert(rings.some(r => r.link.startsWith(m.address + '/a/')));
@@ -288,17 +287,15 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     refused(await m.run(CLIENT, ['setup']), 'Tailscale calls this Mac renamed.tail1234.ts.net', 'Give the Mac its old name back'); assert.equal(m.config().origin, m.address);
   }),
 
-  group('an update, one that joined before it, back to the older version, and forward again', async m => {
-    const {me} = await m.setUp(m.version(1)); m.write(ROOT + '/config.json', J({...m.config(), later: 'from another version'}), 0o640); const old = m.files(), was = m.config(), kept = ['wrapping.key', 'installed', 'op'].map(f => `${ROOT}/${f}`).concat(`${STATE}/account.sealed`, `${STATE}/passkeys.json`), same = () => { const now = m.files(); for (const f of kept) assert.equal(now[f], old[f], f + ' changed'); assert.deepEqual(m.config(), was); };
+  group('an update, with a computer that joined before it', async m => {
+    const {me} = await m.setUp(m.version(1)), old = m.files(), was = m.config(), kept = ['wrapping.key', 'installed', 'op'].map(f => `${ROOT}/${f}`).concat(`${STATE}/account.sealed`, `${STATE}/passkeys.json`), same = () => { const now = m.files(); for (const f of kept) assert.equal(now[f], old[f], f + ' changed'); assert.deepEqual(m.config(), was); };
     const box = new NodeMachine({port: m.port, headers: {host: new URL(m.address).host}}), code = /--code (\S+)/.exec(await m.command(['invite', 'Linux box']))[1], p = box.join(code); await me.yes(); assert.equal((await p).status, 'joined');
     const given = async () => { const p = box.ask({action: 'give', title: 'Demo', fields: 'password', purpose: 'x'}); await me.yes(); assert.equal((await p).values.password, password); }; await given();
-    const b = m.version(2); done(await m.run(b, ['setup']), 'Installed, and answers: ready', 'Ready.'); same(); await m.works(); await given(); assert.notEqual(m.files()[CLIENT], old[CLIENT]); assert.equal(m.files('previous')[ROOT + '/previous'], '700 folder'); assert.deepEqual(fs.readdirSync(m.to(ROOT + '/previous')).sort(), ['client', 'daemon.plist', 'vault-approval'], 'the settings may have a key in them');
+    const b = m.version(2); done(await m.run(b, ['setup']), 'Installed, and answers: ready', 'Ready.'); same(); await m.works(); await given(); assert.notEqual(m.files()[CLIENT], old[CLIENT]); assert.deepEqual(Object.keys(m.files()).filter(f => f.startsWith(ROOT)), installed, 'something is left of the one before');
     const all = m.calls(), last = s => all.findLastIndex(c => c.includes(s)); assert(last('vault-approval.new host check') > 0 && last('vault-approval.new host check') < last('launchctl bootout'), 'the files were not checked before the old service was stopped');
-    // The same version again, or built again, doesn't push out the one before it, and an older file is no update. What a run that was cut off had left goes away.
-    m.write(ROOT + '/previous/config.json', '{}', 0o600);
-    done(await m.run(b, ['setup']), 'Installed already'); assert(!m.read(ROOT + '/previous/config.json')); done(await m.run(m.version(2, {build: 'b'}), ['setup']), 'Installed, and answers: ready'); await untouched(m, m.version(1), ['setup'], 'This Mac has version 0.2.0', 'is the older 0.1.0'); await untouched(m, m.version(1, {build: 'c'}), ['setup'], 'older');
+    done(await m.run(b, ['setup']), 'Installed already');
     // A service may be slow to stop.
-    m.write('/stopping', '8'); done(await m.run(CLIENT, ['go-back']), 'is back, and answers: ready'); m.write('/stopping', '.7'); same(); await m.works(); await given(); for (const f of [CLIENT, PLIST, ROOT + '/vault-approval']) assert.equal(m.files()[f], old[f], f);
+    m.write('/stopping', '8'); done(await m.run(m.version(1), ['setup']), 'Installed, and answers: ready'); m.write('/stopping', '.7'); same(); await m.works(); await given(); for (const f of [CLIENT, PLIST, ROOT + '/vault-approval']) assert.equal(m.files()[f], old[f], f);
     // A second one has to wait, and the first one never notices.
     let second; done(await m.run(b, ['setup'], [], {during: async () => { await next(m, 'launchctl bootout'); const first = m.read('/terminal'); second = await m.run(b, ['setup']); m.write('/terminal', first); }})); refused(second, 'in another window'); same(); await given(); done(await m.run(CLIENT, ['uninstall']), 'vault-approval leave');
   }),
@@ -306,6 +303,8 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
   group('a version that doesn\'t start or never answers, a full disk and Ctrl-C all end with the old one running', async m => {
     await m.setUp(m.version(1)); await undone(m, m.version(2, {serve: ['/usr/bin/false']}), ['setup']);
     const c = m.version(3); m.write('/full', m.to(PLIST)); await undone(m, c, ['setup']); fs.rmSync(m.to('/full'));
+    m.write('/bin/cp', '#!/bin/sh\ncase "$*" in */before.new/*) echo "cp: No space left on device" >&2; exit 1;; esac\nexec /bin/cp "$@"\n', 0o755); await untouched(m, c, ['setup'], 'No space left'); fs.rmSync(m.to('/bin/cp'));
+    await undone(m, c, ['setup'], {during: async (type, p) => { await next(m, 'launchctl bootout'); await sleep(300); await ctrlC(type, p); }});
     // Ctrl-C can't stop the putting back.
     await ctrlCs(m, () => undone(m, c, ['setup']));
     // This one takes the question and never answers.
@@ -315,19 +314,11 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     await undone(m, m.version(2, {serve: ['/usr/bin/false']}), ['setup'], {unheard: true, during: async (_, p) => { await next(m, 'launchctl bootout'); p.stdout.destroy(); p.stderr.destroy(); }});
   }),
 
-  group('going back that doesn\'t work ends with the newer one running', async m => {
-    await m.setUp(m.version(8)); for (const n of [9, 10]) done(await m.run(m.version(n), ['setup'])); await undone(m, CLIENT, ['go-back'], {during: async (type, p) => { await next(m, 'launchctl bootout'); await sleep(300); await ctrlC(type, p); }});
-    const f = ROOT + '/previous/vault-approval', good = m.read(f); m.write(f, '#!/bin/sh\nexit 1\n', 0o750); await undone(m, CLIENT, ['go-back']); m.write(f, good, 0o750);
-    m.write('/bin/cp', '#!/bin/sh\ncase "$*" in */previous*) echo "cp: No space left on device" >&2; exit 1;; esac\nexec /bin/cp "$@"\n', 0o755); await untouched(m, CLIENT, ['go-back'], 'No space left'); fs.rmSync(m.to('/bin/cp')); done(await m.run(CLIENT, ['go-back'])); assert.equal(await m.command(['--version']), 'vault-approval 0.9.0');
-  }),
-
   group('after a run that was cut off, the next one starts by putting back what was there', async m => {
-    await m.setUp(m.version(1)); const files = m.files(), b = m.version(2), cut = (program, test, all) => m.run(program, ['setup'], [], {during: async () => { await next(m, 'launchctl bootout'); await when(test); m.kill(all); }}), half = () => m.read(ROOT + '/before/client') && !fs.existsSync(m.to(ROOT + '/vault-approval.new'));
-    await cut(b, half); assert(m.read(ROOT + '/before/client')); done(await m.run(b, ['setup']), 'The last run was cut off', 'What was here before is back, and answers: ready', 'Installed, and answers: ready'); assert(!m.read(ROOT + '/before/client')); done(await m.run(CLIENT, ['go-back'])); assert.deepEqual(m.files(), files); await m.works();
-    // go-back only puts it back, although the version that was cut off has it too.
-    await cut(m.version(3), half); refused(await m.run(b, ['go-back']), 'The last run was cut off', 'is back, and answers: ready', 'use go-back again'); assert.deepEqual(m.files(), files); await m.works();
+    const a = m.version(1), b = m.version(2); await m.setUp(a); const files = m.files(), cut = (program, test, all) => m.run(program, ['setup'], [], {during: async () => { await next(m, 'launchctl bootout'); await when(test); m.kill(all); }}), half = () => m.read(ROOT + '/before/client') && !fs.existsSync(m.to(ROOT + '/vault-approval.new'));
+    await cut(b, half); assert(m.read(ROOT + '/before/client')); done(await m.run(b, ['setup']), 'The last run was cut off', 'What was here before is back, and answers: ready', 'Installed, and answers: ready'); assert(!m.read(ROOT + '/before/client')); done(await m.run(a, ['setup'])); assert.deepEqual(m.files(), files); await m.works();
     // Somebody shuts out a lost phone before the next run. It stays shut out.
-    await cut(b, half); await m.otherPhone(); const newer = m.read(STATE + '/passkeys.json'); done(await m.run(b, ['setup']), 'The last run was cut off'); assert(newer.equals(m.read(STATE + '/passkeys.json'))); done(await m.run(CLIENT, ['go-back']));
+    await cut(b, half); await m.otherPhone(); const newer = m.read(STATE + '/passkeys.json'); done(await m.run(b, ['setup']), 'The last run was cut off'); assert(newer.equals(m.read(STATE + '/passkeys.json'))); done(await m.run(a, ['setup']));
     // A move to another address that was cut off is undone as a whole, with the phone that belongs to the old one.
     const phones = m.read(STATE + '/passkeys.json'), all = m.files(); m.write('/home/c.json', J({origin: `https://${OWN}:${m.outside}`})); await m.run(CLIENT, ['setup', '--change', 'c.json'], [['Return goes on', '\n']], {during: async () => { await when(() => fs.existsSync(m.to(STATE + '/passkeys.json.moved')) && m.read(PLIST)); m.kill(); }});
     done(await m.run(CLIENT, ['setup']), 'The last run was cut off', 'do that again', 'Ready.'); assert.equal(m.config().origin, m.address); assert(phones.equals(m.read(STATE + '/passkeys.json'))); assert.deepEqual(m.files(), all); await m.works();
@@ -341,7 +332,7 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     const a = m.version(1), start = async test => { const r = await m.run(a, ['setup'], [['of your own: ', '\n']], {during: async (type, p) => { await when(test); await ctrlC(type, p); }}); assert.notEqual(r.code, 0); assert(!m.launched()); return r; };
     await start(() => m.calls().some(c => c.includes('RealName'))); assert(!m.read(ROOT + '/config.json')); const n = count(m, 'launchctl bootstrap');
     const r = await start(() => count(m, 'launchctl bootstrap') > n || m.read(PLIST)); assert(r.out.includes('Nothing was installed before, so nothing runs now.'), r.out); for (const f of [CLIENT, PLIST, ROOT + '/vault-approval', ROOT + '/config.json']) assert.equal(m.read(f), null, f);
-    refused(await m.run(m.version(2, {serve: ['/usr/bin/false']}), ['setup'], [['of your own: ', '\n']]), 'nothing runs now'); refused(await m.run(a, ['go-back']), 'no earlier version'); await m.setUp(a);
+    refused(await m.run(m.version(2, {serve: ['/usr/bin/false']}), ['setup'], [['of your own: ', '\n']]), 'nothing runs now'); await m.setUp(a);
   }),
 
   group('files that are damaged, lost or somebody else\'s', async m => {

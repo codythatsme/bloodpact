@@ -5,7 +5,7 @@ priv const PAGE: str = "https://mini.example.ts.net:17790"
 
 /// GOOD with `inside` as its `notify`.
 priv fn notifier(inside: str) -> Doorbell fails { Failure } {
-    let c = Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"notify\":{$inside}")))?
+    let c = Config.read(std.bytes.of_str(GOOD.replace("\"name\": \"Box\"", "\"notify\":{$inside}")))?
     c.notify ?? { fail .Error }
 }
 priv fn posted(to: Doorbell, n: Notice) -> str fails { Failure } {
@@ -19,7 +19,7 @@ test "the event, which others read" {
     assert to.headers.len() == 1 && to.headers[0].name == "Authorization" && to.headers[0].value == "Bearer t" && to.site.key() == "127.0.0.1:8123"
     // What was filled in isn't filled in again.
     assert posted(to, n)? == "{\"v\":1,\"event\":\"request\",\"title\":\"Release \\\"Démo\\\" to Linux box\",\"message\":\"back\\\\slash {{link}} {{title}}\",\"link\":\"$PAGE/a/1\"}"
-    for without in ["\"later\":1", "\"notify\":null"] { assert Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", without)))?.notify is .None }
+    for without in ["\"name\":\"Box\"", "\"notify\":null"] { assert Config.read(std.bytes.of_str(GOOD.replace("\"name\": \"Box\"", without)))?.notify is .None }
 }
 
 test "a body of the owner's own" {
@@ -44,7 +44,7 @@ test "a notifier that can't work is refused at once" {
         "$good,\"header\":{\"A\":\"x\"}"
     ]
     for b in bad { assert (try notifier(b)) is .Err(.BadNotify) }
-    for whole in ["\"https://a.com/x\"", "[]", "true"] { assert (try Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"notify\":$whole")))) is .Err(.BadNotify) }
+    for whole in ["\"https://a.com/x\"", "[]", "true"] { assert (try Config.read(std.bytes.of_str(GOOD.replace("\"name\": \"Box\"", "\"notify\":$whole")))) is .Err(.BadNotify) }
 }
 
 test "the notification says who wants what, and links to the page" {

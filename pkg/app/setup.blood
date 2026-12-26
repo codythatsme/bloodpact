@@ -165,8 +165,6 @@ pub fn set_up(h: Here, change: Option<str>) -> u8 needs { Setup } fails { Refuse
     tested.to_u8()
 }
 
-pub fn go_back(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } { as_root(h, owner(h)?, Job { what: "go-back" })? }
-
 pub fn uninstall(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
     let owner = owner(h)?
     // A damaged one must not be in the way of removing it.
@@ -193,15 +191,14 @@ priv fn read_object(path: str, hint: str) -> Map<str, std.json.Value> needs { st
     std.json.decode_bytes<Map<str, std.json.Value>>(bytes) catch { _ => fail Refused { message: "$path isn't a JSON object, so nothing was changed. $hint" } }
 }
 
-/// What a person may change with a file, and a line about each change. A null takes a setting away. Whatever else is in config.json
-/// stays, also what only an older version reads, so that going back works.
+/// What a person may change with a file, and a line about each change. A null takes a setting away.
 priv fn take_changes(mut all: Map<str, std.json.Value>, wanted: Map<str, std.json.Value>, path: str, port: u64) -> Vec<str> fails { Refused } {
     let lines: Vec<str> = []
     for key in wanted.keys_view() {
         if !(key is "origin" | "name" | "port" | "pins" | "notify") { fail Refused { message: "$path has ${quoted(key)} in it, which isn't a setting. There are origin, name, port, pins and notify. Nothing was changed." } }
         let from = all.lookup(key)
         match wanted.lookup(key) ?? .Null {
-            // Every version wants these two, so taking one away puts back what it was at first.
+            // These two have to be there, so taking one away puts back what it was at first.
             .Null if key == "pins" => all.insert("pins", no_pins()),
             .Null if key == "port" => all.insert("port", number(port)),
             .Null => { let _ = all.shift_remove(key) },

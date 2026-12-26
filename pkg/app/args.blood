@@ -71,8 +71,6 @@ pub enum HostCommand {
         @cli.Command(last_wins: true, value_name: "FILE", help: "take the settings in this JSON file: origin, name, port, pins or notify; null removes one")
         change: Option<str>
     }
-    @cli.Command(help: "return to the version before the last update (needs sudo)")
-    GoBack
     @cli.Command(help: "remove the service, its user and all it stored (needs sudo)")
     Uninstall
     @cli.Command(help: "run the service; this is what launchd starts")

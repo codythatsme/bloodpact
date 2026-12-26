@@ -3,19 +3,19 @@
 namespace core
 
 priv const FILES: str = "pkg/core/vectors/files"
-priv const GOOD: str = r#"{"uid": 501, "origin": "https://mini.example.ts.net:17790", "port": 7790, "pins": {"router.home:443": "cc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"}, "later": 1}"#
+priv const GOOD: str = r#"{"uid": 501, "origin": "https://mini.example.ts.net:17790", "port": 7790, "pins": {"router.home:443": "cc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"}, "name": "Box"}"#
 
 priv fn is_config(s: str) -> bool { (try Config.read(std.bytes.of_str(s))) is .Ok(_) }
 
-test "config.json, also with settings that this version doesn't know" {
+test "config.json" {
     let c = Config.read(std.bytes.of_str(GOOD))?
     assert c.uid == 501 && c.port == 7790 && c.site.site() == "mini.example.ts.net:17790"
     let .Some(pinned) = Origin.read("https://router.home/x") else { assert false; return }
     let .Some(plain_site) = Origin.read("http://router.home/x") else { assert false; return }
     assert c.pin(pinned) is .Some(h) && h.len() == 32 && h[0] == 0xcc && c.pin(plain_site) is .None
-    // What the host is called came later, so a file without it is as good as before.
-    assert c.name == "Mac" && Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"name\": \"Ann’s Mac\"")))?.name == "Ann’s Mac"
-    for name in ["", " x", "...", "a\\nb", std.text.repeat("x", 31)] { assert !is_config(GOOD.replace("\"later\": 1", "\"name\": \"$name\"")) }
+    // The name is optional.
+    assert c.name == "Box" && Config.read(std.bytes.of_str(GOOD.replace(", \"name\": \"Box\"", "")))?.name == "Mac" && is_config(GOOD.replace("Box", "Ann’s Mac"))
+    for name in ["", " x", "...", "a\\nb", std.text.repeat("x", 31)] { assert !is_config(GOOD.replace("Box", name)) }
     assert is_config(GOOD.replace("https://mini.example.ts.net:17790", "http://localhost:8080"))
     for (from, to) in [("501", "500"), ("501", "-1"), ("https://mini", "http://mini"), (":17790", ":17790/"), ("mini.example", "Mini.example"), ("7790,", "80,"), ("7790,", "70000,"), ("cc0123", "CC0123"), ("cc0123", "0123"), ("router.home:443", "router.home"), ("router.home:443", "https://router.home:443"), ("\"pins\"", "\"pin\""), ("}, ", ", ")] {
         assert GOOD.contains(from) && !is_config(GOOD.replace(from, to))
@@ -63,15 +63,12 @@ test "what a token looks like" {
     for bad in ["", "ops_", "ops_${x[1..]}", "opsx$x", "ops_$x ", "ops_$x\n", "ops_${std.text.repeat("x", 16001)}"] { assert !is_token(bad) }
 }
 
-test "passkeys that another program saved open, and come back the same" {
+test "passkeys open, and come back the same" {
     provide { std.sys.Host, p256.Raw } {
         let file = std.sys.Fs.read_text("$FILES/passkeys.json")?
         let all = read_passkeys(file)?
         assert all.len() == 3 && all[0].id == "id-_0" && all[2].added == 1766000002 && all[1].key.len() == 64
-        let ours = write_passkeys(all)
-        // That program didn't keep the names in one order, so only the first entry can be compared as it is.
-        assert ours.starts_with(std.text.split(file, "},")[0]) && ours.contains("\\/") && !ours.replace("\\/", "").contains("/")
-        assert write_passkeys(read_passkeys(ours)?) == ours
+        assert write_passkeys(all) == file
         assert read_passkeys("[]")?.is_empty() && write_passkeys([]) == "[]"
     }
 }

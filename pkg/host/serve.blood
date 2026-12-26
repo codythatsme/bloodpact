@@ -135,7 +135,7 @@ pub fn check(s: core.Settings) -> u8 needs { System } {
         }
     }
     if (try read_passkeys(s.state)) is .Err(_) { bad.push("passkeys.json") }
-    // Also not there yet, before the first start of a version that knows other machines.
+    // Not there either if somebody deleted a damaged one. The service makes new ones when it starts.
     if (try has_host_keys(s.state)) != Result<bool, core.Failure>.Ok(false) {
         match move (try read_host_keys(s)) { .Ok(k) => core.wire.HostKeys.close(move k), .Err(_) => bad.push("host.sealed") }
     }
