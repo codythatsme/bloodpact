@@ -15,7 +15,7 @@ For people who want to change Vault Approval or check it. [README.md](../README.
 - **No secret is released without approval.** The approval is a passkey signature over one exact request, checked by the host. Titles, types, websites and usernames are shown without it, because agents would otherwise need two approvals for one sign-in.
 - **Face ID alone can release a login or let a machine join. It can't change who approves.** Changing the phone, the address, the vault, the notifications or the trusted certificates needs the computer's password too. Otherwise one signature on a misleading page could hand over the whole vault for good.
 - **A notification is only a doorbell.** Nothing in it, and nothing that comes back for it, can approve anything. It never has a secret or an agent's own words. The core knows no service that delivers it: see [notifications.md](notifications.md).
-- **Every request names its machine,** in the title and on the button, and the signature covers it. Windows, limits and the waiting request are per machine, so one can't use up or block another's.
+- **Every request names its machine,** in the notification and on the page, and the signature covers it. The page also always says what type of request it is, because an agent can choose a title. Windows, limits and the waiting request are per machine, so one can't use up or block another's.
 - **Face ID always means yes to the one request on the screen.** So the page never asks for it just to look. A phone may see what is waiting because it has a cookie from its last approval.
 - **The page says when it isn't showing everything.**
 - **The real program has no flag, variable or file that weakens any of this.** The tests use a second small program with other settings, `pkg/trial`.

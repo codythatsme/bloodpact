@@ -50,7 +50,8 @@ pub layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange nee
         if meta.route_id == DECIDE || meta.route_id == REGISTER {
             if req.header("origin") != Option<str>.Some(site.text()) { return .Reply(refused(400, "bad")) }
             let id = req.param(0) ?? ""
-            if (meta.route_id == DECIDE && Desk.open(id) is .None) || (meta.route_id == REGISTER && Desk.setup(id) is .None) { return .Reply(refused(404, "gone")) }
+            if meta.route_id == DECIDE && Desk.open(id) is .None { return .Reply(refused(404, Desk.ended(id))) }
+            if meta.route_id == REGISTER && Desk.setup(id) is .None { return .Reply(refused(404, "gone")) }
         }
         .Proceed
     }
@@ -110,7 +111,7 @@ priv fn is_code(s: str) -> bool {
 }
 
 priv fn look(site: core.Origin, state: str, id: str) -> http.Response needs { Desk, std.sys.Fs, sodium.Raw, p256.Raw } {
-    let .Some(c) = Desk.open(id) else { return refused(404, "gone") }
+    let .Some(c) = Desk.open(id) else { return refused(404, Desk.ended(id)) }
     let .Ok(keys) = try read_passkeys(state) else { return refused(500, "unavailable") }
     Desk.see(id)
     http.Response.bytes(200, c.page(site.host, keys, Desk.around(c)).into_vec()).with_content_type("application/json")
@@ -157,10 +158,10 @@ priv fn waiting(s: core.Settings, name: str, cookies: str) -> http.Response need
 
 /// The owner's answer. "No" needs no Face ID.
 priv fn decide(site: core.Origin, s: core.Settings, id: str, from: core.Ask) -> http.Response needs { Desk, std.sys.Fs, sodium.Raw, p256.Raw } {
-    let .Some(c) = Desk.open(id) else { return refused(404, "gone") }
-    if from.text("decision") == "deny" { return if Desk.settle(id, .Deny) { done("denied") } else { refused(404, "gone") } }
+    let .Some(c) = Desk.open(id) else { return refused(404, Desk.ended(id)) }
+    if from.text("decision") == "deny" { return if Desk.settle(id, .Deny) { done("denied") } else { refused(404, Desk.ended(id)) } }
     let .Ok(minutes) = try { core.approved(c, from, read_passkeys(s.state)?, site)? } else { return refused(403, "not_verified") }
-    if Desk.settle(id, .Allow { minutes }) { with_pass(move done("approved"), s, from.text("id")) } else { refused(404, "gone") }
+    if Desk.settle(id, .Allow { minutes }) { with_pass(move done("approved"), s, from.text("id")) } else { refused(404, Desk.ended(id)) }
 }
 
 /// A new passkey, while phone setup is open.
