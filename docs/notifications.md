@@ -106,7 +106,7 @@ app's settings for a way to open links in Safari or Chrome.
 Leave `body` out, and the host sends its own event as JSON:
 
 ```json
-{"v": 1, "event": "request", "title": "Release Demo to Linux box", "message": "An agent on Linux box wants to use this. Tap to see what for.", "link": "https://host.example/a/2B7E151628AED2A6ABF7158809CF4F3C"}
+{"v": 1, "event": "request", "title": "Release Demo to Linux box", "message": "An agent on Linux box wants to use this.", "link": "https://host.example/a/2B7E151628AED2A6ABF7158809CF4F3C"}
 ```
 
 | `event` | When | `link` opens |
