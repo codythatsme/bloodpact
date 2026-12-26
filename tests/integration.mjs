@@ -462,7 +462,7 @@ await group('the phone page says when something isn\'t shown, and how much', {},
       assert(tells(below, missing), `${what}: the page doesn't say near the buttons that ${missing.length} characters are missing. It shows:\n${front}`);
     } else assert(what !== 'a short body' || !/\b(cut|not shown|isn't shown|missing|more characters?)\b/i.test(front), `the page says something is missing from a short body:\n${front}`);
     // Everything it showed before is still there.
-    for (const x of ['Demo', local, 'POST /login?x=1', 'password', 'isn\'t encrypted', 'Allow Mac mini on this site for 15 minutes']) assert(front.includes(x), `the page doesn't show ${J(x)} up front:\n${front}`);
+    for (const x of ['Demo', local, 'POST /login?x=1', 'password', 'isn\'t encrypted', 'Web request', 'Mac mini', 'Approve for 15 minutes']) assert(front.includes(x), `the page doesn't show ${J(x)} up front:\n${front}`);
     for (const [k, v] of headers) assert(whole.includes(squash(`${k}: ${v}`)), `the page doesn't show the header ${k}`);
     await page.tap('Deny'); assert.equal((await p).status, 'denied'); page.close();
     notes.push(`${what}: ${missing.length} of ${body.length} not shown`);
@@ -477,15 +477,15 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   const visit = async (url, who = me) => openPage(url, who), next = async () => `${origin}/a/${await ring(++n)}`, shows = (page, ...all) => { for (const x of all) assert(page.text().includes(x), `the page doesn't show ${J(x)}:\n${page.text()}`); };
   const command = client('enroll'); let said = '', r; command.child.stderr.on('data', d => said += d); await until('the code', () => said.includes('Waiting for the phone')); assert.equal(rings.length, 0);
   const [, link, code] = /^ {4}(http\S+)\n {4}(\S+)$/m.exec(said); let page = await visit(link, phone('bada5566a7aa401fbd9645619a55120d'));
-  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('That code is wrong'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up with Face ID'); await page.until('saved in 1Password'); page.close(); assert.equal(await status(), 'no_passkey');
-  page = await visit(link); page.type(` ${code.toLowerCase().replace('-', ' ')} `); await page.tap('Continue'); await page.until('Set up approvals'); await page.tap('Set up with Face ID'); await page.until('You\'re set up'); assert.equal(await status(), 'ready');
+  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('That code is wrong'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up'); await page.until('saved in 1Password'); page.close(); assert.equal(await status(), 'no_passkey');
+  page = await visit(link); page.type(` ${code.toLowerCase().replace('-', ' ')} `); await page.tap('Continue'); await page.until('Set up approvals'); await page.tap('Set up'); await page.until('You\'re set up'); assert.equal(await status(), 'ready');
   await page.tap('See what is waiting'); page.close(); assert.equal(page.went, origin + '/'); r = await command; assert.equal(r.code, 0); assert.equal(r.out, 'enrolled\n'); assert(r.err.includes('The phone that typed the code can approve now, and no other.'), r.err); await ring(++n);
   for (let i = 0; i < 2; i++) { page = await visit(origin + '/'); shows(page, 'Nothing is waiting', 'A phone was added that can approve. If you don\'t know it, run this on Mac mini: sudo vault-approval enroll --replace'); page.close(); await restart(); }   // a restart doesn't hide it
   page = await visit(link); page.type(code); await page.enter(); await page.until('or a phone has used it. If that wasn\'t yours, run on the host: sudo vault-approval enroll --replace'); page.close();
-  page = await openPage(`${link}#${await setup()}`, phone(), 'Mozilla/5.0 (Linux; Android 16)'); await page.until('Google Password Manager'); assert.deepEqual(page.buttons(), ['Set up with your screen lock']); page.close();
+  page = await openPage(`${link}#${await setup()}`, phone(), 'Mozilla/5.0 (Linux; Android 16)'); await page.until('Google Password Manager'); assert.deepEqual(page.buttons(), ['Set up']); page.close();
 
-  let p = client('test'); page = await visit(await next()); assert.deepEqual(page.buttons(), ['Approve test from Mac mini with Face ID', 'Deny']);
-  await page.tap('with Face ID'); await page.until('Approved'); page.close(); r = await p; assert.equal(r.out, 'approved\n'); assert.equal(r.code, 0);
+  let p = client('test'); page = await visit(await next()); assert.deepEqual(page.buttons(), ['Approve', 'Deny']);
+  await page.tap('Approve'); await page.until('Approved'); page.close(); r = await p; assert.equal(r.out, 'approved\n'); assert.equal(r.code, 0);
 
   p = client('give', '--title', 'Demo', '--for', 'the reason', '--', 'cat'); page = await visit(await next()); shows(page, 'Demo', 'password', 'the reason (cat)');
   await page.tap('15 minutes'); await page.until('Approved'); page.close(); assert.equal((await p).out, '[hidden]');
@@ -496,14 +496,14 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   page = await visit(url); shows(page, 'This request has ended'); assert.deepEqual(page.buttons(), ['See what is waiting']); page.close();
   // A no that comes too late says so. One that can't be sent can be tried again.
   p = ask(test); let id = await ring(++n); page = await visit(`${origin}/a/${id}`); await post('/api/decide/' + id, me.sign((await look(id)).once)); assert.equal((await p).status, 'approved'); await page.tap('Deny'); await page.until('Too late to deny'); shows(page, 'it went through'); page.close();
-  p = ask(test); id = await ring(++n); page = await visit(`${origin}/a/${id}`); await stop(); await page.tap('Deny'); await page.until('Your no didn\'t reach Mac mini'); assert.deepEqual(page.buttons(), ['Approve test from Mac mini with Face ID', 'Deny']); page.close(); await p.catch(() => {}); await start();
+  p = ask(test); id = await ring(++n); page = await visit(`${origin}/a/${id}`); await stop(); await page.tap('Deny'); await page.until('Your no didn\'t reach Mac mini'); assert.deepEqual(page.buttons(), ['Approve', 'Deny']); page.close(); await p.catch(() => {}); await start();
 });
 
 await group('the page lists what is waiting, for a phone that has approved something, and never asks for Face ID by itself', {phones: [me, other]}, async () => {
   const stranger = phone(), home = origin + '/', list = async (cookie = me.cookie) => (await fetch(origin + '/api/waiting', {headers: cookie ? {cookie} : {}})).status; delete me.cookie;
   // Without the cookie it shows nothing at all. It comes with the first approval.
-  let page = await openPage(home, me); const early = page; assert(page.text().includes('once you have approved a request in it'), page.text()); assert.deepEqual(page.buttons(), ['Set up this phone']); assert.equal(await list(), 403);
-  let p = ask(test); page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('with Face ID'); page.close(); assert.equal((await p).status, 'approved'); assert(me.cookie); assert.equal(await list(), 200); await early.until('Nothing is waiting'); early.close();   // the page that was left open notices
+  let page = await openPage(home, me); const early = page; assert(page.text().includes('Approve a request in this browser first'), page.text()); assert.deepEqual(page.buttons(), ['Set up this phone']); assert.equal(await list(), 403);
+  let p = ask(test); page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('Approve'); page.close(); assert.equal((await p).status, 'approved'); assert(me.cookie); assert.equal(await list(), 200); await early.until('Nothing is waiting'); early.close();   // the page that was left open notices
   p = ask(test); await ring(++n); await post('/api/decide/' + rings.at(-1).link.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');   // a "no" that anyone could send brings none
   page = await openPage(home, me); assert(page.text().includes('Nothing is waiting'), page.text()); assert.deepEqual(page.buttons(), []);
   p = ask(giving({purpose: 'the reason'})); const id = await ring(++n); await page.until('Waiting for you'); assert.deepEqual(page.buttons(), ['Release Demo to Mac mini']); assert(!page.text().includes('the reason'));
@@ -530,7 +530,7 @@ await group('the notification is one small event that never has an agent\'s own 
 
 await group('a notification that fails ends the request, the owner can shape it, and without one the page is enough', {}, async () => {
   for (bell.answer of [500, 302, 404]) { await sleep(20); assert.equal((await ask(test)).status, 'notify_failed', `the notifier answered ${bell.answer}`); }
-  bell.answer = 204; n = rings.length; let p = ask(test), page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('with Face ID'); page.close(); assert.equal((await p).status, 'approved');
+  bell.answer = 204; n = rings.length; let p = ask(test), page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('Approve'); page.close(); assert.equal((await p).status, 'approved');
   // It's enough that the notifier took it, whatever else it says. Someone who answers first doesn't wait for it.
   await restart(); bell.instead = r => { r.writeHead(200); r.end('x'.repeat(200000)); }; await deny(ask(test));
   bell.instead = () => {}; const from = Date.now(); assert.equal((await approve(test)).status, 'approved'); p = open(test); await ring(++n); p.destroy(); await until('the end of a request that nobody waits for', () => /test [A-F0-9]{6} cancelled/.test(log)); assert(Date.now() - from < 8000, 'it waited for the notifier'); bell.instead = null;
@@ -541,7 +541,7 @@ await group('a notification that fails ends the request, the owner can shape it,
   await post('/api/decide/' + data.url.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');
   // Without one, nothing rings, the command says so, and a request is answered from the page.
   await stop(); config({notify: undefined}); await start(); const before = bell.calls.length, r = await client('status'); assert.equal(r.code, 0); assert.equal(r.out, 'ready\n'); assert(r.err.includes('Nothing rings'), r.err);
-  p = ask(test); page = await openPage(origin + '/', me); await page.until('Waiting for you'); await page.tap('Approval test'); page.close(); page = await openPage(page.went, me); await page.tap('with Face ID'); page.close(); assert.equal((await p).status, 'approved'); assert.equal(bell.calls.length, before);
+  p = ask(test); page = await openPage(origin + '/', me); await page.until('Waiting for you'); await page.tap('Approval test'); page.close(); page = await openPage(page.went, me); await page.tap('Approve'); page.close(); assert.equal((await p).status, 'approved'); assert.equal(bell.calls.length, before);
 });
 
 // ============ new: pairing, the files, damage ============
