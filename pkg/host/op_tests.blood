@@ -1,0 +1,103 @@
+/// Stand-ins for the 1Password program, which is never run here.
+namespace host
+
+priv const QUICK: u64 = 5 * core.SECOND
+
+priv fn sh(script: str, input: str, most: u64, limit: u64) -> str needs { std.sys.Process } {
+    match (try run_program("/bin/sh", ["-c", script.clone()], ["PATH=/usr/bin:/bin"], "/", std.bytes.of_str(input), limit, most)) {
+        .Ok(b) => std.text.from_utf8_lossy(b)
+        .Err(f) => "!${f.status()}"
+    }
+}
+
+test "the 1Password program gets our arguments and exactly our environment" {
+    provide { std.sys.Host, sodium.Raw, native.Raw } {
+        let (caller, other_end) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move caller)
+        defer std.sys.Net.close_quiet(move other_end)
+        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        defer std.r#test.TempDir.close(move dir)?
+        let token = std.bytes.of_str("ops_made-up")
+        let secret = sodium.Secret.take(mut token)
+        defer sodium.Secret.close(move secret)
+        let d = dir.path()
+        std.sys.write_text("$d/op", "#!/bin/sh\necho \"$@\"\n/bin/pwd\n/usr/bin/env\ncat\n".replace("$@", "$$@"))?
+        set_mode("$d/op", 0o700)?
+        provide { Op.Cli("$d/op", d) } {
+            let said = Op.run(caller.borrow(), ["item", "list"], "hello", secret)?.to_str()?
+            assert said.starts_with("--cache=false --format=json --config $d/op item list\n$d\n") && said.ends_with("hello")
+            let env = std.text.lines(said)
+            env.retain { l => l.contains("=") && !l.starts_with("--") }
+            env.sort()
+            // The shell adds these three itself.
+            env.retain { l => !l.starts_with("PWD=") && !l.starts_with("SHLVL=") && !l.starts_with("_=") }
+            assert env == ["HOME=$d", "OP_BIOMETRIC_UNLOCK_ENABLED=false", "OP_SERVICE_ACCOUNT_TOKEN=ops_made-up", "PATH=/usr/bin:/bin", "TMPDIR=$d/tmp"]
+            // It isn't run for someone who has left.
+            let (left, its_end) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move left)
+            std.sys.Net.close_quiet(move its_end)
+            assert (try Op.run(left.borrow(), ["item", "list"], "", secret)) is .Err(.Cancelled)
+        }
+    }
+}
+
+test "what it says counts only if it ends well" {
+    provide { std.sys.SystemProcess } {
+        assert sh("cat; echo noise >&2", "hello", 1000, QUICK) == "hello"
+        assert sh("echo x; exit 3", "", 1000, QUICK) == "!vault_error" && sh("echo x; kill -9 $$$$", "", 1000, QUICK) == "!vault_error"
+        assert (try run_program("/no/such/op", [], [], "/", "", QUICK, 10)) is .Err(.Error)
+    }
+}
+
+test "a long input, also when nobody reads it" {
+    provide { std.sys.SystemProcess } {
+        let long = std.text.repeat("0123456789", 100_000)
+        assert sh("wc -c | tr -d ' '", long, 1000, QUICK) == "1000000\n"
+        assert sh("exec 0<&-; echo done", long, 1000, QUICK) == "done\n"
+    }
+}
+
+test "too much output and too much time both end it" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let from = std.sys.Clock.now()
+        assert sh("yes", "", 100_000, QUICK) == "!vault_error"
+        assert sh("sleep 30 & sleep 30", "", 1000, core.SECOND) == "!vault_error"
+        assert sh("exec >&-; sleep 30", "", 1000, core.SECOND) == "!vault_error"
+        assert std.sys.Clock.now() - from < 5 * core.SECOND
+    }
+}
+
+test "callers take turns in the order they came, and one that leaves makes room" {
+    provide { std.sys.Host, sodium.Raw, native.Raw, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        defer std.r#test.TempDir.close(move dir)?
+        let d = dir.path()
+        // The fifth argument is ours.
+        std.sys.write_text("$d/op", "#!/bin/sh\n/bin/sleep 0.3\necho \"$5\" >> $d/ran\n".replace("$5", "$$5"))?
+        set_mode("$d/op", 0o700)?
+        provide { Op.Cli("$d/op", d) } {
+            let from = std.sys.Clock.now()
+            scope {
+                let all: Vec<std.tasks.Task<(), std.sys.IoError>> = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
+                for i in 0..5 {
+                    all.push_linear(fork {
+                        let token = std.bytes.of_str("ops_made-up")
+                        let secret = sodium.Secret.take(mut token)
+                        defer sodium.Secret.close(move secret)
+                        let (caller, other_end) = std.sys.Unix.pair()?
+                        defer std.sys.Net.close_quiet(move caller)
+                        defer std.sys.Net.close_quiet(move other_end)
+                        // So that they come in this order.
+                        let _ = has_left(caller.borrow(), i * 40_000_000)
+                        // The third leaves while the first is served.
+                        if i == 2 { std.sys.Net.shutdown_write(other_end)? }
+                        let got = try Op.run(caller.borrow(), ["$i"], "", secret)
+                        assert if i == 2 { got is .Err(.Cancelled) && std.sys.Clock.now() - from < 290_000_000 } else { got is .Ok(_) }
+                    })
+                }
+                for t in move all { assert std.tasks.Task.join(move t) is .Ok(_) }
+            }
+            assert std.sys.Fs.read_text("$d/ran")? == "0\n1\n3\n4\n"
+        }
+    }
+}

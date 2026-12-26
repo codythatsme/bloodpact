@@ -1,0 +1,29 @@
+/// Who a request comes from, and what they may ask for.
+namespace core
+
+/// The host's socket tells root from the owner's own programs by their user. A newcomer isn't a machine yet: it
+/// signed its question, and has the code of an invite.
+@derive(Copy, Eq, Show)
+pub enum Rank { Root, Owner, Machine, Newcomer }
+
+@derive(Eq, Show)
+pub struct Sender { pub machine: Machine, pub rank: Rank }
+
+@derive(Copy)
+priv enum May { Yes, Not(Failure) }
+
+/// The one table of who may ask for what. What isn't in it can't be asked for.
+pub fn Sender.may(s: Sender, action: str) fails { Failure } {
+    let (yes, root, there, here, nobody): (May, May, May, May, May) = (.Yes, .Not(.NeedsRoot), .Not(.HostOnly), .Not(.MachineOnly), .Not(.NotKnown))
+    let row = match action {
+        //                                                                                 Root  Owner Machine Newcomer
+        "status" | "list" | "username" | "revoke" | "test" | "create" | "use" | "give" => (yes,  yes,  yes,    nobody)
+        "invite" | "machines" | "remove"                                               => (yes,  yes,  there,  nobody)
+        "enroll" | "pair"                                                              => (yes,  root, there,  nobody)
+        "join"                                                                         => (here, here, yes,    yes)
+        "leave"                                                                        => (here, here, yes,    nobody)
+        _ => fail .Invalid
+    }
+    let told = match s.rank { .Root => row.0, .Owner => row.1, .Machine => row.2, .Newcomer => row.3 }
+    if told is .Not(why) { fail why }
+}

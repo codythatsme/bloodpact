@@ -1,0 +1,79 @@
+/// WebAuthn, only the parts needed: one ES256 key on the owner's phone, and Face ID every time.
+namespace core
+
+pub struct Passkey {
+    /// base64url
+    pub id: str
+    /// x then y, 32 bytes each.
+    pub key: Vec<u8>
+    /// Seconds since 1970.
+    pub added: u64
+}
+
+/// Managers that could also hold the passkey on this computer, where an agent might reach it: 1Password.
+priv const REFUSED_MAKER: str = "bada5566a7aa401fbd9645619a55120d"
+
+@derive(std.Json)
+priv struct ClientData { r#type: str, origin: str, challenge: str, crossOrigin: Option<bool> = .None }
+
+/// How long the owner allowed, in minutes, if `from` is a real Face ID approval of `c`.
+pub fn approved(c: Challenge, from: Ask, keys: Vec<Passkey>, site: Origin) -> u64 needs { sodium.Raw, p256.Raw } fails { Failure } {
+    let id = from.text("id")
+    let .Some(n) = keys.find_index { k => k.id == id } else { fail .Denied }
+    let client = decoded(from, "client")?
+    let challenge = client_data(client, "webauthn.get", site)?
+    let auth = decoded(from, "auth")?
+    check_auth(auth, site)?
+    let covered = auth.clone()
+    covered.push_bytes(sodium.sha256(client))
+    if !p256.verify(keys[n].key, sodium.sha256(covered), decoded(from, "signature")?) { fail .Denied }
+    for minutes in c.choices() { if challenge == url64(c.digest(minutes)) { return minutes } }
+    fail .Denied
+}
+
+/// What a phone shows, in a cookie, to see what is waiting. It is made from the host's own key and the phone's passkey, so
+/// it needs no file and ends with that passkey. Whoever has it can look, and say no. It never approves anything.
+pub fn list_pass(key: sodium.Secret, passkey: str) -> str needs { sodium.Raw } {
+    let from = std.bytes.Bytes.with_capacity(256 + passkey.len())
+    defer from.zeroize()
+    from.push_bytes(key.view())
+    from.push_str("vault-approval list 1\n")
+    from.push_str(passkey)
+    url64(sodium.sha256(from))
+}
+
+/// The passkey a phone made for `challenge`. `WrongSite` if it is in a password manager.
+pub fn registered(challenge: [u8], from: Ask, site: Origin, wall: u64) -> Passkey needs { sodium.Raw, p256.Raw } fails { Failure } {
+    if client_data(decoded(from, "client")?, "webauthn.create", site)? != url64(challenge) { fail .Denied }
+    let a = decoded(from, "auth")?
+    check_auth(a, site)?
+    // Bit 6 says that a new key follows: its maker (16 bytes), the length of its id (2), the id, then the key.
+    if a[32] & 0x40 == 0 || a.len() <= 55 { fail .Denied }
+    if std.enc.hex_str(a.view_of()[37..53]) == REFUSED_MAKER { fail .WrongSite }
+    let n = a[53].to_u64() * 256 + a[54].to_u64()
+    if n == 0 || n > 1023 || a.len() < 55 + n + 77 { fail .Denied }
+    let id = a.view_of()[55..55 + n]
+    let k = a.view_of()[55 + n..55 + n + 77]
+    // COSE ES256: {1:2, 3:-7, -1:1, -2:x, -3:y}, in the one canonical order.
+    if k[0..10] != b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" || k[42..45] != b"\x22\x58\x20" { fail .Denied }
+    let key = k[10..42].to_vec()
+    key.push_bytes(k[45..77])
+    if !p256.valid_key(key) { fail .Denied }
+    Passkey { id: url64(id), key, added: wall }
+}
+
+priv fn decoded(from: Ask, name: str) -> Vec<u8> fails { Failure } {
+    try { std.enc.base64_decode_vec(from.text(name), .UrlNoPad)? } catch { std.Malformed { .. } => fail .Denied }
+}
+
+/// The challenge that the phone's browser signed, if it was for this site and on the site's own page.
+priv fn client_data(raw: [u8], kind: str, site: Origin) -> str fails { Failure } {
+    let c: ClientData = std.json.decode_bytes<ClientData>(raw) catch { _ => fail .Denied }
+    if c.r#type != kind || c.origin != site.text() || c.crossOrigin == Option<bool>.Some(true) { fail .Denied }
+    c.challenge
+}
+
+/// The passkey is this site's, someone was there, and Face ID recognised them.
+priv fn check_auth(a: [u8], site: Origin) needs { sodium.Raw } fails { Failure } {
+    if a.len() < 37 || a[0..32] != sodium.sha256(site.host).view_of() || a[32] & 0x05 != 0x05 { fail .Denied }
+}

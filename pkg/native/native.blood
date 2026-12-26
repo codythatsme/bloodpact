@@ -1,0 +1,31 @@
+/// Small things the host needs from the system that Blood doesn't offer in the right form.
+namespace native
+
+@target(os: "linux", os: "macos")
+pub shareable extern service Raw {
+    priv fn clock(id: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime"
+    priv fn mask(bits: u32) -> u32 = "umask"
+}
+
+/// Nanoseconds since the computer started, counting time asleep. Blood's own clock stops during sleep, so with
+/// it an approval could still be used long after its three minutes. Nobody can set this clock.
+pub fn ticks() -> u64 needs { Raw } {
+    let ts = std.os.Timespec { sec: 0, nsec: 0 }
+    // CLOCK_BOOTTIME on Linux, CLOCK_MONOTONIC_RAW on macOS.
+    let id: i32 = if std.os.target() is .Linux { 7 } else { 4 }
+    assert Raw.clock(id, mut ts) == 0
+    ts.sec.to_u64() * 1_000_000_000 + ts.nsec.to_u64()
+}
+
+/// Sets which permissions new files don't get, and answers what it was before.
+pub fn umask(bits: u32) -> u32 needs { Raw } { Raw.mask(bits) }
+
+/// Who is at the other end of a Unix socket, as the kernel says. None if it can't tell. Never ask about a TCP
+/// socket: macOS answers 0, which is root.
+pub shareable service Peers { fn uid(fd: std.os.Fd) -> Option<u32> }
+
+pub layer Peers.Live: Peers needs { std.os.Libc } {
+    fn uid(fd: std.os.Fd) -> Option<u32> {
+        match (try std.os.unix_peer(fd)) { .Ok(p) => .Some(p.uid()), .Err(_) => .None }
+    }
+}

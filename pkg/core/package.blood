@@ -1,0 +1,10 @@
+/// Everything that decides, and nothing that acts: no files, network, clock or processes.
+Package {
+    name: "core"
+    caps: []
+    test_caps: [.Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sodium", allow_ffi: true }
+        Dep { name: "p256", allow_ffi: true }
+    ]
+}

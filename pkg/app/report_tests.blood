@@ -1,0 +1,49 @@
+namespace app
+
+priv fn item(title: str, type: str, sites: Vec<str>) -> Item { Item { title: title.clone(), type: type.clone(), sites: sites.clone() } }
+
+priv fn vault() -> Answer {
+    let items = [
+        item("Zebra", "LOGIN", ["https://zebra.example"]), item("apple \"pie\"", "API_CREDENTIAL", []), item("Émile", "SECURE_NOTE", []),
+        item("Twin", "LOGIN", ["https://a.example", "https://b.example"]), item("Twin", "PASSWORD", []),
+    ]
+    Answer { status: "listed", items: .Some(items.to_vec()), hidden: 2 }
+}
+
+priv fn shown(words: Vec<str>) -> (u8, str, str) {
+    provide { std.sys.Stdio.Capture } {
+        let code = show(vault(), words) ?? 99
+        (code, std.sys.Stdio.Capture.stdout_text() ?? "", std.sys.Stdio.Capture.stderr_text() ?? "")
+    }
+}
+
+priv const HIDDEN: str = "Not shown because they can't be used here: 2 (documents, or titles with odd spacing or characters).\n"
+
+test "titles are quoted and sorted, and a title that's there twice says so" {
+    let twice = "DUPLICATE TITLE, can't be used until the owner renames one"
+    let all = "\"apple \\\"pie\\\"\"  api credential\n\"Twin\"  login  https://a.example  https://b.example  $twice\n\"Twin\"  password  $twice\n\"Zebra\"  login  https://zebra.example\n\"Émile\"  secure note\n"
+    assert shown([]) == (0u8, all, HIDDEN)
+}
+
+test "every word must be in the title or a website, whatever its case" {
+    assert shown(["EXAMPLE", "zeb"]) == (0u8, "\"Zebra\"  login  https://zebra.example\n", HIDDEN)
+    assert shown(["ÉMI"]) == (0u8, "\"Émile\"  secure note\n", HIDDEN)
+    assert shown(["nothing"]) == (1u8, "", "Nothing matches. The vault has 5 items; run it without a word to see them all.\n$HIDDEN")
+}
+
+test "a status goes to standard output only when it is good news" {
+    provide { std.sys.Stdio.Capture } {
+        assert report(Answer { status: "ready" })? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ready\n" && std.sys.Stdio.Capture.stderr_text()? == ""
+        std.sys.Stdio.Capture.clear_stdout()
+        assert report(Answer { status: "missing_field", fields: ["username", "otp"] })? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "missing_field\nThis login doesn't have one of the fields you named.\nIt has: username, otp\n"
+    }
+}
+
+test "an answer without the list it promises is not an empty vault" {
+    provide { std.sys.Stdio.Capture } {
+        assert (show(Answer { status: "listed" }, []) ?? 99) == 99
+    }
+}

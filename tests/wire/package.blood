@@ -1,0 +1,9 @@
+/// Test only, never shipped: makes and reads messages with pkg/core, for tests/wire.mjs.
+Package {
+    name: "wire"
+    entry: "wire.main"
+    deps: [
+        Dep { name: "core", allow_ffi: true }
+        Dep { name: "sodium", allow_ffi: true }
+    ]
+}

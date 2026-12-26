@@ -1,0 +1,132 @@
+/// Does what each line of its input says and prints one line for it. What comes in and goes out is hex, or "refused".
+namespace wire
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sodium.Raw } {
+        sodium.start()
+        let input = std.bytes.Bytes.new()
+        let board = core.Board.new("Host", core.Machines.new(), 0, 0, 0)
+        try {
+            loop {
+                let words = next_line(mut input)?
+                if words.is_empty() { break }
+                let said = try { done(mut input, mut board, words)? } catch {
+                    sodium.Refused.Forged | std.Malformed { .. } => "refused"
+                    _ => ?
+                }
+                std.sys.Stdio.write_out("$said\n")?
+            }
+            0
+        } catch { std.sys.IoError { .. } => 1 }
+    }
+}
+
+/// The words of the next line. None at the end of the input.
+priv fn next_line(mut input: std.bytes.Bytes) -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let end = input.view_of().find_byte(0, input.len(), '\n')
+    while end == input.len() {
+        if std.sys.Stdio.read_in(mut input)? == 0 { return [] }
+        end = input.view_of().find_byte(0, input.len(), '\n')
+    }
+    let line = std.text.from_utf8_lossy(input.view_of()[..end])
+    let rest = input.view_of()[end + 1..].to_vec()
+    input.clear()
+    input.push_bytes(rest)
+    std.text.split(line, " ")
+}
+
+priv fn done(mut input: std.bytes.Bytes, mut board: core.Board, w: Vec<str>) -> str needs { std.sys.Stdio, sodium.Raw } fails { std.sys.IoError, sodium.Refused, std.Malformed } {
+    match w[0] {
+        // A new host.sealed for a wrapping key, and the public keys in one.
+        "new" => {
+            let wrapping = secret(w[1])?
+            defer sodium.Secret.close(move wrapping)
+            std.enc.hex_str(core.wire.HostKeys.new_file(wrapping) catch { _ => fail sodium.Refused.Forged })
+        }
+        "card" => {
+            let host = host_of(w[1], w[2])?
+            defer core.wire.HostKeys.close(move host)
+            std.enc.hex_str(host.card().bytes())
+        }
+        // The host reads a question and answers it: the machine, the question's id, its text, and the answer.
+        "hear" => {
+            let host = host_of(w[1], w[2])?
+            defer core.wire.HostKeys.close(move host)
+            let q = core.wire.read(hex(w[3])?, host)?
+            let read = "${q.key} ${std.enc.hex_str(q.id)} ${std.enc.hex_str(q.text.view())}"
+            "$read ${std.enc.hex_str(core.wire.answer(move q, hex(w[4])?, host)?)}"
+        }
+        // A host that has just started, at this time, with this one machine.
+        "start" => {
+            let machines = core.Machines.new()
+            machines.add(core.Machine { name: "Linux box", key: core.url64(hex(w[1])?) }, 0) ?? ()
+            board = core.Board.new("Host", machines, 0, 0, std.num.parse_u64(w[2]) ?? 0)
+            ""
+        }
+        // The same host gets a question, this many milliseconds later: nothing, or the answer.
+        "gets" => {
+            let host = host_of(w[1], w[2])?
+            defer core.wire.HostKeys.close(move host)
+            let now = (std.num.parse_u64(w[4]) ?? 0) * 1_000_000
+            let q = core.wire.read(hex(w[3])?, host)?
+            let said = try {
+                let d = core.Dated.read(q.text.view())?
+                board.done(board.hear(q.key, q.id, d, now)?)
+                core.said("heard ${d.ask.text("action")}")
+            } catch { f => if f is .Late { board.late(now) } else { core.said(f.status()) } }
+            std.enc.hex_str(core.wire.answer(move q, said, host)?)
+        }
+        // A machine asks. The lines after this one are answers to that question, up to an empty one.
+        "ask" => {
+            let seed = secret(w[1])?
+            defer sodium.Secret.close(move seed)
+            let me = sodium.SigningKey.from_seed(seed.view())?
+            defer sodium.SigningKey.close(move me)
+            let host = card_of(w[2])?
+            let (question, waiting) = core.wire.ask(hex(w[3])?, me, host)?
+            defer core.wire.Waiting.close(move waiting)
+            std.sys.Stdio.write_out("${std.enc.hex_str(question)}\n")?
+            loop {
+                let line = next_line(mut input)?
+                if line.is_empty() || line[0].is_empty() { return "" }
+                std.sys.Stdio.write_out("${received(line[0], waiting, host)}\n")?
+            }
+        }
+        "code" => {
+            let (code, secret) = core.wire.new_code(card_of(w[1])?)
+            "$code $secret"
+        }
+        "trust" => {
+            let (secret, host) = core.wire.trust(w[1], hex(w[2])?)?
+            "$secret ${std.enc.hex_str(host.bytes())}"
+        }
+        "check" => core.wire.check(hex(w[1])?)
+        _ => "what?"
+    }
+}
+
+priv fn received(stream: str, w: core.wire.Waiting, host: core.wire.HostCard) -> str needs { sodium.Raw } {
+    try {
+        let text = core.wire.receive(hex(stream)?, w, host)?
+        defer sodium.Secret.close(move text)
+        std.enc.hex_str(text.view())
+    } catch { sodium.Refused.Forged | std.Malformed { .. } => "refused" }
+}
+
+priv fn hex(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+priv fn secret(s: str) -> sodium.Secret needs { sodium.Raw } fails { std.Malformed } {
+    let bytes = hex(s)?
+    sodium.Secret.take(mut bytes)
+}
+
+priv fn card_of(s: str) -> core.wire.HostCard fails { std.Malformed } {
+    let b = hex(s)?
+    core.wire.HostCard { sign: b.view_of()[..32].to_vec(), seal: b.view_of()[32..].to_vec() }
+}
+
+priv fn host_of(wrapping: str, file: str) -> core.wire.HostKeys needs { sodium.Raw } fails { std.Malformed, sodium.Refused } {
+    let key = secret(wrapping)?
+    defer sodium.Secret.close(move key)
+    core.wire.HostKeys.from_file(hex(file)?, key) catch { _ => fail sodium.Refused.Forged }
+}

@@ -1,0 +1,58 @@
+/// Everything that can go wrong with a request, as the program that asked is told.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Failure {
+    Invalid, Denied, Expired, Busy, Cancelled, Unavailable, Unexpected, Duplicate, Unknown, Unpaired
+    RateLimited, WrongScope, Ambiguous, VaultError, NotRung, BadNotify, NoPasskey, WrongSite, NoSite, NoField, NotTrusted
+    SendFailed, NeedsRoot
+    /// About machines. `NotKnown` is never said: the answer to a question from nobody we know is an empty 401.
+    NotKnown, Late, Repeated, Removed, HostOnly, MachineOnly, NoInvite, BadName, NameTaken, TooMany, NoMachine, TooManyPhones
+    /// A machine has read the vault as often as it may in a day.
+    UsedUp
+    /// Something that shouldn't happen: a damaged file, or text that isn't JSON.
+    Error
+}
+
+pub fn Failure.status(f: Failure) -> str {
+    match f {
+        .Invalid => "invalid"
+        .Denied => "denied"
+        .Expired => "expired"
+        .Busy => "busy"
+        .Cancelled => "cancelled"
+        .Unavailable => "unavailable"
+        .Unexpected => "unexpected"
+        .Duplicate => "duplicate"
+        .Unknown => "unknown"
+        .Unpaired => "unpaired"
+        .RateLimited => "rate_limited"
+        .WrongScope => "wrong_scope"
+        .Ambiguous => "ambiguous_result"
+        .VaultError => "vault_error"
+        .NotRung => "notify_failed"
+        // Only ever in the log and in what `host check` says.
+        .BadNotify => "bad_notify"
+        .NoPasskey => "no_passkey"
+        .WrongSite => "wrong_site"
+        .NoSite => "no_saved_website"
+        .NoField => "missing_field"
+        .NotTrusted => "certificate_not_trusted"
+        .SendFailed => "delivery_failed"
+        .NeedsRoot => "needs_root"
+        .NotKnown => "not_known"
+        .Late => "late"
+        .Repeated => "repeated"
+        .Removed => "removed"
+        .HostOnly => "host_only"
+        .MachineOnly => "machine_only"
+        .NoInvite => "no_invite"
+        .BadName => "bad_name"
+        .NameTaken => "name_taken"
+        .TooMany => "too_many_machines"
+        .NoMachine => "no_such_machine"
+        .TooManyPhones => "too_many_phones"
+        .UsedUp => "used_up"
+        .Error => "error"
+    }
+}

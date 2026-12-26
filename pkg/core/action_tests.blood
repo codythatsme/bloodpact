@@ -1,0 +1,128 @@
+namespace core
+
+priv fn status(ask: str) -> str {
+    match (try acted(ask)) { .Ok(_) => "ok", .Err(f) => f.status() }
+}
+priv fn acted(ask: str) -> Action fails { Failure } { Action.read(Ask.read(std.bytes.of_str(ask))?)? }
+
+priv const USE: str = "{\"action\":\"use\",\"title\":\"Demo\",\"url\":\"https://a.com/login?x=1\",\"method\":\"POST\",\"headers\":\"[[\\\"A\\\",\\\"b\\\"]]\",\"body\":\"{{password}}\"}"
+priv const GIVE: str = "{\"action\":\"give\",\"title\":\"Demo\",\"fields\":\"password\",\"purpose\":\"sign in\"}"
+priv const CREATE: str = "{\"action\":\"create\",\"title\":\"New One\",\"username\":\"demo\",\"password\":\"agent-made\",\"website\":\"https://example.org/login\"}"
+
+/// `ask` with one value changed or added.
+priv fn set(ask: str, name: str, value: str) -> str {
+    let .Ok(all) = try std.json.decode<Map<str, str>>(ask) else { return "" }
+    all.insert(name.clone(), value.clone())
+    std.json.encode(all)
+}
+
+test "a request is one object of texts" {
+    let a = Ask.read(b" {\"action\" : \"te\\u0073t\", \"n\":\"\"} \n")?
+    assert a.text("action") == "test" && a.has("n") && a.len() == 2 && a.text("none") == "" && !a.has("none")
+    for bad in ["", "x", "[]", "null", "{\"a\":1}", "{\"a\":null}", "{\"a\":\"b\"", "{\"a\":\"b\"} {}", "{\"a\":\"\\ud800\"}", "{\"a\":\"b\",}"] {
+        assert (try Ask.read(std.bytes.of_str(bad))) is .Err(.Error)
+    }
+    assert (try Ask.read(b"{\"a\":\"\xff\"}")) is .Err(.Error)
+    // Twice the same name, or far too many.
+    assert (try Ask.read(b"{\"a\":\"1\",\"a\":\"2\"}")) is .Err(.Invalid)
+    let many = "{\"a\":\"\""
+    for i in 0..20 { many.push(",\"n$i\":\"\"") }
+    many.push("}")
+    assert (try Ask.read(std.bytes.of_str(many))) is .Err(.Invalid)
+    let deep = std.text.repeat("{\"a\":", 100_000)
+    assert (try Ask.read(std.bytes.of_str(deep))) is .Err(.Error)
+}
+
+test "only known actions, with nothing extra and nothing missing" {
+    assert status("{\"action\":\"test\"}") == "ok"
+    for bad in ["{\"action\":\"test\",\"title\":\"x\"}", "{\"action\":\"read\",\"title\":\"Demo\"}", "{}", "{\"action\":\"give\",\"title\":\"Demo\"}", "{\"action\":\"create\",\"title\":\"Demo\"}"] {
+        assert status(bad) == "invalid"
+    }
+    assert status(set(USE, "vault", "Private")) == "invalid" && status(set(GIVE, "body", "x")) == "invalid" && status(set(CREATE, "url", "x")) == "invalid"
+}
+
+test "use: a real address, a known method and a secret in the right place" {
+    assert status(USE) == "ok"
+    for url in ["https://a.com", "https://a.com?x", "http://A.com:80/a/../b;c=(1)", "http://127.0.0.1:8080/%2F"] { assert status(set(USE, "url", url)) == "ok" }
+    for url in ["", "a.com", "ftp://a.com", "HTTPS://a.com/", "https://u@a.com/", "https://a.com/a b", "https://a.com/#x", "https://a.com/{{password}}", "https://a.com:123456/", "https://a.com:0/", "https://a.com:x/", "https://-a.com/", "https://a_b.com/", "https:///x", "https://a.com/é", "https://a.com/\n", "https://a.com/${std.text.repeat("x", 2040)}"] {
+        assert status(set(USE, "url", url)) == "invalid"
+    }
+    for m in ["GET", "PUT", "PATCH", "DELETE"] { assert status(set(set(set(USE, "method", m), "body", ""), "headers", "[[\"A\",\"{{otp}}\"]]")) == "ok" }
+    for m in ["", "get", "HEAD", "POST "] { assert status(set(USE, "method", m)) == "invalid" }
+    // A GET has no body.
+    assert status(set(USE, "method", "GET")) == "invalid"
+    assert status(set(set(USE, "body", std.text.repeat("x", 65536)), "headers", "[[\"A\",\"{{otp}}\"]]")) == "ok"
+    assert status(set(set(USE, "body", std.text.repeat("x", 65537)), "headers", "[[\"A\",\"{{otp}}\"]]")) == "invalid"
+    for title in ["", " Demo", "a\nb", "a\u{202e}b", std.text.repeat("x", 101)] { assert status(set(USE, "title", title)) == "invalid" }
+}
+
+test "use: a misspelt or missing secret is refused" {
+    for body in ["nothing", "{{username}}", "{{pasword}}", "{{password}} {{ otp}}", "{{password}}{{otp }}", "{{Password}}", "{{\npassword}}", "{{password}}{{\u{a0}otp}}", "{{a_b}}{{password}}"] { assert status(set(USE, "body", body)) == "invalid" }
+    for body in ["{{password}}", "{{{credential}}}", "{{}}{{otp}}", "{{password}{{basic}}", "{{pass word}}{{otp}}", "é{{username}}{{password}}"] { assert status(set(USE, "body", body)) == "ok" }
+    let a = acted(set(set(USE, "body", "{{otp}}{{password}}{{otp}}"), "headers", "[[\"A\",\"{{basic}}\"]]"))?
+    assert a.fills()? == ["basic", "otp", "password"]
+}
+
+test "use: headers can't change where the request goes" {
+    assert status(set(USE, "headers", "[]")) == "ok" && status(set(USE, "headers", "[[\"X-A\",\"\"]]")) == "ok"
+    for h in ["", "x", "{}", "[\"a\"]", "[[\"A\"]]", "[[\"A\",\"b\",\"c\"]]", "[[\"\",\"x\"]]", "[[\"A b\",\"x\"]]", "[[\"A:\",\"x\"]]", "[[\"Host\",\"evil\"]]", "[[\"CONTENT-LENGTH\",\"1\"]]", "[[\"te\",\"x\"]]", "[[\"Proxy-Authorization\",\"x\"]]", "[[\"A\",\"b\\r\\nHost: evil\"]]", "[[\"A\",\"\\t\"]]", "[[\"A\",\"é\"]]"] {
+        assert status(set(USE, "headers", h)) == "invalid"
+    }
+    let many = "[[\"A\",\"b\"]"
+    for _ in 0..23 { many.push(",[\"A\",\"b\"]") }
+    assert status(set(USE, "headers", "$many]")) == "ok" && status(set(USE, "headers", "$many,[\"A\",\"b\"]]")) == "invalid"
+    // One by one these are fine, but together they are more than the HTTPS code takes.
+    let long = "[\"A\",\"${std.text.repeat("x", 4096)}\"]"
+    let all = long.clone()
+    for _ in 0..13 { all.push(",$long") }
+    assert status(set(USE, "headers", "[$all]")) == "ok" && status(set(USE, "headers", "[$all,$long]")) == "invalid"
+}
+
+test "use: how the answer is packed isn't up to the caller" {
+    let packed = "[\"Accept-Encoding\",\"gzip, br\"],[\"ACCEPT-ENCODING\",\"{{otp}}\"]"
+    let a = acted(set(USE, "headers", "[$packed,[\"Accept\",\"b\"]]"))?
+    assert a.headers == [Header { name: "Accept", value: "b" }] && a.fills()? == ["password"]
+    assert status(set(set(USE, "body", "none"), "headers", "[$packed]")) == "invalid"
+}
+
+test "give: up to six different fields, and a reason in one line" {
+    assert acted(set(GIVE, "fields", "username\nalarm pin\notp"))?.fields == ["username", "alarm pin", "otp"]
+    for f in ["", "a\na", "a\n", "a\nb\nc\nd\ne\nf\ng", " a", "a\r\nb", std.text.repeat("x", 61)] { assert status(set(GIVE, "fields", f)) == "invalid" }
+    for p in ["", "a\nb", "a\u{200b}b", std.text.repeat("x", 301)] { assert status(set(GIVE, "purpose", p)) == "invalid" }
+    assert status(set(set(GIVE, "purpose", std.text.repeat("x", 300)), "fields", "a\nb\nc\nd\ne\nf")) == "ok"
+}
+
+test "create: a plain name, a real site and a password on one line" {
+    assert status(CREATE) == "ok"
+    for t in ["", " x", "x ", "a  b", "_x", "é", std.text.repeat("x", 57)] { assert status(set(CREATE, "title", t)) == "invalid" }
+    for u in ["", "a b", "é", std.text.repeat("x", 97)] { assert status(set(CREATE, "username", u)) == "invalid" }
+    for p in ["", "a\nb", "a\u{7f}", "a\u{200d}", "\u{1b}[A", std.text.repeat("x", 2049)] { assert status(set(CREATE, "password", p)) == "invalid" }
+    for p in ["é ß", "\u{f8ff}", std.text.repeat("x", 2048)] { assert status(set(CREATE, "password", p)) == "ok" }
+    for w in ["https://example.org", "https://a.b-c.example.org/~x/y_z.html"] { assert status(set(CREATE, "website", w)) == "ok" }
+    for w in ["", "http://example.org", "https://example", "https://example.o", "https://-a.org", "https://a-.org", "https://a..org", "https://EXAMPLE.org", "https://example.org:443", "https://example.org/a b", "https://example.org?x", "https://${std.text.repeat("a", 64)}.org", "https://example.org/${std.text.repeat("a", 120)}"] {
+        assert status(set(CREATE, "website", w)) == "invalid"
+    }
+}
+
+test "the log line says what and where, and no value" {
+    assert acted(USE)?.line() == " | Demo | POST https://a.com/login" && acted(set(USE, "url", "http://a.com:81?q=1"))?.line() == " | Demo | POST http://a.com:81"
+    assert acted(set(GIVE, "fields", "a\nb"))?.line() == " | Demo | a, b | sign in"
+    assert acted(CREATE)?.line() == " | New One | https://example.org/login"
+    assert acted("{\"action\":\"test\"}")?.line() == ""
+}
+
+test "the exact address after the site" {
+    for (url, target) in [("https://a.com", "/"), ("https://a.com?x=1", "/?x=1"), ("https://a.com/p?", "/p?"), ("http://a.com:1//x?a?b/c", "//x?a?b/c")] { assert acted(set(USE, "url", url))?.target() == target }
+}
+
+test "origins: what counts as the same site" {
+    for (raw, want) in [("example.com", "https://example.com"), ("Example.COM/x", "https://example.com"), ("https://a.com:443/", "https://a.com"), ("http://a.com:443", "http://a.com:443"), ("https://a.com:", "https://a.com"), ("https://a.com:0443", "https://a.com"), ("HTTPS://a.com", "https://a.com"), ("https://a.com#x@y", "https://a.com"), ("https://a.com?x@y", "https://a.com"), ("a.com:8080/x", "https://a.com:8080"), ("https://1.2.3.4:8443/x y", "https://1.2.3.4:8443")] {
+        assert Origin.read(raw) is .Some(o) && o.text() == want
+    }
+    for raw in ["", "https://", "https:///a.com", "ftp://a.com", "//a.com", "https://u@a.com", "https://@a.com", "https://a.com\\@b.com", "https://a.com\\b", "https://a.com ", "https://a.com:x", "https://a.com:0", "https://a.com:65536", "https://a.com:80:90", "https://a.com.:443", "-a.com", "a_b.com", "https://münchen.de", "https://[::1]/", "https://a.com%2f", "example.com/?u=http://x", "javascript://a.com", "https://a.com:4294967739"] {
+        assert Origin.read(raw) is .None
+    }
+    assert Origin.read("http://a.com:81") is .Some(o) && o.key() == "a.com:81" && o.site() == "a.com:81"
+    assert Origin.read("a.com") is .Some(p) && p.key() == "a.com:443" && p.site() == "a.com"
+    assert Origin.read("https://a.com") != Origin.read("http://a.com")
+}

@@ -1,0 +1,138 @@
+/// `vault-approval give`: one approval, one delivery.
+namespace app
+
+@derive(std.Json)
+priv struct UsernameRequest { action: str = "username", title: str }
+@derive(std.Json)
+priv struct GiveRequest { action: str = "give", title: str, fields: str, purpose: str }
+
+pub const WAITING: str = "Waiting for approval on the owner's phone (3 minutes)…"
+
+/// How many seconds a value stays on the clipboard.
+priv const CLIPBOARD_FOR: u64 = 60
+
+/// Where the values go.
+priv enum Place {
+    Clipboard(Clipboard)
+    Stdin { command: Vec<str> }
+    /// Each name with the field that goes into it.
+    Env { command: Vec<str>, names: Vec<(str, str)> }
+}
+
+/// What the words after `give` ask for. Everything that can go wrong on this computer is found here, before the owner's phone rings.
+priv fn place(h: Here, give: GiveArgs) -> Place needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } fails { Usage, Refused } {
+    let names: Vec<(str, str)> = []
+    for pair in give.env {
+        let std.text.Pair { before: name, after: field } = std.text.split_once(pair, "=") ?? { fail Usage { message: ENV_LOOKS_LIKE } }
+        if !is_name(name) || field.is_empty() { fail Usage { message: ENV_LOOKS_LIKE } }
+        names.push((name, field))
+    }
+    let command: Vec<str> = []
+    for word in give.command {
+        // Without this, a forgotten -- would quietly run the wrong thing.
+        if !word.after_double_dash { fail Usage { message: "Put -- before the command." } }
+        command.push(word.path.to_str() ?? { fail Usage { message: "The command isn't ordinary text (UTF-8)." } })
+    }
+    if give.clipboard != command.is_empty() || (give.clipboard && !names.is_empty()) {
+        fail Usage { message: "Say where it goes: --clipboard, or -- and a command." }
+    }
+    if !names.is_empty() && filled(give.field).is_some() { fail Usage { message: "Use --env or --field, not both." } }
+    if give.clipboard { return .Clipboard(find_clipboard(h.settings.pasteboard, CLIPBOARD_FOR)?) }
+    if std.sys.which(command[0], .AllowScripts) is .None {
+        fail Refused { message: "There's no program called ${quoted(command[0])}, so nothing was asked for." }
+    }
+    if names.is_empty() { .Stdin { command } } else { .Env { command, names } }
+}
+
+/// Blood 0.0.22 hands our environment on as text, so a variable that isn't text reaches the command changed.
+priv fn warn_of_changed_variables() needs { std.sys.Env, std.sys.Stdio } {
+    for v in std.sys.Env.vars_bytes() {
+        if (try v.key.to_str()) is .Ok(_) && (try v.value.to_str()) is .Ok(_) { continue }
+        std.sys.Stdio.eprintln("The variable ${quoted(std.text.from_utf8_lossy(v.key))} isn't ordinary text (UTF-8), so the command will get a changed copy of it.")
+    }
+}
+
+priv const ENV_LOOKS_LIKE: str = "--env looks like NAME=field, for example --env API_KEY=credential"
+
+priv fn is_name(text: str) -> bool {
+    if text.is_empty() || std.text.is_ascii_digit(text.byte(0)) { return false }
+    std.bytes.of_str(text).all({ b => std.text.is_ascii_alnum(b) || b == '_' })
+}
+
+pub fn run_give(h: Here, give: GiveArgs) -> u8 needs { Asking, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
+    let to = place(h, give)?
+    let fields: Vec<str> = []
+    let shown = "clipboard"
+    match to {
+        .Clipboard(_) => (),
+        .Stdin { command } => shown = std.text.join(command, " "),
+        .Env { command, names } => {
+            shown = std.text.join(command, " ")
+            for n in names { if !fields.contains(n.1) { fields.push(n.1.clone()) } }
+        },
+    }
+    if fields.is_empty() { fields.push(filled(give.field) ?? "password") }
+    if !(to is .Clipboard(_)) { warn_of_changed_variables() }
+
+    let answer = Answer { status: "missing_field" }
+    if fields == ["username"] {
+        // A username needs no approval. A custom field that is only labelled "username" still does.
+        answer = ask(h, std.json.encode(UsernameRequest { title: give.title.clone() }))?
+        if answer.status == "username" {
+            answer.status = "given"
+            answer.values.insert("username", answer.username.clone() ?? { fail unavailable() })
+        }
+    }
+    if answer.status == "missing_field" {
+        std.sys.Stdio.eprintln(WAITING)
+        answer = ask(h, std.json.encode(GiveRequest {
+            title: give.title.clone(), fields: std.text.join(fields, "\n"), purpose: one_line("${give.purpose} ($shown)")
+        }))?
+    }
+    if answer.status != "given" { return report(answer)? }
+
+    let hidden: Vec<Vec<u8>> = []
+    for name in answer.values.keys_view() {
+        if name != "username" { hidden.append_move(forms(value(answer, name)?)) }
+    }
+    match to {
+        .Clipboard(clipboard) => {
+            to_clipboard(clipboard, std.bytes.of_str(value(answer, fields[0])?), CLIPBOARD_FOR)?
+            0
+        },
+        .Stdin { command } => deliver(command, .Stdin { secret: std.bytes.of_str(value(answer, fields[0])?) }, hidden)?,
+        .Env { command, names } => {
+            let values: Vec<(str, str)> = []
+            for n in names { values.push((n.0.clone(), value(answer, n.1)?)) }
+            deliver(command, .Env { values }, hidden)?
+        },
+    }
+}
+
+priv fn value(answer: Answer, field: str) -> str fails { Refused } {
+    answer.values.lookup(field) ?? { fail unavailable() }
+}
+
+priv const LONGEST_PURPOSE: u64 = 300
+
+/// `text` on one line of at most 300 characters, for the phone.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    let gap = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) { gap = n > 0; continue }
+        if gap { out.push(" "); n += 1; gap = false }
+        out.push_char(c)
+        n += 1
+    }
+    if n <= LONGEST_PURPOSE { return out }
+    let kept = ""
+    n = 1
+    for c in out.chars() {
+        if n == LONGEST_PURPOSE { break }
+        kept.push_char(c)
+        n += 1
+    }
+    "$kept…"
+}

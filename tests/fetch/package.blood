@@ -1,0 +1,9 @@
+/// Test only, never shipped: sends one request with pkg/native, for tests/net.mjs.
+Package {
+    name: "fetch"
+    entry: "fetch.main"
+    deps: [
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sodium", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,199 @@
+/// tests/wire.mjs checks the same messages against another implementation, in both directions.
+namespace core.wire
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn is_received(stream: [u8], w: Waiting, h: HostCard) -> bool needs { sodium.Raw } {
+    match move (try receive(stream, w, h)) { .Ok(s) => { sodium.Secret.close(move s); true }, .Err(_) => false }
+}
+priv fn is_readable(m: [u8], h: HostKeys) -> bool needs { sodium.Raw } {
+    match move (try read(m, h)) { .Ok(q) => { Question.close(move q); true }, .Err(_) => false }
+}
+priv fn new_host() -> HostKeys needs { sodium.Raw } fails { core.Failure } {
+    let wrapping = sodium.Secret.random(32)
+    defer sodium.Secret.close(move wrapping)
+    HostKeys.from_file(HostKeys.new_file(wrapping)?, wrapping)?
+}
+priv fn new_machine() -> sodium.SigningKey needs { sodium.Raw } fails { sodium.Refused } { sodium.SigningKey.from_seed(sodium.random(32))? }
+
+test "a question and its answer are sealed, signed and tied together" {
+    provide { sodium.Raw } {
+        sodium.start()
+        let me = new_machine()?
+        defer sodium.SigningKey.close(move me)
+        let other = new_machine()?
+        defer sodium.SigningKey.close(move other)
+        let host = new_host()?
+        defer HostKeys.close(move host)
+        let fake = new_host()?
+        defer HostKeys.close(move fake)
+        let card = host.card()
+
+        let (m, w) = ask(bytes("{\"at\":1}"), me, card)?
+        defer Waiting.close(move w)
+        let (m2, w2) = ask(bytes("{\"at\":1}"), me, card)?
+        defer Waiting.close(move w2)
+        assert m.len() == 96 + 64 + 256 + 48 && m != m2
+        let q = read(m, host)?
+        assert q.key == core.url64(me.public) && q.id.len() == 32 && q.text.view().len() == 256 && q.text.view().starts_with("{\"at\":1}  ")
+        let a = answer(move q, bytes("{\"status\":\"given\"}"), host)?
+        assert a.len() == 1 + 64 + 256 + 48
+        let got = receive(a, w, card)?
+        defer sodium.Secret.close(move got)
+        assert got.view().len() == 256 && got.view().starts_with("{\"status\":\"given\"}  ")
+        assert !is_received(a, w2, card) // the answer to another question
+        assert !is_received(a, w, fake.card()) // another host
+        assert !is_readable(m, fake)
+        // Any changed bit, and any place where it is cut off.
+        for i in 0..a.len() {
+            let bad = a.clone()
+            bad[i] = bad[i] ^ 1
+            assert !is_received(bad, w, card) && !is_received(a.view_of()[..i], w, card)
+        }
+        for i in 0..m.len() {
+            let bad = m.clone()
+            bad[i] = bad[i] ^ 1
+            assert !is_readable(bad, host) && !is_readable(m.view_of()[..i], host)
+        }
+        // Another machine signs and sends a question that it copied.
+        let stolen = other.public.clone()
+        stolen.push_bytes(other.sign(bound(ASKED, card.sign, other.public, m.view_of()[96..])))
+        stolen.push_bytes(m.view_of()[96..])
+        assert !is_readable(stolen, host)
+        // The same sealed bytes, signed for another host.
+        let moved = me.public.clone()
+        moved.push_bytes(me.sign(bound(ASKED, fake.card().sign, me.public, m.view_of()[96..])))
+        moved.push_bytes(m.view_of()[96..])
+        assert !is_readable(moved, host)
+    }
+}
+
+test "an answer may come after any number of heartbeats, and nothing else" {
+    provide { sodium.Raw } {
+        let me = new_machine()?
+        defer sodium.SigningKey.close(move me)
+        let host = new_host()?
+        defer HostKeys.close(move host)
+        let (m, w) = ask([], me, host.card())?
+        defer Waiting.close(move w)
+        let a = answer(read(m, host)?, bytes("{}"), host)?
+        for n in [0u64, 1, 12, 5000] {
+            let stream = Vec.filled(n, BEAT)
+            assert !is_received(stream, w, host.card())
+            stream.push_bytes(a)
+            assert is_received(stream, w, host.card())
+            stream.push(BEAT)
+            assert !is_received(stream, w, host.card())
+        }
+        for before in ["\r", " ", "\x01", "\n\x01", "\n\r\n"] {
+            let stream = bytes(before)
+            stream.push_bytes(a)
+            assert !is_received(stream, w, host.card())
+        }
+    }
+}
+
+test "the length of a message says little, and the longest request fits" {
+    provide { sodium.Raw } {
+        let me = new_machine()?
+        defer sodium.SigningKey.close(move me)
+        let host = new_host()?
+        defer HostKeys.close(move host)
+        for (n, size) in [(0u64, 208u64), (1, 464), (256, 464), (257, 720)] {
+            let (m, w) = ask(Vec.filled(n, 120u8), me, host.card())?
+            Waiting.close(move w)
+            assert m.len() == size && is_readable(m, host)
+        }
+        // As long as a line on the host's socket may be.
+        let request = std.text.repeat("x", 262_144)
+        let (m, w) = ask(core.HostClock.new().date(request, 1_766_700_000_000), me, host.card())?
+        defer Waiting.close(move w)
+        assert m.len() <= QUESTION_MOST && QUESTION_MOST - m.len() < 256 && is_readable(m, host)
+    }
+}
+
+test "a code finds its own host and no other" {
+    provide { sodium.Raw } {
+        let host = new_host()?
+        defer HostKeys.close(move host)
+        let fake = new_host()?
+        defer HostKeys.close(move fake)
+        let (code, secret) = new_code(host.card())
+        assert code.len() == 44 && code.starts_with("1") && secret.len() == 22 && code != new_code(host.card()).0
+        let card = host.card().bytes()
+        assert card.len() == 64
+        let (got, h) = trust(code, card)?
+        assert got == secret && h.bytes() == card
+        // Either key swapped, and a damaged code or card.
+        let (ours, theirs) = (host.card(), fake.card())
+        for wrong in [HostCard { sign: ours.sign.clone(), seal: theirs.seal.clone() }, HostCard { sign: theirs.sign.clone(), seal: ours.seal.clone() }, HostCard { sign: ours.seal.clone(), seal: ours.sign.clone() }, theirs] {
+            assert (try trust(code, wrong.bytes())) is .Err(_)
+        }
+        for bad in ["", "1", code[..43].clone(), "${code}A", " $code", "2${code[1..]}", "é${code[2..]}", "1${std.text.repeat("=", 43)}", "${code[..43]}é", code.replace(code[30..31].clone(), "!")] { assert (try trust(bad, card)) is .Err(_) }
+        assert (try trust(code, card.view_of()[..63])) is .Err(_) && (try trust(code, [])) is .Err(_)
+    }
+}
+
+test "the eight characters of a key" {
+    provide { sodium.Raw } {
+        assert check(Vec.filled(32, 0u8)) == "2ZQR-GCW8"
+        for n in 0..50 {
+            let c = check(Vec.filled(32, n.to_u8()))
+            assert c.len() == 9 && c.byte(4) == '-'
+            for i in 0..9 { assert i == 4 || LETTERS.contains(c[i..i + 1]) }
+        }
+    }
+}
+
+/// What opening a file fails with, if it does.
+priv fn why(file: [u8], wrapping: sodium.Secret) -> Option<core.Failure> needs { sodium.Raw } {
+    match move (try HostKeys.from_file(file, wrapping)) { .Ok(k) => { HostKeys.close(move k); .None }, .Err(f) => .Some(f) }
+}
+
+test "host.sealed opens to the same keys, and never if anything is wrong with it" {
+    provide { sodium.Raw } {
+        let wrapping = sodium.Secret.random(32)
+        defer sodium.Secret.close(move wrapping)
+        let other = sodium.Secret.random(32)
+        defer sodium.Secret.close(move other)
+        let short = sodium.Secret.random(31)
+        defer sodium.Secret.close(move short)
+        let file = HostKeys.new_file(wrapping)?
+        assert file.len() == 12 + 64 + 16 && file != HostKeys.new_file(wrapping)?
+        let one = HostKeys.from_file(file, wrapping)?
+        defer HostKeys.close(move one)
+        let two = HostKeys.from_file(file, wrapping)?
+        defer HostKeys.close(move two)
+        assert one.card().bytes() == two.card().bytes() && one.card().sign != one.card().seal
+        for i in 0..file.len() {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ 1
+            assert why(bad, wrapping) is .Some(.Unavailable) && why(file.view_of()[..i], wrapping) is .Some(.Unavailable)
+        }
+        assert why(file, other) is .Some(.Unavailable) && why(file, short) is .Some(.Unavailable) && (try HostKeys.new_file(short)) is .Err(.Unavailable)
+        // Sealed with the right key, but as another file or with something else inside.
+        let seed: Vec<u8> = Vec.filled(64, 5u8)
+        assert why(sodium.lock(seed, FILE, wrapping)?, wrapping) is .None && why(sodium.lock(seed, "", wrapping)?, wrapping) is .Some(.Unavailable)
+        for n in [0u64, 32, 63, 65] { assert why(sodium.lock(Vec.filled(n, 5u8), FILE, wrapping)?, wrapping) is .Some(.Unavailable) }
+    }
+}
+
+test "the host's keys serve many questions at once" {
+    provide { sodium.Raw, std.tasks.PoolTasks } {
+        let host = new_host()?
+        defer HostKeys.close(move host)
+        let turns: Vec<u64> = [i for i in 0..32u64]
+        let right = std.tasks.par_map(turns, { i => (try round(host, i)) is .Ok(true) })
+        assert right.len() == 32 && !right.contains(false)
+    }
+}
+priv fn round(host: HostKeys, i: u64) -> bool needs { sodium.Raw } fails { sodium.Refused } {
+    let me = new_machine()?
+    defer sodium.SigningKey.close(move me)
+    let (m, w) = ask(bytes("question $i"), me, host.card())?
+    defer Waiting.close(move w)
+    let q = read(m, host)?
+    let said = std.text.from_utf8_lossy(q.text.view()).trim()
+    let got = receive(answer(move q, bytes("answer to $said"), host)?, w, host.card())?
+    defer sodium.Secret.close(move got)
+    std.text.from_utf8_lossy(got.view()).trim() == "answer to question $i"
+}

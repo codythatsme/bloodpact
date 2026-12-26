@@ -1,0 +1,92 @@
+/// The phone's answers in passkey.json were made by Node's OpenSSL. Run these from the workspace root.
+namespace core
+
+@derive(std.Json)
+priv struct Vectors { once: str, window: str, id: str, key: str, approvals: Map<str, Map<str, str>>, forged: Map<str, Map<str, str>>, registration: Map<str, str>, unregistered: Map<str, Map<str, str>>, in_1password: Map<str, str> }
+
+priv fn vectors() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } { std.json.decode_bytes<Vectors>(std.sys.Fs.read("pkg/core/vectors/passkey.json")?)? }
+
+priv fn here() -> Origin { Origin { secure: true, host: "mini.example.ts.net", port: 17790 } }
+
+/// The same request that passkey.mjs signed.
+priv fn asked() -> Challenge {
+    let a = Action { kind: .Use, title: "Démo", url: "https://example.org/login?x=1", method: "POST", body: "{\"p\":\"{{password}}\"}", headers: [Header { name: "Content-Type", value: "application/json" }], origin: Origin.read("https://example.org") }
+    Challenge { id: std.text.repeat("A", 32), nonce: std.text.repeat("B", 64), ends: 0, expires: 0, action: a, machine: Machine { name: "Linux box", key: url64(Vec.filled(32, 9u8)) }, item: std.text.repeat("a", 26) }
+}
+
+priv fn answer(from: Map<str, str>) -> Ask fails { Failure } { Ask.read(std.bytes.of_str(std.json.encode(from)))? }
+
+test "a real Face ID approval counts, for the time that was chosen" {
+    provide { std.sys.Host, sodium.Raw, p256.Raw } {
+        let v = vectors()?
+        let c = asked()
+        assert url64(c.digest(0)) == v.once && url64(c.digest(15)) == v.window
+        let keys: Vec<Passkey> = [Passkey { id: "other", key: std.enc.hex_decode_vec(v.key)?, added: 0 }, Passkey { id: v.id.clone(), key: std.enc.hex_decode_vec(v.key)?, added: 0 }]
+        assert approved(c, answer(v.approvals.get("once")?)?, keys, here())? == 0
+        assert approved(c, answer(v.approvals.get("window")?)?, keys, here())? == 15
+        // The same answer doesn't fit any other request, a request without a window, or no passkeys at all.
+        let other = asked()
+        other.nonce = "C"
+        assert (try approved(other, answer(v.approvals.get("once")?)?, keys, here())) is .Err(.Denied)
+        let elsewhere = asked()
+        elsewhere.machine.key = HOST_KEY
+        assert (try approved(elsewhere, answer(v.approvals.get("once")?)?, keys, here())) is .Err(.Denied)
+        let test_only = asked()
+        test_only.action.kind = .Test
+        assert (try approved(test_only, answer(v.approvals.get("window")?)?, keys, here())) is .Err(.Denied)
+        assert (try approved(c, answer(v.approvals.get("once")?)?, [], here())) is .Err(.Denied)
+    }
+}
+
+test "forged approvals are refused" {
+    provide { std.sys.Host, sodium.Raw, p256.Raw } {
+        let v = vectors()?
+        let keys: Vec<Passkey> = [Passkey { id: v.id.clone(), key: std.enc.hex_decode_vec(v.key)?, added: 0 }]
+        assert v.forged.len() == 14
+        for name in v.forged.keys_view() { assert (try approved(asked(), answer(v.forged.get(name)?)?, keys, here())) is .Err(.Denied) }
+        assert (try approved(asked(), Ask.read("{}")?, keys, here())) is .Err(.Denied)
+        // Any changed byte.
+        for part in ["client", "auth", "signature"] {
+            let good = v.approvals.get("once")?
+            let whole: str = good.get(part)?
+            let bytes = std.enc.base64_decode_vec(whole, .UrlNoPad)?
+            for i in 0..bytes.len() {
+                let bad = bytes.clone()
+                bad[i] = bad[i] ^ 1
+                good.insert(part.clone(), url64(bad))
+                assert (try approved(asked(), answer(good)?, keys, here())) is .Err(.Denied)
+            }
+        }
+    }
+}
+
+test "a phone registers one real key" {
+    provide { std.sys.Host, sodium.Raw, p256.Raw } {
+        let v = vectors()?
+        let challenge: Vec<u8> = Vec.filled(32, 7u8)
+        let k = registered(challenge, answer(v.registration)?, here(), 1766000000)?
+        assert k.id == v.id && std.enc.hex_str(k.key) == v.key && k.added == 1766000000
+        assert v.unregistered.len() == 10
+        for name in v.unregistered.keys_view() { assert (try registered(challenge, answer(v.unregistered.get(name)?)?, here(), 0)) is .Err(.Denied) }
+        assert (try registered(challenge, answer(v.in_1password)?, here(), 0)) is .Err(.WrongSite)
+        // Cut anywhere, it is refused and nothing traps.
+        let whole: str = v.registration.get("auth")?
+        let auth = std.enc.base64_decode_vec(whole, .UrlNoPad)?
+        for n in 0..auth.len() {
+            let cut = v.registration.clone()
+            cut.insert("auth", url64(auth.view_of()[..n]))
+            assert (try registered(challenge, answer(cut)?, here(), 0)) is .Err(.Denied)
+        }
+    }
+}
+
+test "what a phone shows to see the list is its own, and this host's" {
+    provide { sodium.Raw } {
+        let key = sodium.Secret.random(32)
+        defer sodium.Secret.close(move key)
+        let other = sodium.Secret.random(32)
+        defer sodium.Secret.close(move other)
+        let pass = list_pass(key, "phone")
+        assert pass.len() == 43 && pass == list_pass(key, "phone") && pass != list_pass(key, "phone2") && pass != list_pass(other, "phone")
+    }
+}

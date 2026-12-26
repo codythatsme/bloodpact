@@ -1,0 +1,54 @@
+/// Scheme, host and port. A secret only ever goes to an origin saved on its own login.
+namespace core
+
+@derive(Eq, Show)
+pub struct Origin { pub secure: bool, pub host: str, pub port: u64 }
+
+/// The origin of an address such as `https://example.com/login`, or of just `example.com`. None for anything unusual:
+/// a user name, a host that isn't plain letters, digits, dots and dashes, or a scheme that isn't the web's.
+pub fn Origin.read(address: str) -> Option<Origin> {
+    let whole = if address.contains("://") { address.clone() } else { "https://$address" }
+    let low = std.text.ascii_lower_str(whole)
+    let secure = low.starts_with("https://")
+    if !secure && !low.starts_with("http://") { return .None }
+    let from: u64 = if secure { 8 } else { 7 }
+    let to = low.len()
+    for i in from..low.len() { if has_byte("/?#", low.byte(i)) { to = i; break } }
+    let place = std.bytes.of_str(low)[from..to].to_vec()
+    let colon = std.bytes.find_byte(place, 0, place.len(), ':')
+    let host = place.view_of()[..colon]
+    let n = host.len()
+    if n == 0 || n > 253 || !is_low(host, ".-") || !is_low_alnum(host[0]) || !is_low_alnum(host[n - 1]) { return .None }
+    let port: u64 = if secure { 443 } else { 80 }
+    if colon + 1 < place.len() {
+        let digits = std.text.from_utf8_lossy(place.view_of()[colon + 1..])
+        if digits.len() > 5 || !is_digits(digits) { return .None }
+        port = std.num.parse_u64(digits) ?? 0
+        if port == 0 || port > 65535 { return .None }
+    }
+    .Some(Origin { secure, host: std.text.from_utf8_lossy(host), port })
+}
+
+priv fn is_digits(s: [u8]) -> bool {
+    for c in s { if !std.text.is_ascii_digit(c) { return false } }
+    !s.is_empty()
+}
+
+/// `https://example.com`, with the port only when it isn't the usual one.
+pub fn Origin.text(o: Origin) -> str { "${if o.secure { "https" } else { "http" }}://${o.site()}" }
+
+/// The same without the scheme, which is what a browser sends as `Host`.
+pub fn Origin.site(o: Origin) -> str {
+    let usual: u64 = if o.secure { 443 } else { 80 }
+    if o.port == usual { o.host.clone() } else { "${o.host}:${o.port}" }
+}
+
+/// Whether the phone's page can be there. A passkey needs https and a name with a dot in it, not a number. Tests use localhost.
+pub fn Origin.can_be_home(o: Origin) -> bool {
+    let from: u64 = 0
+    for i in 0..o.host.len() { if o.host.byte(i) == '.' { from = i + 1 } }
+    o.host == "localhost" || (o.secure && from > 0 && !is_digits(std.bytes.of_str(o.host)[from..]))
+}
+
+/// `example.com:443`, always with the port, which is how config.json names a pinned site.
+pub fn Origin.key(o: Origin) -> str { "${o.host}:${o.port}" }

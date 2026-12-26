@@ -1,0 +1,50 @@
+/// `trial SETTINGS.json ARGS...` does what `vault-approval ARGS...` does, with the settings in that file.
+namespace trial
+
+@derive(std.Json)
+priv struct MacFile { plist: str, client: str, lock: str, path: str, program: str, port: u64, outside: u64 }
+
+/// All but `home` have to be there, so that a test can't fall back to the real folders by leaving one out.
+@derive(std.Json)
+priv struct File {
+    root: str
+    state: str
+    service_uid: u32
+    root_uid: u32
+    op: str
+    lifetime_ms: u64
+    gap_ms: u64
+    pasteboard: str
+    /// Only for the groups that set up a made-up Mac.
+    mac: Option<MacFile> = .None
+    /// Stands for the user's home folder. If it's left out there is none, and never the real one.
+    home: str = ""
+}
+
+priv fn settings(path: str) -> Option<(core.Settings, app.Mac, str)> needs { std.sys.Fs } {
+    let f = try { std.json.decode<File>(std.sys.Fs.read_text(path)?)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => return .None
+    }
+    // The clipboard everyone shares has no name.
+    if f.pasteboard.is_empty() { return .None }
+    // Without one, `host setup` finds nothing to run.
+    let m = f.mac ?? MacFile { plist: "", client: "", lock: "/nowhere", path: "/nowhere", program: "", port: 1, outside: 1 }
+    .Some((core.Settings {
+        root: f.root.clone(), state: f.state.clone(), service_uid: f.service_uid, root_uid: f.root_uid, op: f.op.clone()
+        lifetime_ms: f.lifetime_ms, gap_ms: f.gap_ms, pasteboard: .Private { name: f.pasteboard.clone() }
+    }, app.Mac { plist: m.plist.clone(), client: m.client.clone(), lock: m.lock.clone(), path: m.path.clone(), program: m.program.clone(), port: m.port, outside: m.outside }, f.home.clone()))
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args_bytes()
+    let path = if args.is_empty() { "" } else { args[0].to_str() ?? "" }
+    let .Some((s, mac, home)) = settings(path) else {
+        std.sys.Stdio.eprintln("trial: the first word must name a JSON file with every setting in it")
+        return 64
+    }
+    provide { std.os.Libc } {
+        provide { std.os.ExitCleanup, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } {
+            app.run(s, mac, home, args.view_of()[1..])
+        }
+    }
+}

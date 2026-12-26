@@ -1,0 +1,208 @@
+/// What an agent asks for, checked in full before anyone is bothered with it.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Test, Create, Use, Give, Join }
+
+pub fn Kind.text(k: Kind) -> str { match k { .Test => "test", .Create => "create", .Use => "use", .Give => "give", .Join => "join" } }
+
+@derive(Eq, Show)
+pub struct Header { pub name: str, pub value: str }
+
+/// Only the parts its kind needs are filled in.
+pub struct Action {
+    pub kind: Kind
+    pub title: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub website: str = ""
+    pub url: str = ""
+    pub method: str = ""
+    pub body: str = ""
+    pub purpose: str = ""
+    pub fields: Vec<str> = []
+    pub headers: Vec<Header> = []
+    /// Where a `use` goes: `url`'s site.
+    pub origin: Option<Origin> = .None
+}
+
+priv const METHODS: [str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+/// Headers that would change where a request goes or where it ends.
+priv const REFUSED: [str; 9] = ["host", "content-length", "connection", "transfer-encoding", "upgrade", "te", "trailer", "expect", "keep-alive"]
+/// Together. The HTTPS code takes 64 KB, and the secrets still have to fit.
+priv const HEADERS_MOST: u64 = 60_000
+
+pub fn Action.read(from: Ask) -> Action fails { Failure } {
+    let a = match from.text("action") {
+        "test" => Action { kind: .Test }
+        "create" => new_login(from)?
+        "give" => given(from)?
+        "use" => used(from)?
+        _ => fail .Invalid
+    }
+    let known: [str] = match a.kind {
+        .Test => ["action"]
+        .Create => ["action", "title", "username", "password", "website"]
+        .Give => ["action", "title", "fields", "purpose"]
+        .Use => ["action", "title", "url", "method", "headers", "body"]
+        // Not among the words above: a join isn't about a login, so the host makes its `Action` itself.
+        .Join => []
+    }
+    let found: u64 = 0
+    for name in known { if from.has(name) { found += 1 } }
+    // Nothing unknown and, except in a `use`, nothing left out.
+    if found != from.len() || (a.kind != .Use && found != known.len()) { fail .Invalid }
+    a
+}
+
+priv fn new_login(from: Ask) -> Action fails { Failure } {
+    let a = Action { kind: .Create, title: from.text("title").to_owned(), username: from.text("username").to_owned(), password: from.text("password").to_owned(), website: from.text("website").to_owned() }
+    let t = a.title.len()
+    if t == 0 || t > 56 || !std.text.is_ascii_alnum(a.title.byte(0)) || !is_made_of(a.title, " _().@+-") || a.title.ends_with(" ") || a.title.contains("  ") { fail .Invalid }
+    if a.username.is_empty() || a.username.len() > 96 || !is_made_of(a.username, "_+.@-") { fail .Invalid }
+    if a.password.is_empty() || a.password.len() > 2048 || has_control(a.password) { fail .Invalid }
+    if !is_website(a.website) { fail .Invalid }
+    a
+}
+
+/// `https://`, a name with a real-looking ending, and at most a simple path.
+priv fn is_website(s: str) -> bool {
+    if s.len() > 128 || !s.starts_with("https://") { return false }
+    let slash = std.bytes.find_byte(s, 8, s.len(), '/')
+    for c in std.bytes.of_str(s)[slash..] { if !std.text.is_ascii_alnum(c) && !has_byte("_./~-", c) { return false } }
+    let parts = std.text.split(s[8..slash].clone(), ".")
+    for i in 0..parts.len() {
+        let p = std.bytes.of_str(parts[i])
+        let n = p.len()
+        if i + 1 == parts.len() {
+            for c in p { if !std.text.is_ascii_lower(c) { return false } }
+            return i > 0 && n >= 2 && n <= 24
+        }
+        if n == 0 || n > 63 || !is_low(p, "-") || p[0] == '-' || p[n - 1] == '-' { return false }
+    }
+    false
+}
+
+priv fn given(from: Ask) -> Action fails { Failure } {
+    let a = Action { kind: .Give, title: from.text("title").to_owned(), purpose: from.text("purpose").to_owned(), fields: std.text.split(from.text("fields").to_owned(), "\n") }
+    if !plain(a.title, 100) || !plain(a.purpose, 300) || a.fields.len() > 6 { fail .Invalid }
+    for i in 0..a.fields.len() {
+        if !plain(a.fields[i], 60) { fail .Invalid }
+        for j in 0..i { if a.fields[i] == a.fields[j] { fail .Invalid } }
+    }
+    a
+}
+
+priv fn used(from: Ask) -> Action fails { Failure } {
+    let a = Action { kind: .Use, title: from.text("title").to_owned(), url: from.text("url").to_owned(), method: from.text("method").to_owned(), body: from.text("body").to_owned() }
+    if !plain(a.title, 100) || a.url.len() > 2048 || a.body.len() > 65536 || !is_url(a.url) { fail .Invalid }
+    let known = false
+    for m in METHODS { if m == a.method { known = true } }
+    if !known { fail .Invalid }
+    a.origin = Origin.read(a.url)
+    if a.origin is .None { fail .Invalid }
+    if from.has("headers") { a.headers = headers(from.text("headers"))? }
+    let names = a.fills()?
+    // A request with no secret in it needs no approval.
+    if !(names.any { n => n != "username" }) || (a.method == "GET" && !a.body.is_empty()) { fail .Invalid }
+    a
+}
+
+/// `http://` or `https://`, a host, and only characters that mean the same everywhere.
+priv fn is_url(s: str) -> bool {
+    let from: u64 = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { return false }
+    let host = true
+    for c in std.bytes.of_str(s)[from..] {
+        if host && (c == '/' || c == '?') { host = false }
+        let extra = if host { ".:-" } else { "-._~!$&'()*+,;=:@%/?" }
+        if !std.text.is_ascii_alnum(c) && !has_byte(extra, c) { return false }
+    }
+    true
+}
+
+/// `[["Name","value"], ...]`
+priv fn headers(from: str) -> Vec<Header> fails { Failure } {
+    checked_headers(std.json.decode<Vec<Vec<str>>>(from) catch { _ => fail .Invalid })?
+}
+
+/// Pairs of a name and a value, if a request may have them.
+priv fn checked_headers(pairs: Vec<Vec<str>>) -> Vec<Header> fails { Failure } {
+    if pairs.len() > 24 { fail .Invalid }
+    let out: Vec<Header> = []
+    let total: u64 = 0
+    for p in pairs {
+        if p.len() != 2 || p[0].is_empty() || p[0].len() > 64 || !is_made_of(p[0], "-") || p[1].len() > 4096 || !is_all_printable(p[1]) { fail .Invalid }
+        let low = std.text.ascii_lower_str(p[0])
+        if low.starts_with("proxy-") { fail .Invalid }
+        for r in REFUSED { if r == low { fail .Invalid } }
+        // The HTTPS code asks for the packing it can undo. In any other, the answer would be lost after the login was used.
+        if low == "accept-encoding" { continue }
+        total += p[0].len() + p[1].len()
+        out.push(Header { name: p[0].clone(), value: p[1].clone() })
+    }
+    if total > HEADERS_MOST { fail .Invalid }
+    out
+}
+
+/// What a header may hold.
+priv fn is_all_printable(s: [u8]) -> bool {
+    for c in s { if c < 0x20 || c >= 0x7f { return false } }
+    true
+}
+
+/// Which of the login's values a `use` sends, each once and in order. Fails if one is misspelt, because it would be
+/// sent as text.
+pub fn Action.fills(a: Action) -> Vec<str> fails { Failure } {
+    let out: Vec<str> = []
+    note_holes(a.body, mut out)?
+    for h in a.headers { note_holes(h.value, mut out)? }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn note_holes(text: str, mut out: Vec<str>) fails { Failure } {
+    let at: u64 = 0
+    while next_hole(text, at) is .Some(hole) {
+        if !hole.known { fail .Invalid }
+        out.push(hole.name.clone())
+        at = hole.to
+    }
+}
+
+/// The path of a `use`, without what follows a `?`. Empty if the address ends at the site.
+pub fn Action.path(a: Action) -> str {
+    let s: [u8] = a.url
+    let from = a.site_end()
+    a.url[from..s.find_byte(from, s.len(), '?')].clone()
+}
+
+/// The path of a `use` and everything after it, just as it is sent.
+pub fn Action.target(a: Action) -> str {
+    let rest = a.url[a.site_end()..].clone()
+    if rest.starts_with("/") { rest } else { "/$rest" }
+}
+
+priv fn Action.site_end(a: Action) -> u64 {
+    let s: [u8] = a.url
+    let from: u64 = if a.url.starts_with("https://") { 8 } else { std.num.min(7, s.len()) }
+    std.num.min(s.find_byte(from, s.len(), '/'), s.find_byte(from, s.len(), '?'))
+}
+
+/// What the log says about a request, after when, what and how it went. Never a value, nor what follows a `?`.
+pub fn Action.line(a: Action) -> str {
+    match a.kind {
+        .Test | .Join => ""
+        .Create => " | ${a.title} | ${a.website}"
+        .Give => " | ${a.title} | ${std.text.join(a.fields, ", ")} | ${a.purpose}"
+        .Use => " | ${a.title} | ${a.method} ${a.site()}${a.path()}"
+    }
+}
+
+/// Where a `use` goes, as text.
+pub fn Action.site(a: Action) -> str { if a.origin is .Some(o) { o.text() } else { "" } }
+
+/// Everything but the new password, for the page and the signature.
+pub fn Action.shown(a: Action) -> Action { Action { password: "", ..a.clone() } }
+
+pub fn Action.wipe(mut a: Action) { std.text.zeroize(mut a.password) }

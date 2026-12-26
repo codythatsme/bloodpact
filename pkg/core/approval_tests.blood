@@ -1,0 +1,94 @@
+namespace core
+
+priv fn use_action(url: str, body: str) -> Action { Action { kind: .Use, title: "Démo", url: url.clone(), method: "POST", body: body.clone(), headers: [Header { name: "Content-Type", value: "application/json" }], origin: Origin.read(url) } }
+priv fn give_action() -> Action { Action { kind: .Give, title: "Demo", fields: ["password", "otp"], purpose: "sign in" } }
+priv fn linux() -> Machine { Machine { name: "Linux box", key: url64(Vec.filled(32, 0u8)) } }
+priv fn mini() -> Machine { Machine { name: "Mac mini", key: HOST_KEY } }
+/// A request of the Linux box.
+priv fn asked_for(a: Action) -> Challenge needs { sodium.Raw } { Challenge.new(a, linux(), "", 0, 1000, 180 * SECOND) }
+priv fn page(a: Action) -> std.json.Value needs { sodium.Raw } fails { std.json.Bad } { page_with(a, Around { host: "Mac mini", others: [], reused: false })? }
+priv fn page_with(a: Action, around: Around) -> std.json.Value needs { sodium.Raw } fails { std.json.Bad } { std.json.Value.parse_bytes(asked_for(a).page("a.com", [Passkey { id: "k1", key: [], added: 0 }], around))? }
+priv fn at(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.encode() } else { "" } }
+
+test "the page shows everything about a web request" {
+    provide { sodium.Raw } {
+        let p = page(use_action("http://a.com:81/login?x=1", "{\"p\":\"{{password}}\"}"))?
+        for (name, want) in [("kind", "\"use\""), ("title", "\"Démo\""), ("site", "\"http://a.com:81\""), ("request", "\"POST /login?x=1\""), ("fills", "[\"password\"]"), ("body", "\"{\\\"p\\\":\\\"{{password}}\\\"}\""), ("cut", "0"), ("headers", "[\"Content-Type: application/json\"]"), ("plain", "true"), ("expires", "1180"), ("minutes", "15"), ("rp", "\"a.com\""), ("keys", "[\"k1\"]"), ("host", "\"Mac mini\""), ("machine", "\"Linux box\""), ("others", "[]"), ("check", ""), ("reused", "")] { assert at(p, name) == want }
+        assert at(p, "once").len() == 45 && at(p, "window").len() == 45 && at(p, "once") != at(p, "window")
+        assert at(page(use_action("https://a.com", "x"))?, "plain") == "false"
+    }
+}
+
+test "the page says how much of a long body it leaves out" {
+    provide { sodium.Raw } {
+        let p = page(use_action("https://a.com", "${std.text.repeat("é", 1200)}abc"))?
+        assert at(p, "cut") == "3" && at(p, "body") == "\"${std.text.repeat("é", 1200)}\""
+        assert at(page(use_action("https://a.com", std.text.repeat("é", 1200)))?, "cut") == "0"
+    }
+}
+
+test "the page for the other kinds" {
+    provide { sodium.Raw } {
+        let give = page(give_action())?
+        assert at(give, "fields") == "[\"password\",\"otp\"]" && at(give, "purpose") == "\"sign in\"" && at(give, "window") != ""
+        let create = page(Action { kind: .Create, title: "New", username: "demo", password: "agent-made", website: "https://example.org" })?
+        assert at(create, "site") == "\"https://example.org\"" && at(create, "username") == "\"demo\"" && at(create, "window") == "" && !create.encode().contains("agent-made")
+        assert at(page(Action { kind: .Test })?, "window") == ""
+        assert at(page_with(give_action(), Around { host: "Mac mini", others: ["Laptop", "Ann's \"PC\""], reused: false })?, "others") == "[\"Laptop\",\"Ann's \\\"PC\\\"\"]"
+    }
+}
+
+test "the page for a computer that wants to join" {
+    provide { sodium.Raw } {
+        let join = page(Action { kind: .Join })?
+        // The key is 32 zeros, whose characters are known.
+        for (name, want) in [("kind", "\"join\""), ("machine", "\"Linux box\""), ("host", "\"Mac mini\""), ("check", "\"2ZQR-GCW8\""), ("reused", "false"), ("window", ""), ("minutes", "")] { assert at(join, name) == want }
+        assert at(page_with(Action { kind: .Join }, Around { host: "Mac mini", others: [], reused: true })?, "reused") == "true"
+        assert asked_for(Action { kind: .Join }).choices() == [0]
+    }
+}
+
+test "every part of a request changes what is signed" {
+    provide { sodium.Raw } {
+        let base = Challenge { id: "A", nonce: "B", ends: 0, expires: 0, action: use_action("https://a.com", "x"), machine: linux(), item: "i" }
+        let seen: Vec<Vec<u8>> = [base.digest(0), base.digest(15)]
+        let same = base.clone()
+        same.ends = 9
+        assert same.digest(0) == seen[0]
+        for n in 0..18 {
+            let c = base.clone()
+            match n {
+                0 => { c.id = "AB"; c.nonce = "" }
+                1 => { c.nonce = "C" }
+                2 => { c.action.kind = .Give }
+                3 => { c.action.title = "x" }
+                4 => { c.action.url = "https://a.com/" }
+                5 => { c.action.method = "PUT" }
+                6 => { c.action.body = "y" }
+                7 => { c.action.website = "x" }
+                8 => { c.action.username = "x" }
+                9 => { c.action.purpose = "x" }
+                10 => { c.action.fields = ["a", "b"] }
+                11 => { c.action.fields = ["a\",\"b"] }
+                12 => { c.action.headers = [] }
+                13 => { c.machine.name = "Linux box 2" }
+                14 => { c.machine.key = HOST_KEY }
+                15 => { c.item = "j" }
+                16 => { c.item = ""; c.action.kind = .Join }
+                _ => { c.action.headers = [Header { name: "Content-Type", value: "application/jsonx" }] }
+            }
+            let d = c.digest(0)
+            assert !seen.contains(d)
+            seen.push(d)
+        }
+    }
+}
+
+test "each request has its own long random id" {
+    provide { sodium.Raw } {
+        let a = Challenge.new(give_action(), mini(), "i", 5, 0, SECOND)
+        let b = Challenge.new(give_action(), mini(), "i", 5, 0, SECOND)
+        assert a.id.len() == 32 && a.nonce.len() == 64 && a.id != b.id && a.nonce != b.nonce && a.ends == 5 + SECOND && a.tag() == a.id[..6]
+        for c in std.bytes.of_str(a.id) { assert std.text.is_ascii_digit(c) || (c >= 'A' && c <= 'F') }
+    }
+}

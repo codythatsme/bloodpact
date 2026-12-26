@@ -1,0 +1,418 @@
+/// `host setup`: everything it takes to make this Mac the host, and to change it later. It looks at what is there and does what is
+/// missing, so whatever went wrong, the answer is to run it again. All that touches the system is in install.sh.
+namespace app
+
+pub bundle Setup = { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Tty }
+
+/// Where things go on this Mac. A test has other places.
+pub struct Mac {
+    /// Where launchd looks for the service, and where everyone finds the program.
+    pub plist: str
+    pub client: str
+    /// A folder that only root can open. While install.sh runs, it holds a lock on it.
+    pub lock: str
+    /// Where the system's own programs are.
+    pub path: str
+    /// The program to install. Empty for the one that is running.
+    pub program: str
+    /// Where the host listens on this computer, and the port of the address that Tailscale gives it.
+    pub port: u64
+    pub outside: u64
+}
+
+priv const INTRO: str = "This Mac will hold the key to one 1Password vault, and release nothing from it until you say yes on your phone.
+
+What you need:
+  - 1Password's command line tool on this Mac.
+  - An https address that your phone can open. Tailscale on this Mac and on the phone gives you one.
+  - The right to make a service account in 1Password. On an individual plan you have it, on a family plan the organizer
+    does, and in a team its owners and admins do.
+
+Quit your agents first. Until this is done, a program that runs as you could take your phone's place.
+Ctrl-C stops at any point. Run the same command again to carry on.
+
+1 of 4  Address
+"
+
+priv const LOST: str = "The settings are gone, but the phone is still known. Give the address that this Mac had, because the phone's passkey only works there.
+If you have to use another one, set up the phone again afterwards: sudo vault-approval enroll --replace
+"
+
+priv const INSTALLING: str = "
+2 of 4  Install
+
+This adds a hidden user, _vaultapproval, and a service that starts with this Mac. macOS may say that an item from an
+unidentified developer was added. That is this one."
+
+priv const PHONE: str = "
+3 of 4  Phone
+
+If the page doesn't open on the phone: ${core.PROJECT}/blob/main/docs/address.md
+"
+
+priv const TOKEN: str = "
+4 of 4  1Password
+"
+
+priv const FINISH: str = "
+Ready.
+
+1. In 1Password, move the logins that agents may use into that vault. This shows what is in it:  vault-approval list
+2. Tell your agents about it:  vault-approval skill --install
+
+Let another computer ask     vault-approval invite \"Linux box\"
+Check, repair or update      sudo vault-approval host setup
+Stop everything at once      revoke the service account: $ACCOUNTS"
+
+priv const SILENT: str = "
+Nothing rings your phone yet. This page says how to change that: ${core.PROJECT}/blob/main/docs/notifications.md
+Until then, open Vault Approval on the phone and add it to the Home Screen. It shows what is waiting."
+
+priv const BAD_SETTINGS: str = "These settings can't be used, so nothing was changed. \"origin\" is an https address with a name in it, not a number. \"port\" is a number
+from 1024 to 65535. \"name\" is short and plain. \"pins\" has the SHA-256 of a certificate for each \"name:port\"."
+
+priv const BAD_NOTIFY: str = "\"notify\" can't be used, so nothing was changed. It needs a \"url\" that starts with https://, or with http://127.0.0.1 for a service on
+this Mac. \"headers\" and \"body\" are optional, and Content-Type can't be one of the headers. The body may have {{event}}, {{title}}, {{message}} and {{link}} in it."
+
+priv const TEXTEDIT: str = "If it was written with TextEdit, choose Format > Make Plain Text there, and check that no quotes are curly."
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// The number of the person behind `sudo`. Only their programs may ask this host.
+priv fn owner(h: Here) -> u64 needs { std.sys.Env } fails { Refused } {
+    if std.os.current_euid() != .Some(h.settings.root_uid) { fail Refused { message: "needs_root\nRun it again with sudo." } }
+    let who = std.num.parse_u64(std.sys.Env.var("SUDO_UID") ?? "") ?? 0
+    if who < 501 { fail Refused { message: "Use sudo from your own account. Its programs are the ones that may ask this host." } }
+    who
+}
+
+pub fn set_up(h: Here, change: Option<str>) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+    let owner = owner(h)?
+    if h.spot is .Machine { fail Refused { message: "This computer has joined a host, so there's nothing to set up here. To make it a host of its own, first run: vault-approval leave" } }
+    // From here on, whoever swaps the file gets nothing installed.
+    let me = self_file(h.mac)?
+    // sudo remembers the password for a few minutes, and a program that runs as the person could use that.
+    let _ = output(h.mac.path, "sudo", as_person(owner, system(h.mac.path, "sudo"), ["-K"]))
+    let ops = find_op(h)?
+    let code = as_root(h, owner, Job { what: "mend" })?
+    if code != 0 { return code }
+
+    let old = read_settings(h)?
+    let wanted: Map<str, std.json.Value> = match filled(change) { .Some(path) => read_object(path, TEXTEDIT)?, .None => Map.new() }
+    let phone = Tailscale { path: h.mac.path.clone(), outside: h.mac.outside, owner, program: find_tailscale() }
+    // Until a phone is set up, nothing depends on the address, and the one that was typed last time may have been wrong.
+    let is_new = !(std.sys.Fs.exists("${h.settings.state}/passkeys.json") ?? true)
+    if old is .None { say(if is_new { INTRO } else { LOST }) }
+    let new = match old { .Some(all) => all.clone(), .None => first_settings(h.mac, owner) }
+    let changes = take_changes(mut new, wanted, change ?? "", h.mac.port)?
+    if (is_new || old is .None) && wanted.lookup("origin") is .None {
+        let origin = ask_address(phone, new.lookup("origin"), h.mac.port)?
+        new.insert("origin", .Str { value: origin })
+    }
+    let text = std.json.encode(new)
+    let config = core.Config.read(std.bytes.of_str(text)) catch {
+        f => fail Refused { message: "${if f is .BadNotify { BAD_NOTIFY } else { BAD_SETTINGS }}${if wanted.is_empty() { "\nThey are in ${h.settings.root}/config.json. What to do: ${core.DAMAGED}" } else { "" }}" }
+    }
+    if !changes.is_empty() {
+        // The file may not say what the person thinks it says.
+        say("This changes:\n${std.text.join(changes, "\n")}")
+        let _ = read_shown("Return goes on, Ctrl-C stops: ")?
+    }
+
+    let moved = old is .Some(all) && all.lookup("origin") != new.lookup("origin")
+    if old is .None && is_new { say(INSTALLING) }
+    say("Installing version ${core.VERSION}. This can take half a minute.")
+    let code = as_root(h, owner, Job { what: "install", me: me.0.clone(), sum: me.1.clone(), ops, settings: text, moved })?
+    if code != 0 { return code }
+    match reach(phone, config.site, config.port.to_u64())? {
+        .None => say("${config.site.text()} leads to this Mac."),
+        .Some(why) => {
+            say("${config.site.text()} doesn't lead to this Mac: $why\nIt has to go to http://127.0.0.1:${config.port} here, with the Host header as it was.")
+            if is_new || moved { fail Refused { message: "Fix that, then run this again: sudo vault-approval host setup" } }
+            say("Until that works, your phone can't approve anything. The rest is in place.")
+        },
+    }
+    // From here on there is a service to ask.
+    let host = Here { spot: .Host, ..h.clone() }
+
+    // The phone comes first. It guards the vault from the moment there is one, and by then everything else is known to work.
+    if is_new || moved {
+        say(PHONE)
+        if config.site.host.ends_with(".ts.net") { say("Tailscale has to be on, on the phone too.") }
+        if moved { say("A passkey only works at the address it was made for, so the phone has to be set up again. Other computers have to leave and join again.") }
+        let code = enroll(host, false)?
+        if code != 0 { return code }
+    }
+    let tested = 0
+    if is_new || old is .None || !changes.is_empty() {
+        say("\nNow a test. Nothing is released. ${if config.notify is .Some(_) { "Your phone should ring. If it doesn't, open" } else { "On the phone, tap See what is waiting, or open" }} ${config.site.text()}\n$WAITING")
+        let answer = ask(host, plain("test"))?
+        tested = report(answer)?.to_u64()
+        if answer.status == "notify_failed" { say((output(h.mac.path, "tail", ["-n", "2", "${h.settings.state}/vault-approval.log"]) ?? "").trim_end()) }
+        if tested != 0 { say("Everything else is in place. To try it again: vault-approval test") }
+    }
+    let now = ask(host, plain("status"))?
+    if now.status == "unpaired" {
+        say(TOKEN)
+        let code = pair(host)?
+        if code != 0 { return code }
+        say(FINISH)
+    } else {
+        if now.status != "ready" { return report(now)? }
+        say("Ready. This Mac has version ${core.VERSION}.")
+    }
+    if config.notify is .None { say(SILENT) }
+    tested.to_u8()
+}
+
+pub fn go_back(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } { as_root(h, owner(h)?, Job { what: "go-back" })? }
+
+pub fn uninstall(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+    let owner = owner(h)?
+    // A damaged one must not be in the way of removing it.
+    let config = try { host.read_config(h.settings)? }
+    let code = as_root(h, owner, Job { what: "uninstall" })?
+    if code != 0 { return code }
+    say("What only you can do:\n  - Revoke its service account: $ACCOUNTS\n  - Delete its passkey on the phone, in the phone's password app.")
+    if config is .Ok(c) && c.site.host.ends_with(".ts.net") { say("  - Give up the address: ${find_tailscale() ?? "tailscale"} serve --https=${c.site.port} off") }
+    0
+}
+
+// ---- settings
+
+priv fn read_settings(h: Here) -> Option<Map<str, std.json.Value>> needs { std.sys.Fs } fails { Refused } {
+    let path = "${h.settings.root}/config.json"
+    if !(std.sys.Fs.exists(path) ?? true) { return .None }
+    .Some(read_object(path, "What to do: ${core.DAMAGED}")?)
+}
+
+/// `hint` says what to do about a file that isn't JSON.
+priv fn read_object(path: str, hint: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { Refused } {
+    let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, FILE_MOST) catch { _ => fail Refused { message: "Can't read $path. Nothing was changed." } }
+    defer bytes.zeroize()
+    std.json.decode_bytes<Map<str, std.json.Value>>(bytes) catch { _ => fail Refused { message: "$path isn't a JSON object, so nothing was changed. $hint" } }
+}
+
+/// What a person may change with a file, and a line about each change. A null takes a setting away. Whatever else is in config.json
+/// stays, also what only an older version reads, so that going back works.
+priv fn take_changes(mut all: Map<str, std.json.Value>, wanted: Map<str, std.json.Value>, path: str, port: u64) -> Vec<str> fails { Refused } {
+    let lines: Vec<str> = []
+    for key in wanted.keys_view() {
+        if !(key is "origin" | "name" | "port" | "pins" | "notify") { fail Refused { message: "$path has ${quoted(key)} in it, which isn't a setting. There are origin, name, port, pins and notify. Nothing was changed." } }
+        let from = all.lookup(key)
+        match wanted.lookup(key) ?? .Null {
+            // Every version wants these two, so taking one away puts back what it was at first.
+            .Null if key == "pins" => all.insert("pins", no_pins()),
+            .Null if key == "port" => all.insert("port", number(port)),
+            .Null => { let _ = all.shift_remove(key) },
+            // Written as the rest expects it, for example without a slash at the end.
+            .Str { value } if key == "origin" => all.insert("origin", .Str { value: if core.Origin.read(value) is .Some(site) { site.text() } else { value } }),
+            value => all.insert(key.clone(), value),
+        }
+        let to = all.lookup(key)
+        let (now, was) = (setting(key, to), setting(key, from))
+        if from != to { lines.push("  $key: $now\n    it was: ${if now == was { "the same address, with other headers or another body" } else { was }}") }
+    }
+    lines
+}
+
+/// A setting for the screen. The rest of `notify` may have a key in it.
+priv fn setting(key: str, value: Option<std.json.Value>) -> str {
+    let .Some(v) = value else { return "nothing" }
+    if key == "notify" { std.json.encode(v.get("url") ?? .Null) } else { std.json.encode(v) }
+}
+
+priv fn first_settings(mac: Mac, owner: u64) -> Map<str, std.json.Value> needs { std.sys.Fs, std.sys.Process } {
+    let all: Map<str, std.json.Value> = Map.new()
+    all.insert("uid", number(owner))
+    all.insert("port", number(mac.port))
+    all.insert("pins", no_pins())
+    all.insert("name", .Str { value: computer_name(mac.path) })
+    all
+}
+
+/// Where the phone will open the page. `saved` is the answer from last time.
+priv fn ask_address(phone: Tailscale, saved: Option<std.json.Value>, port: u64) -> str needs { Setup } fails { Refused, std.sys.IoError } {
+    let offer = if saved is .Some(.Str { value }) { value.clone() } else { "" }
+    if offer.is_empty() {
+        match phone.address() {
+            .Address(a) => { offer = a },
+            .Not(why) => say("$why\nTo use Tailscale, press Ctrl-C, fix that, and run this again. Or give an https address of your own that something on\nthis Mac passes on to http://127.0.0.1:$port, with the Host header as it was."),
+        }
+    }
+    if !offer.is_empty() { say("Your phone will open $offer\nThat name goes into the public lists of web certificates, and the phone's passkey only works with it. If you want another,\npress Ctrl-C and rename this Mac in Tailscale first.") }
+    let typed = read_shown(if offer.is_empty() { "Your address: " } else { "Return to use it, or type an https address of your own: " })?
+    match core.Origin.read(if typed.is_empty() { offer } else { typed }) {
+        .Some(site) if site.can_be_home() => site.text(),
+        _ => fail Refused { message: "That can't be the address. It starts with https:// and has a name in it, not a number. Nothing was changed." },
+    }
+}
+
+priv fn no_pins() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+
+priv fn number(n: u64) -> std.json.Value { std.json.decode<std.json.Value>("$n") ?? .Null }
+
+/// What the phone calls this Mac: its own name, without the characters that a machine can't have either.
+priv fn computer_name(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = ""
+    for c in (output(path, "scutil", ["--get", "ComputerName"]) ?? "").chars() {
+        let one = std.text.from_scalar(c)
+        out.push(if core.is_name("a$one") { one } else { " " })
+    }
+    let short = ""
+    for c in std.text.join(std.text.split_whitespace(out), " ").chars() { if short.len() < 28 { short.push_char(c) } }
+    let name = short.trim()
+    if core.is_name(name) { name } else { "Mac" }
+}
+
+// ---- programs of other makers
+
+/// Where 1Password's program may be, with a : between. The script takes the first one that 1Password has signed. The last is the
+/// copy that is installed, for when the person has removed theirs.
+priv fn find_op(h: Here) -> str needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let all: Vec<str> = []
+    if std.sys.which("op", .BinaryOnly) is .Some(path) { all.push(path) }
+    for path in ["/opt/homebrew/bin/op", "/usr/local/bin/op", "${h.home}/.local/bin/op", h.settings.op.clone()] { if std.sys.Fs.exists(path) ?? false { all.push(path.clone()) } }
+    if all.is_empty() { fail Refused { message: "1Password's command line tool isn't on this Mac. Get it from https://1password.com/downloads/command-line/ or, if you have Homebrew, with\nbrew install 1password-cli. Then run this again." } }
+    std.text.join(all, ":")
+}
+
+/// Tailscale's program, run as the person who has it. It may be one that only they can trust, so root never runs it.
+priv struct Tailscale { path: str, outside: u64, owner: u64, program: Option<str> }
+priv enum Found { Address(str), Not(str) }
+
+priv fn find_tailscale() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("tailscale", .BinaryOnly) is .Some(path) { return .Some(path) }
+    for path in ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] { if std.sys.Fs.exists(path) ?? false { return .Some(path.clone()) } }
+    .None
+}
+
+/// What `sudo` needs to run `program` as the person.
+priv fn as_person(owner: u64, program: str, words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["-H", "-u", "#$owner", program.clone()]
+    for w in words { all.push(w.clone()) }
+    all
+}
+
+/// The variable keeps the program inside the app from opening the app instead.
+priv fn Tailscale.words(t: Tailscale, program: str, words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["TAILSCALE_BE_CLI=1", program.clone()]
+    for w in words { all.push(w.clone()) }
+    as_person(t.owner, "/usr/bin/env", all)
+}
+
+/// This Mac's address in Tailscale, or why there is none.
+priv fn Tailscale.address(t: Tailscale) -> Found needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = t.program else { return .Not("Tailscale isn't on this Mac. It gives your phone an address that only your own devices can open: https://tailscale.com/download") }
+    let said = output(t.path, "sudo", t.words(program, ["status", "--json", "--peers=false"])) ?? ""
+    let read = try {
+        let c = std.json.Cursor.new(std.bytes.of_str(said))
+        (c.field("BackendState")?.as_str()?, c.field("Self")?.field("DNSName")?.as_str()?)
+    }
+    let (state, name) = if read is .Ok(both) { both } else { ("", "") }
+    if state != "Running" || !name.ends_with(".") { return .Not("Tailscale is on this Mac but isn't connected${if state.is_empty() { "" } else { " ($state)" }}.") }
+    .Address("https://${name[..name.len() - 1]}:${t.outside}")
+}
+
+/// One of the system's own programs, by its whole path. `sudo` on a Mac keeps the person's PATH, and anything could be in there.
+priv fn system(path: str, name: str) -> str needs { std.sys.Fs } {
+    for dir in std.text.split(path, ":") { if std.sys.Fs.exists("$dir/$name") ?? false { return "$dir/$name" } }
+    "/usr/bin/$name"
+}
+
+/// What one of them prints, if it works within 20 seconds.
+priv fn output(path: str, name: str, words: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let run = std.sys.command(system(path, name))
+    for w in words { std.sys.arg(mut run, w) }
+    run.timeout_ns = 20 * core.SECOND
+    let done = try std.sys.run_bytes(run, FILE_MOST)
+    if done is .Ok(d) && d.status is .Code { code: 0 } { .Some(std.text.from_utf8_lossy(d.stdout)) } else { .None }
+}
+
+// ---- the address
+
+/// Makes the address lead here, if Tailscale can do that, and otherwise says why it doesn't. The phone would only say that it can't open
+/// the page.
+priv fn reach(t: Tailscale, site: core.Origin, port: u64) -> Option<str> needs { Setup } fails { Refused, std.sys.IoError } {
+    let why = trouble_at(site, port, 20_000)
+    if why is .Some(_) && t.address() is .Address(mine) {
+        if mine == site.text() {
+            // What it says goes to the terminal, because it may have a link in it and then waits until somebody opened that.
+            let run = std.sys.command(system(t.path, "sudo"))
+            for w in t.words(t.program.clone() ?? "", ["serve", "--bg", "--https=${site.port}", "http://127.0.0.1:$port"]) { std.sys.arg(mut run, w) }
+            let _ = std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?.wait()?
+            say("Getting a certificate. The first one can take a minute.")
+            for _i in 0..3 {
+                why = trouble_at(site, port, 60_000)
+                if why is .None { break }
+                std.sys.Clock.sleep(std.time.millis(3000))
+            }
+        } else if site.host.ends_with(".ts.net") {
+            fail Refused { message: "Tailscale calls this Mac ${mine[8..]} now, but the phone's passkey only works with ${site.site()}.\nGive the Mac its old name back in Tailscale. Or move, which means setting up the phone again: put {\"origin\": \"$mine\"}\nin a file and run: sudo vault-approval host setup --change FILE" }
+        }
+    }
+    why
+}
+
+/// What the host says about itself at `address`: its keys, which nothing else has.
+priv fn card(address: str, host: str, wait_ms: u64) -> (u64, Vec<u8>) needs { Asking } fails { native.curl.Failed } {
+    let got = native.curl.fetch(native.curl.Request { method: "GET", url: "$address/v1/host", host: host.clone(), most: 4096, connect_ms: 10_000, total_ms: wait_ms })?
+    (got.code, got.body)
+}
+
+/// Why the address doesn't lead to this Mac's own host, if it doesn't.
+priv fn trouble_at(site: core.Origin, port: u64, wait_ms: u64) -> Option<str> needs { Asking } {
+    let own = try card("http://127.0.0.1:$port", site.site(), 10_000)
+    match (try card(site.text(), "", wait_ms)) {
+        .Err(e) => .Some(e.detail.clone())
+        .Ok((421, _)) => .Some("whatever passes it on changes the Host header.")
+        .Ok((code, body)) => if own is .Ok(mine) && mine.0 == code && mine.1 == body { .None } else { .Some("something else answers there.") }
+    }
+}
+
+// ---- root's part
+
+/// What install.sh gets to know. The program to install comes with its SHA-256.
+priv struct Job { what: str, me: str = "", sum: str = "", ops: str = "", settings: str = "", moved: bool = false }
+
+/// Runs install.sh and answers its exit status. It is given nothing of this program's environment.
+priv fn as_root(h: Here, owner: u64, job: Job) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+    let s = h.settings
+    let run = std.sys.command("/bin/bash")
+    for w in ["-c", INSTALL, "vault-approval"] { std.sys.arg(mut run, w) }
+    std.sys.arg(mut run, job.what)
+    run.env = .Some([
+        "PATH=${h.mac.path}", "ROOT=${s.root}", "STATE=${s.state}", "PLIST=${h.mac.plist}", "CLIENT=${h.mac.client}", "LOCK=${h.mac.lock}"
+        "NUM=${s.service_uid}", "OWNER=$owner", "SELF=${job.me}", "SUM=${job.sum}", "OPS=${job.ops}", "MOVED=${if job.moved { "yes" } else { "" }}", "DAMAGED=${core.DAMAGED}"
+    ])
+    // Ctrl-C reaches the script too, which then puts everything back. This program has to wait for that.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
+    defer { let _ = try signals.close() }
+    let child = std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    // By then it has ended. If it hasn't, the next run puts everything back.
+    defer child.abort()
+    // It may refuse before it has read them.
+    if (try child.write_all(std.bytes.of_str(job.settings))) is .Err(e) && !(e.kind is .BrokenPipe) { fail e }
+    child.close_stdin()
+    loop {
+        if child.wait_within(200_000_000)? is .Some(exit) { return match exit { .Code { code } => code, _ => 1 } }
+        while std.sys.Signals.try_recv(signals)? is .Some(signal) { pass_on(signal, child.pid()) }
+    }
+}
+
+/// The file that this program is running from, and its SHA-256.
+priv fn self_file(mac: Mac) -> (str, str) needs { std.os.Libc, std.sys.Fs, sodium.Raw } fails { Refused, std.sys.IoError } {
+    let path = if mac.program.is_empty() { std.os.self_path() catch { _ => fail Refused { message: "macOS doesn't say where this program is." } } } else { mac.program.clone() }
+    let all: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 100_000_000)?
+    (path, std.enc.hex_str(sodium.sha256(all)))
+}
+
+// ---- the terminal
+
+/// A line that a person types, or the first line of whatever is piped in.
+priv fn read_shown(prompt: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(prompt))?
+    let line = std.bytes.Bytes.new()
+    while line.len() < 4096 && std.sys.Stdio.read_in_max(mut line, 1)? > 0 { if line.view_of().ends_with("\n") { break } }
+    (line.to_str() ?? "").trim()
+}

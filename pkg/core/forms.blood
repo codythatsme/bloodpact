@@ -1,0 +1,227 @@
+/// Putting a login's values into a request, and hiding them again in the answer.
+namespace core
+
+priv const HOLES: [str; 5] = ["username", "password", "credential", "otp", "basic"]
+priv const MASK: str = "[hidden by vault-approval]"
+
+/// `{{name}}` in a text: where it starts and ends, and what is between the brackets.
+priv struct Hole { from: u64, to: u64, name: str, known: bool }
+
+/// The next one at or after `at`. `{{ name }}` and names that don't exist are found too, but aren't `known`.
+priv fn next_hole(text: str, at: u64) -> Option<Hole> {
+    let n = text.len()
+    let from = std.bytes.find(text, at, n, "{{")
+    while from < n {
+        let start = skip_space(text, from + 2)
+        let end = start
+        while end < n && (std.text.is_ascii_alpha(text.byte(end)) || text.byte(end) == '_') { end += 1 }
+        let close = skip_space(text, end)
+        if end > start && std.text.matches_at(text, close, "}}") {
+            let name = text[start..end].clone()
+            let known = start == from + 2 && close == end && is_hole(name)
+            return .Some(Hole { from, to: close + 2, name, known })
+        }
+        from = std.bytes.find(text, from + 1, n, "{{")
+    }
+    .None
+}
+
+priv fn skip_space(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let next = std.text.decode_char(s, i)
+        if !std.text.is_whitespace(next.c) { break }
+        i += next.len
+    }
+    i
+}
+
+priv fn is_hole(name: str) -> bool {
+    for h in HOLES { if h == name { return true } }
+    false
+}
+
+/// How a value has to be written where it lands.
+@derive(Copy, Eq, Show)
+pub enum Form { Header, Json, Web, Text }
+
+priv struct Named { name: str, value: str }
+
+/// The values of one login. Close it on every path, which wipes them.
+pub linear struct Secrets { priv all: Vec<Named> }
+
+pub fn Secrets.new() -> Secrets { Secrets { all: Vec.with_capacity(HOLES.len()) } }
+
+pub fn Secrets.close(move s: Secrets) {
+    let Secrets { all } = move s
+    for n in mut all { std.text.zeroize(mut n.value) }
+}
+
+/// The last value given for a name counts.
+pub fn Secrets.set(mut s: Secrets, name: str, value: str) {
+    for n in mut s.all {
+        if n.name == name {
+            std.text.zeroize(mut n.value)
+            n.value = value.clone()
+            return
+        }
+    }
+    s.all.push(Named { name: name.clone(), value: value.clone() })
+}
+
+pub fn Secrets.get(s: Secrets, name: str) -> Option<view str> {
+    for n in s.all { if n.name == name { return .Some(n.value) } }
+    .None
+}
+
+/// `text` with every `{{name}}` replaced, in one pass, so a value that looks like a `{{name}}` is never filled in.
+pub fn Secrets.fill(s: Secrets, text: str, form: Form) -> Vec<u8> fails { Failure } {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 1024)
+    errdefer out.zeroize()
+    let at: u64 = 0
+    while next_hole(text, at) is .Some(hole) {
+        out.push_str(text[at..hole.from])
+        let .Some(value) = s.get(hole.name) else { fail .NoField }
+        match form {
+            .Header => {
+                if !is_all_printable(value) { fail .NoField }
+                out.push_str(value)
+            }
+            .Json => push_json(mut out, value)
+            .Web => push_percent(mut out, value, .Upper)
+            .Text => out.push_str(value)
+        }
+        at = hole.to
+    }
+    out.push_str(text[at..])
+    out.into_vec()
+}
+
+/// A web request with the secrets in it, ready to send. Wipe its values afterwards.
+pub struct Filled { pub headers: Vec<FilledHeader>, pub body: Vec<u8> }
+pub struct FilledHeader { pub name: str, pub value: Vec<u8> }
+
+pub fn Secrets.request(s: Secrets, a: Action) -> Filled fails { Failure } {
+    let out = Filled { headers: [], body: [] }
+    // The last one counts, as it does for most sites.
+    let kind = ""
+    for h in a.headers { if std.text.ascii_lower_str(h.name) == "content-type" { kind = std.text.ascii_lower_str(h.value) } }
+    if !a.body.is_empty() && kind.is_empty() {
+        kind = if a.body.starts_with("{") || a.body.starts_with("[") { "application/json" } else { "application/x-www-form-urlencoded" }
+        out.headers.push(FilledHeader { name: "Content-Type", value: std.bytes.of_str(kind) })
+    }
+    for h in a.headers { out.headers.push(FilledHeader { name: h.name.clone(), value: s.fill(h.value, .Header)? }) }
+    out.body = s.fill(a.body, if kind.contains("json") { .Json } else if kind.contains("x-www-form-urlencoded") { .Web } else { .Text })?
+    out
+}
+
+/// The inside of a JSON string, without its quotes.
+priv fn push_json(mut out: std.bytes.Bytes, value: [u8]) {
+    for c in value { std.json.push_escape_byte(mut out, c) }
+}
+
+priv fn push_percent(mut out: std.bytes.Bytes, value: [u8], case: std.enc.Case) {
+    for c in value {
+        if std.text.is_ascii_alnum(c) || has_byte("-._~", c) { out.push_byte(c) } else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, case)
+        }
+    }
+}
+
+/// Every way a program or a site is likely to write `value`. Wipe them after use.
+pub fn echoes(value: str) -> Vec<str> {
+    // Big enough at once, because growing would leave a copy behind.
+    let json = std.bytes.Bytes.with_capacity(value.len() * 6)
+    push_json(mut json, value)
+    let html = std.bytes.Bytes.with_capacity(value.len() * 6)
+    push_html(mut html, value)
+    let upper = std.bytes.Bytes.with_capacity(value.len() * 3)
+    push_percent(mut upper, value, .Upper)
+    let lower = std.bytes.Bytes.with_capacity(value.len() * 3)
+    push_percent(mut lower, value, .Lower)
+    let in_json = whole_text(move json)
+    let percent = whole_text(move upper)
+    let percent_low = whole_text(move lower)
+    let all: Vec<str> = [
+        value.clone(), whole_text(move html)
+        std.enc.base64_str(value, .Standard), std.enc.base64_str(value, .UrlNoPad)
+        std.enc.hex_str_in(value, .Lower), std.enc.hex_str_in(value, .Upper)
+        in_json.replace("/", "\\/"), percent.replace("%20", "+"), percent_low.replace("%20", "+"), std.text.ascii_lower_str(percent)
+        in_json, percent, percent_low
+    ]
+    for shift in 0..3 {
+        let inner = inside(value, shift)
+        // Shorter pieces turn up by chance.
+        if inner.len() >= 8 {
+            all.push(inner.replace("+", "-").replace("/", "_"))
+            all.push(inner)
+        }
+    }
+    all.sort()
+    all.dedup()
+    all
+}
+
+priv fn whole_text(move b: std.bytes.Bytes) -> str { b.into_str() ?? "" }
+
+priv fn push_html(mut out: std.bytes.Bytes, value: [u8]) {
+    for c in value {
+        match c {
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            _ => out.push_byte(c)
+        }
+    }
+}
+
+/// The part of `v`'s base64 that stays the same wherever `v` sits inside a longer encoded value, when `shift` bytes
+/// of that come before it in its group of three.
+priv fn inside(v: [u8], shift: u64) -> str {
+    let padded = std.bytes.Bytes.with_capacity(shift + v.len())
+    for _ in 0..shift { padded.push_byte(0) }
+    padded.push_bytes(v)
+    let s = std.enc.base64_str(padded, .StandardNoPad)
+    let from: u64 = if shift == 0 { 0 } else { shift + 1 }
+    let to = if padded.len() % 3 == 0 { s.len() } else { s.len() - std.num.min(s.len(), 1) }
+    padded.zeroize()
+    let out = if from >= to { "" } else { s[from..to].clone() }
+    std.text.zeroize(mut s)
+    out
+}
+
+/// `data` with every value hidden, in any of the ways `echoes` knows. The username isn't a secret.
+pub fn Secrets.hide(s: Secrets, data: [u8]) -> Vec<u8> {
+    let hidden: Vec<u8> = Vec.filled(data.len(), 0u8)
+    for n in s.all {
+        if n.name == "username" { continue }
+        let all = echoes(n.value)
+        for e in mut all {
+            mark(data, e, mut hidden)
+            std.text.zeroize(mut e)
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let at: u64 = 0
+    while at < data.len() {
+        let end = at
+        while end < data.len() && hidden[end] == hidden[at] { end += 1 }
+        if hidden[at] == 0 { out.push_bytes(data[at..end]) } else { out.push_bytes(MASK) }
+        at = end
+    }
+    out
+}
+
+/// Notes in `hidden` every byte that some copy of `echo` covers, also where two copies overlap.
+priv fn mark(data: [u8], echo: [u8], mut hidden: Vec<u8>) {
+    if echo.is_empty() { return }
+    let done: u64 = 0
+    let at = data.find(0, data.len(), echo)
+    while at < data.len() {
+        for i in std.num.max(at, done)..at + echo.len() { hidden[i] = 1 }
+        done = at + echo.len()
+        at = data.find(at + 1, data.len(), echo)
+    }
+}

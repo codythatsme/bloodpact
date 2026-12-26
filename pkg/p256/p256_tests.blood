@@ -1,0 +1,70 @@
+namespace p256
+
+priv fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((std.enc.hex_nibble(s.byte(i)) ?? 0) * 16 + (std.enc.hex_nibble(s.byte(i + 1)) ?? 0))
+        i += 2
+    }
+    out
+}
+
+test "RFC 6979 A.2.5: P-256, SHA-256, message sample" {
+    provide { Raw } {
+        let key = hex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")
+        let digest = hex("af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf")
+        let der = hex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")
+        assert valid_key(key) && verify(key, digest, der)
+        for i in 0..der.len() {
+            let bad = der.clone()
+            bad[i] = bad[i] ^ 1
+            assert !verify(key, digest, bad)
+        }
+        for i in 0..32 {
+            let bad = digest.clone()
+            bad[i] = bad[i] ^ 1
+            assert !verify(key, bad, der)
+        }
+        for i in 0..64 {
+            let bad = key.clone()
+            bad[i] = bad[i] ^ 1
+            assert !valid_key(bad) && !verify(bad, digest, der)
+        }
+        let zero: Vec<u8> = Vec.filled(64, 0u8)
+        assert !valid_key(zero) && !verify(zero, digest, der) && !verify(key[0..63], digest, der) && !verify(key, digest[0..31], der)
+    }
+}
+
+test "Wycheproof: every ECDSA P-256 SHA-256 vector" {
+    provide { Raw, sodium.Raw, std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/p256/vectors/ecdsa_secp256r1_sha256_test.json")?
+        let groups = std.json.Cursor.new(std.bytes.of_str(text)).field("testGroups")?
+        let ran: u64 = 0
+        let good: u64 = 0
+        while groups.next_elem()? is .Some(g) {
+            let point = hex(g.field("publicKey")?.field("uncompressed")?.as_str()?)
+            let tests = g.field("tests")?
+            while tests.next_elem()? is .Some(t) {
+                let digest = sodium.sha256(hex(t.field("msg")?.as_str()?))
+                let ok = verify(point[1..], digest, hex(t.field("sig")?.as_str()?))
+                assert ok == (t.field("result")?.as_str()? == "valid")
+                ran += 1
+                if ok { good += 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("ecdsa p-256: $ran vectors, $good accepted")
+        assert ran == 484
+    }
+}
+
+test "DER: only the one strict spelling is read" {
+    let one = signature(hex("3006020101020101"))
+    assert one is .Some(rs) && rs[31] == 1 && rs[63] == 1
+    // Long r and s with their sign byte, as most phones send.
+    assert signature(hex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")) is .Some(_)
+    for bad in ["", "30", "300602010102", "3006020101020101ff", "3007020101020101", "3008020101020101ff00", "3006020100020101", "3006020181020101", "300702020001020101",
+        "30810602010102010100", "310602010102010100", "3006030101020101", "3006020001020101", "30800201010201010000"] {
+        assert signature(hex(bad)) is .None
+    }
+}

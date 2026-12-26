@@ -1,0 +1,24 @@
+namespace app
+
+test "how long ago something was, in words" {
+    let day: u64 = 86_400
+    for (seconds, words) in [(0u64, "in the last hour"), (3599, "in the last hour"), (3600, "1 hour ago"), (7200, "2 hours ago"), (2 * day - 1, "47 hours ago"), (2 * day, "2 days ago"), (400 * day, "400 days ago")] {
+        assert ago(1_766_700_000 - seconds, 1_766_700_000) == words
+    }
+    // The other computer's clock can be ahead.
+    assert ago(1_766_700_500, 1_766_700_000) == "in the last hour"
+}
+
+priv fn failed(site: core.Origin, why: native.curl.Why, sent: bool) -> str { trouble(site, native.curl.Failed { why, sent, detail: "curl 0: why" }) }
+
+test "every way that a question can fail says what to do" {
+    let .Some(site) = core.host_address("https://host.example:17790") else { assert false; return }
+    assert failed(site, .NoLibcurl, false).contains("Install curl")
+    for why in [native.curl.Why.NotTrusted, .NoTls] { assert failed(site, why, false).contains("date and time") && failed(site, why, false).contains("nothing was sent") }
+    for why in [native.curl.Why.SendFailed, .TimedOut, .Invalid] {
+        assert failed(site, why, false).starts_with("Can't reach the host at https://host.example:17790, so nothing was asked for.")
+        assert failed(site, why, true).starts_with("The connection to the host broke before the answer came.")
+    }
+    assert (try check_code(site, 200)) is .Ok(_)
+    for code in [201u64, 204, 301, 400, 401, 403, 404, 413, 500, 502, 503] { assert (try check_code(site, code)) is .Err(_) }
+}

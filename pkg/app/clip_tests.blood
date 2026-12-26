@@ -1,0 +1,133 @@
+/// The clipboard, on private pasteboards and with stand-ins for Linux's programs. Nothing here may touch the real one.
+namespace app
+
+priv const TEXT: str = "ObjC.unwrap(p.stringForType('public.utf8-plain-text'))"
+
+/// What `expression` says of the pasteboard called `name`.
+priv fn peek(name: str, expression: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Process.run(script(.Private { name: name.clone() }, "ObjC.import('AppKit');const p=BOARD;$expression"))?.stdout.trim()
+}
+
+@target(os: "macos")
+test "the clipboard gets the exact value, marked concealed, and clears itself" {
+    provide { std.sys.Host } {
+        let name = "org.local.vault-approval.test.clears"
+        let found = find_clipboard(.Private { name: name.clone() }, 2)?
+        assert found is .Mac { .. }
+        to_clipboard(found, std.bytes.of_str(SECRET), 2)?
+        assert peek(name, TEXT)? == SECRET
+        assert peek(name, "ObjC.deepUnwrap(p.types).join()")?.contains("org.nspasteboard.ConcealedType")
+        assert peek(name, "const left=()=>ObjC.deepUnwrap(p.types).length;for(let i=0;i<100&&left();i++)delay(0.1);String(left())")? == "0"
+    }
+}
+
+test "only the real program names the clipboard that everyone shares" {
+    assert script(.General, LOOK).args.contains("ObjC.import('AppKit');$$.NSPasteboard.generalPasteboard.isNil()")
+    assert script(.Private { name: "it's" }, LOOK).args.contains("ObjC.import('AppKit');$$.NSPasteboard.pasteboardWithName(\"it's\").isNil()")
+}
+
+@target(os: "macos")
+test "something copied since is left alone" {
+    provide { std.sys.Host } {
+        let name = "org.local.vault-approval.test.newer"
+        // Long enough that the newer text is there first, also on a busy computer.
+        mac_copy(.Private { name: name.clone() }, std.bytes.of_str(SECRET), 3)?
+        let _ = peek(name, "p.clearContents;p.setStringForType('newer','public.utf8-plain-text')")?
+        assert peek(name, "delay(4);$TEXT")? == "newer"
+        let _ = peek(name, "p.clearContents")?
+    }
+}
+
+/// What Linux would run with only the programs in `dir`, or why not.
+priv fn chosen(dir: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", dir)
+        for v in vars { std.sys.Env.Test.set(v.0, v.1) }
+        try {
+            match linux_clipboard(60)? {
+                .Linux { command, vars: more } => "${std.text.join(["${v.0}=${v.1}" for v in more], " ")} ${std.text.join(command, " ")}".trim().replace("$dir/", "")
+                .Mac { .. } => "a Mac's"
+            }
+        } catch { Refused { message } => message }
+    }
+}
+
+priv fn stand_in(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/$name"), .CreateNew, 0o700)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "#!/bin/sh\n$body\n")?
+}
+
+priv const NONE_HERE: str = "There's no desktop here, and without one no clipboard, so nothing was asked for. Give the value to a command with -- instead."
+
+test "on Linux the desktop is found by its socket, whatever it's called and wherever we were started" {
+    provide { std.sys.Host } {
+        // Short, because a socket's path must be under 104 bytes.
+        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer t.close()?
+        let dir = t.path()
+        assert chosen(dir, []).starts_with("The clipboard here needs the program timeout, so nothing was asked for.")
+        stand_in(dir, "timeout", "")?
+        let inside: Vec<(str, str)> = [("XDG_RUNTIME_DIR", dir.clone())]
+        assert chosen(dir, []) == NONE_HERE && chosen(dir, inside) == NONE_HERE
+        // What a desktop that has ended leaves behind.
+        std.sys.write_text("$dir/wayland-0", "")?
+        std.sys.write_text("$dir/wayland-1.lock", "")?
+        assert chosen(dir, inside) == NONE_HERE && chosen(dir, [("XDG_RUNTIME_DIR", dir.clone()), ("WAYLAND_DISPLAY", "wayland-0")]) == NONE_HERE
+        assert chosen(dir, [("DISPLAY", ":987")]) == NONE_HERE
+
+        let desktop = std.sys.Unix.listen("$dir/wayland-1", 8)?
+        defer std.sys.Net.close_quiet(move desktop)
+        assert chosen(dir, inside).starts_with("The clipboard here needs the package wl-clipboard, so nothing was asked for.")
+        stand_in(dir, "wl-copy", "echo '  -c, --clear'")?
+        let held = "timeout -k 5 60 wl-copy --foreground --type text/plain"
+        assert chosen(dir, inside) == "WAYLAND_DISPLAY=wayland-1 TMPDIR=$dir $held"
+        // An old name in the environment doesn't hide the desktop that is there now.
+        assert chosen(dir, [("XDG_RUNTIME_DIR", dir.clone()), ("WAYLAND_DISPLAY", "wayland-0")]) == "WAYLAND_DISPLAY=wayland-1 TMPDIR=$dir $held"
+        assert chosen(dir, [("WAYLAND_DISPLAY", "$dir/wayland-1")]) == "WAYLAND_DISPLAY=wayland-1 $held"
+        std.sys.Fs.remove("$dir/wl-copy")?
+        stand_in(dir, "wl-copy", "echo '      --sensitive  Hint that the content is sensitive.'")?
+        assert chosen(dir, inside).ends_with("$held --sensitive")
+    }
+}
+
+test "on Linux with X11 it's xclip or xsel" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer t.close()?
+        let dir = t.path()
+        stand_in(dir, "timeout", "")?
+        // One on another computer can't be looked for, so it counts as there.
+        let far: Vec<(str, str)> = [("DISPLAY", "localhost:10.0")]
+        assert chosen(dir, far).starts_with("The clipboard here needs the package xclip or xsel, so nothing was asked for.")
+        stand_in(dir, "xsel", "")?
+        assert chosen(dir, far) == "timeout -k 5 60 xsel --nodetach --clipboard --input"
+        stand_in(dir, "xclip", "")?
+        assert chosen(dir, far) == "timeout -k 5 60 xclip -quiet -selection clipboard -in"
+    }
+}
+
+/// Until a stand-in has made the file at `path`.
+priv fn wait_for(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let wait = std.sys.command("/bin/sh")
+    for word in ["-c", "until [ -s $path ]; do sleep 0.05; done"] { std.sys.arg(mut wait, word) }
+    let _ = std.sys.Process.run(wait)?
+}
+
+test "the program that holds the value gets exactly that, outlives us, and says if it can't" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("va-clip")?
+        defer t.close()?
+        let dir = t.path()
+        stand_in(dir, "holds", "cat > $dir/got; echo \"$$SEEN\" > $dir/seen; sleep 1; echo ended > $dir/ended")?
+        stand_in(dir, "replaced", "cat > /dev/null")?
+        stand_in(dir, "fails", "exit 1")?
+        assert hold(["$dir/holds"], [("SEEN", "yes")], SECRET)?
+        wait_for("$dir/seen")?
+        assert std.sys.Fs.read_text("$dir/got")? == SECRET && std.sys.Fs.read_text("$dir/seen")? == "yes\n" && !std.sys.Fs.exists("$dir/ended")?
+        wait_for("$dir/ended")?
+        assert !hold(["$dir/replaced"], [], SECRET)?
+        let said = try { let _ = hold(["$dir/fails"], [], SECRET)?; "" } catch { Refused { message } => message, _ => ? }
+        assert said.starts_with("The desktop didn't take the value onto its clipboard.")
+    }
+}

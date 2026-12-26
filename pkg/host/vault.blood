@@ -1,0 +1,69 @@
+/// The one vault that the host can read, through the 1Password program.
+namespace host
+
+pub bundle Vault = { Op, std.sys.Fs, sodium.Raw }
+
+/// Every item, without anything secret.
+priv fn list_items(caller: std.os.BorrowedFd, s: core.Settings) -> Vec<core.Listed> needs { Vault } fails { core.Failure } {
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    list_with(caller, a)?
+}
+
+priv fn list_with(caller: std.os.BorrowedFd, a: core.Account) -> Vec<core.Listed> needs { Op } fails { core.Failure } {
+    core.listed(Op.run(caller, ["item", "list", "--vault", a.vault.clone()], "", a.token)?)?
+}
+
+/// The one item with this exact title, without its secrets.
+priv fn find_item(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> core.Item needs { Vault } fails { core.Failure } {
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    let id = core.find(list_with(caller, a)?, title)?
+    read_item(caller, a, id, title, [])?
+}
+
+/// An item that was found before, now with its secrets. It must still have this title.
+priv fn reveal_item(caller: std.os.BorrowedFd, s: core.Settings, id: str, title: str) -> core.Item needs { Vault } fails { core.Failure } {
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    read_item(caller, a, id, title, ["--reveal"])?
+}
+
+priv fn read_item(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str, more: [str]) -> core.Item needs { Op } fails { core.Failure } {
+    let args: Vec<str> = ["item", "get", id.clone(), "--vault", a.vault.clone()]
+    for m in more { args.push(m.clone()) }
+    let raw = Op.run(caller, args, "", a.token)?
+    defer raw.zeroize()
+    let i = core.Item.read(raw, a.vault, title)?
+    if i.id != id {
+        core.Item.close(move i)
+        fail .Unexpected
+    }
+    i
+}
+
+/// Saves a new login, if whoever asked is still there, may still ask, and there is still time.
+priv fn save_item(s: core.Settings, w: core.Action, caller: std.os.BorrowedFd, c: core.Challenge) needs { Vault, Desk, Waits } fails { core.Failure } {
+    still(caller, c.ends)?
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    if core.is_taken(list_with(caller, a)?, w.title) { fail .Duplicate }
+    let input = core.new_item(w)
+    defer input.zeroize()
+    still(caller, c.ends)?
+    if !Desk.holds(c.id) { fail .Removed }
+    match (try is_saved(caller, a, w, input)) {
+        .Ok(true) => ()
+        .Err(.Cancelled) => fail .Cancelled
+        // It may have been saved, whatever went wrong.
+        _ => fail .Ambiguous
+    }
+}
+
+priv fn is_saved(caller: std.os.BorrowedFd, a: core.Account, w: core.Action, input: [u8]) -> bool needs { Op } fails { core.Failure } {
+    let raw = Op.run(caller, ["item", "create", "--vault", a.vault.clone(), "-"], input, a.token)?
+    defer raw.zeroize()
+    let i = core.Item.read(raw, a.vault, w.title)?
+    defer core.Item.close(move i)
+    i.value("password")? == w.password
+}

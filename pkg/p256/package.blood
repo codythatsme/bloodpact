@@ -1,0 +1,15 @@
+/// The check for a phone's ES256 signatures, from HACL*: C with machine-checked proofs, which Firefox also uses.
+Package {
+    name: "p256"
+    caps: []
+    test_caps: [.Fs, .Stdio]
+    test_deps: [Dep { name: "sodium", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["Hacl_P256_ecdsa_verif_without_hash", "Hacl_P256_validate_public_key"]
+        common: Link {
+            include_dirs: ["vendor/hacl", "vendor/hacl/karamel/include", "vendor/hacl/karamel/minimal"]
+            c_flags: ["-O2", "-fPIC", "-fno-strict-aliasing", "-w"]
+            c_sources: ["vendor/hacl/Hacl_P256.c", "vendor/hacl/Hacl_Hash_SHA2.c"]
+        }
+    }
+}

@@ -1,0 +1,100 @@
+/// What a machine keeps in its user's own folder. The files hold its key, so only that user may read or change them.
+namespace app
+
+/// Which host this computer joined, and this computer's key.
+priv const JOINED: str = "host.json"
+/// The same while the host hasn't let this computer in yet. A join that was cut off goes on with the same key.
+priv const JOINING: str = "joining.json"
+/// What it knows of the host's clock.
+priv const CLOCK: str = "clock.json"
+priv const FILE_MOST: u64 = 65_536
+
+priv fn folder(h: Here) -> str fails { Refused } {
+    if !std.path.is_abs(h.home) { fail Refused { message: "HOME isn't set, so there is no place for this computer's key." } }
+    std.path.join(h.home, if std.os.target() is .MacOs { "Library/Application Support/vault-approval" } else { ".config/vault-approval" })
+}
+
+/// The mode of what is at `path`, or `.None` if there's nothing. Refuses a link, and what others could have put there,
+/// read or changed.
+priv fn private_mode(path: str) -> Option<u16> needs { std.os.Libc } fails { Refused } {
+    let there = std.os.lstat_bytes(std.bytes.of_str(path)) catch { e => {
+        if e.code == std.os.ENOENT || e.code == std.os.ENOTDIR { return .None }
+        fail Refused { message: "Can't open $path." }
+    } }
+    let mode = std.sys.stat_mode(there)
+    if is_kind(mode, LINK) { fail Refused { message: "$path is a link. Put the real thing there instead." } }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(there)) { fail Refused { message: "$path belongs to another user of this computer." } }
+    if mode & 0o077 != 0 {
+        fail Refused { message: "Other users of this computer can open $path. Run: chmod ${if is_kind(mode, FOLDER) { "700" } else { "600" }} '$path'" }
+    }
+    .Some(mode)
+}
+
+priv const FOLDER: u16 = 0o040000
+priv const FILE: u16 = 0o100000
+priv const LINK: u16 = 0o120000
+priv fn is_kind(mode: u16, kind: u16) -> bool { mode & 0o170000 == kind }
+
+/// The file called `name`, or `.None` if there is none. Wipe it after use.
+priv fn load(h: Here, name: str) -> Option<std.bytes.Bytes> needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    let dir = folder(h)?
+    let path = "$dir/$name"
+    // Once the folder is known to be ours alone, nobody else can swap what is in it.
+    if private_mode(dir)? is .None { return .None }
+    let .Some(mode) = private_mode(path)? else { return .None }
+    if !is_kind(mode, FILE) { fail Refused { message: "$path isn't an ordinary file." } }
+    .Some(std.sys.Fs.read_regular_bounded(path, FILE_MOST) catch { _ => fail Refused { message: "Can't read $path." } })
+}
+
+/// Puts a file in place at once, or leaves the old one. Nobody else can read it at any moment.
+priv fn save(h: Here, name: str, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    let dir = folder(h)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        if private_mode(dir)? is .None { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+        let (pid, nonce) = std.sys.Fs.temp_seed(name)
+        let temp = "$dir/.$name.$pid.$nonce"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o600)?
+        errdefer { let _ = try std.sys.Fs.remove(temp) }
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.rename(temp, "$dir/$name")?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    } catch {
+        std.sys.IoError { path, .. } => fail Refused { message: "Can't write to $path, so nothing was saved." }
+        _ => ?
+    }
+}
+
+/// Deletes a file, if it's there.
+priv fn forget(h: Here, name: str) needs { std.sys.Fs } fails { Refused } {
+    let path = "${folder(h)?}/$name"
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { message: "Can't delete $path. Delete it yourself." } }
+    }
+}
+
+/// Deletes what a save that was cut off left behind, because a key can be in it.
+priv fn sweep(h: Here) needs { std.sys.Fs } {
+    let .Ok(dir) = try folder(h) else { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if [JOINED, JOINING, CLOCK].any({ n => e.name.starts_with(".$n.") }) { let _ = try std.sys.Fs.remove("$dir/${e.name}") }
+    }
+}
+
+/// What `join` saved, or `.None` if this computer is no machine. Close it on every path.
+priv fn load_joined(h: Here, name: str) -> Option<core.Joined> needs { std.os.Libc, std.sys.Fs, sodium.Raw } fails { Refused } {
+    let .Some(file) = load(h, name)? else { return .None }
+    defer file.zeroize()
+    let j = core.Joined.read(file) catch { _ => fail Refused { message: "${folder(h)?}/$name is damaged. Delete it, and join the host again.${if name == JOINED { " On the host, first run: vault-approval remove NAME" } else { "" }}" } }
+    .Some(move j)
+}
+
+priv fn save_joined(h: Here, name: str, j: core.Joined) needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    let file = j.write()
+    defer file.zeroize()
+    save(h, name, file)?
+}

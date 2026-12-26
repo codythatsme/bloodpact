@@ -1,0 +1,60 @@
+/// Reads a line of JSON and then the raw body; writes a line of JSON and then the raw answer. Every option here is
+/// one that `native.curl.Request` has: there is no way to ask for another authority or a weaker check.
+namespace fetch
+
+@derive(std.Json)
+priv struct Pair { name: str, hex: str }
+
+@std.Json(deny_unknown_fields)
+@derive(std.Json)
+priv struct Ask {
+    method: str = "GET"
+    url: str
+    headers: Vec<Pair> = []
+    pin: str = ""
+    most: u64 = 25165824
+    connect_ms: u64 = 30000
+    idle_ms: u64 = 60000
+    total_ms: u64 = 120000
+}
+
+@derive(std.Json)
+priv struct Told { ok: bool, why: str = "", sent: bool = false, detail: str = "", code: u64 = 0, headers: Vec<Pair> = [], version: str }
+
+priv fn sent(ask: Ask, body: [u8]) -> native.curl.Response needs { native.curl.Raw, std.sys.Poll } fails { native.curl.Failed, std.Malformed } {
+    let headers: Vec<native.curl.Header> = []
+    for h in ask.headers { headers.push(native.curl.Header { name: h.name.clone(), value: std.enc.hex_decode_vec(h.hex)? }) }
+    let pin: Option<Vec<u8>> = if ask.pin.is_empty() { .None } else { .Some(std.enc.hex_decode_vec(ask.pin)?) }
+    native.curl.fetch(native.curl.Request {
+        method: ask.method.clone(), url: ask.url.clone(), headers, body: body.to_vec(), pin
+        most: ask.most, connect_ms: ask.connect_ms, idle_ms: ask.idle_ms, total_ms: ask.total_ms
+    })?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, native.curl.Raw } {
+        try {
+            let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+            let at: u64 = 0
+            let end = if input.is_empty() { 0 } else { std.bytes.next_line(input, mut at) }
+            let ask: Ask = std.json.decode_bytes<Ask>(input.view_range(0, end))?
+            let version = native.curl.version()
+            let body: Vec<u8> = []
+            let told = try {
+                let got = sent(ask, input.view_range(at, input.len()))?
+                let headers: Vec<Pair> = [Pair { name: h.name.clone(), hex: std.enc.hex_str(h.value) } for h in got.headers]
+                body = got.body.clone()
+                Told { ok: true, code: got.code, headers, version }
+            } catch {
+                native.curl.Failed { why, sent, detail } => Told { ok: false, why: "$why", sent, detail, version }
+                std.Malformed { .. } => Told { ok: false, why: "bad hex", version }
+            }
+            std.sys.Stdio.write_out("${std.json.encode(told)}\n")?
+            std.sys.Stdio.write_out(body)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $path $kind"); 1 }
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("bad input"); 1 }
+        }
+    }
+}

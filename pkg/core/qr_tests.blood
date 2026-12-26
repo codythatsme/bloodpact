@@ -1,0 +1,8 @@
+/// Tests of [[qr]].
+namespace core
+
+test "a code has the shape that cameras look for, and too long a text has none" {
+    let lines = qr("https://box.example.ts.net:17790/enroll#ABCD-2345").lines()
+    assert lines.len() == 21 && lines.all({ l => l.starts_with("\u{1b}[38;5;16;48;5;231m    ") && l.ends_with("    \u{1b}[0m") })
+    assert qr(std.text.repeat("a", 106)) != "" && qr(std.text.repeat("a", 107)) == ""
+}

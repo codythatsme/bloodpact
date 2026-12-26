@@ -1,0 +1,421 @@
+namespace core
+
+priv fn key_of(n: u8) -> str { url64(Vec.filled(32, n)) }
+priv fn named_machine(name: str, n: u8) -> Machine { Machine { name: name.clone(), key: key_of(n) } }
+
+/// The Linux box and a laptop have joined.
+priv fn two_machines() -> Machines fails { Failure } {
+    let m = Machines.new()
+    m.add(named_machine("Linux box", 1), 1000)?
+    m.add(named_machine("Laptop", 2), 1001)?
+    m
+}
+priv fn board(gap: u64, now: u64) -> Board needs { sodium.Raw } fails { Failure } { Board.new("Mac mini", two_machines()?, gap, now, NOON) }
+priv const NOON: u64 = 1_766_700_000_000
+
+priv fn request(from: Machine, item: str, now: u64, lifetime: u64) -> Challenge needs { sodium.Raw } { Challenge.new(give_action(), from, item, now, 0, lifetime) }
+priv fn joining(from: Machine, now: u64) -> Challenge needs { sodium.Raw } { Challenge.new(Action { kind: .Join }, from, "", now, 0, 180 * SECOND) }
+
+test "one request of a machine waits at a time, and its first answer counts" {
+    provide { sodium.Raw } {
+        let t = 1000 * SECOND
+        let b = board(8 * SECOND, t)?
+        for from in [mini(), named_machine("Linux box", 1)] {
+            let one = request(from, "i", t, 180 * SECOND)
+            let two = request(from, "i", t, 180 * SECOND)
+            b.post(one, t)?
+            assert (try b.post(two, t + 60 * SECOND)) is .Err(.Busy)
+            assert b.open(one.id, t) is .Some(c) && c.digest(0) == one.digest(0)
+            assert b.open(two.id, t) is .None && !b.settle(two.id, .Deny, t) && b.settled(one.id)? is .None
+            assert b.settle(one.id, .Allow { minutes: 15 }, t + SECOND)
+            assert !b.settle(one.id, .Deny, t + SECOND) && b.settled(one.id)? == Option<Settled>.Some(Settled { answer: .Allow { minutes: 15 }, at: t + SECOND })
+            // Answered, so there is nothing left to show or to answer, but it is there until it is released.
+            assert b.open(one.id, t + SECOND) is .None && b.holds(one.id) && !b.holds(two.id) && (try b.settled(two.id)) is .Err(.Removed)
+            b.close(two.id)
+            assert (try b.post(two, t + 60 * SECOND)) is .Err(.Busy)
+            b.close(one.id)
+            // Being told "busy" didn't use up a prompt, and prompts are 8 seconds apart.
+            assert !b.holds(one.id) && (try b.post(two, t + 7 * SECOND)) is .Err(.RateLimited)
+            b.post(two, t + 8 * SECOND)?
+        }
+    }
+}
+
+test "machines don't wait for each other, and each request has its own answer" {
+    provide { sodium.Raw } {
+        let b = board(8 * SECOND, 0)?
+        let all: Vec<Challenge> = []
+        for from in [mini(), named_machine("Linux box", 1), named_machine("Laptop", 2)] {
+            let c = request(from, "i", 0, 180 * SECOND)
+            b.post(c, 0)?
+            all.push(c)
+        }
+        assert b.settle(all[2].id, .Deny, 1) && b.settle(all[0].id, .Allow { minutes: 0 }, 2)
+        assert b.settled(all[2].id)? is .Some(x) && x.answer is .Deny && b.settled(all[1].id)? is .None && b.open(all[1].id, 3) is .Some(c) && c.machine.name == "Linux box"
+        assert b.settled(all[0].id)? is .Some(y) && y.answer is .Allow { minutes } && minutes == 0
+    }
+}
+
+test "a request can't be answered once its time is up" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let c = request(mini(), "", 100, 50)
+        b.post(c, 100)?
+        assert b.open(c.id, 149) is .Some(_) && b.open(c.id, 150) is .None && !b.settle(c.id, .Allow { minutes: 0 }, 150)
+        assert b.settle(c.id, .Deny, 149)
+    }
+}
+
+test "every machine has its own limits" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        for from in [mini(), named_machine("Linux box", 1), named_machine("Laptop", 2)] {
+            for n in 0..7 {
+                let c = request(from, "", n, SECOND)
+                assert (try b.post(c, n)) is .Ok(_) == (n < 6)
+                b.close(c.id)
+            }
+            for (what, most) in [(Lookup.List, 30u64), (Lookup.Username, 30), (Lookup.Covered, 120)] {
+                for n in 0..=most { assert (try b.count(from.key, what, n)) is .Ok(_) == (n < most) }
+            }
+        }
+        for key in [key_of(3), ""] {
+            assert (try b.post(request(Machine { name: "x", key: key.clone() }, "", 0, SECOND), 0)) is .Err(.Removed) && (try b.count(key, .List, 0)) is .Err(.Removed)
+        }
+    }
+}
+
+test "a look at the vault that can lead nowhere isn't taken, and one machine can't use up what 1Password allows" {
+    provide { sodium.Raw } {
+        let b = board(8 * SECOND, 0)?
+        let (box, laptop) = (named_machine("Linux box", 1), named_machine("Laptop", 2))
+        // While one waits, another would only be told that it is busy. An open window may cover it, though.
+        let c = request(box, "i", 0, 180 * SECOND)
+        b.count(box.key, .Look, 0)?
+        b.post(c, 0)?
+        assert (try b.count(box.key, .Look, 1)) is .Err(.Busy)
+        b.count(laptop.key, .Look, 1)?
+        assert b.allow(box.key, "w", 15, 1, 1)
+        b.count(box.key, .Look, 2)?
+        b.close(c.id)
+        b.revoke(box.key, 3)
+        for n in 1..6 { b.post(request(box, "i", 0, 1), n * 10 * SECOND)?; b.places[2].waiting = .None }
+        assert (try b.count(box.key, .Look, 60 * SECOND)) is .Err(.RateLimited)
+
+        // Thirty that lead to nothing in five minutes, and as many as there are prompts and requests in a window.
+        let t = 1000 * SECOND
+        for from in [mini(), laptop.clone()] {
+            for _ in 0..30 { b.count(from.key, .Look, t)? }
+            assert (try b.count(from.key, .Look, t)) is .Err(.RateLimited)
+            b.count(from.key, .Covered, t)?
+            b.count(from.key, .Look, t)?
+            assert (try b.count(from.key, .Look, t + 299 * SECOND)) is .Err(.RateLimited)
+        }
+        // Two machines have 300 requests to 1Password a day each. The laptop's 32 looks were 128 of them.
+        let later = t + 300 * SECOND
+        for _ in 0..13 { b.count(laptop.key, .Look, later)? }
+        for _ in 0..30 { b.count(laptop.key, .List, later)? }
+        for _ in 0..20 { b.count(laptop.key, .Username, later)? }
+        for what in [Lookup.Look, .List, .Username] { assert (try b.count(laptop.key, what, later + 300 * SECOND)) is .Err(.UsedUp) }
+        // What is covered was counted when it was looked at.
+        b.count(laptop.key, .Covered, later)?
+        // The others aren't touched by it, and the host's own agents have no such limit.
+        b.count(box.key, .Look, later)?
+        for n in 1..40 { for _ in 0..30 { b.count(HOST_KEY, .List, later + n * 300 * SECOND)? } }
+        assert (try b.count(laptop.key, .List, 86_400 * SECOND)) is .Err(.UsedUp)
+        b.count(laptop.key, .List, t + 86_400 * SECOND)?
+    }
+}
+
+test "a window is one machine's, and revoke ends its own or, on the host, all" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let (one, two) = (key_of(1), key_of(2))
+        let t = 1000 * SECOND
+        assert b.allow(one, "w", 15, t, t) && b.covers(one, "w", t + SECOND)
+        assert !b.covers(two, "w", t + SECOND) && !b.covers(HOST_KEY, "w", t + SECOND) && !b.covers(one, "x", t + SECOND)
+        assert b.allow(two, "w", 15, t, t) && b.allow(HOST_KEY, "w", 15, t, t)
+        b.revoke(one, t + 2 * SECOND)
+        assert !b.covers(one, "w", t + 3 * SECOND) && b.covers(two, "w", t + 3 * SECOND) && b.covers(HOST_KEY, "w", t + 3 * SECOND)
+        assert b.were_ended(one, t + SECOND) && !b.were_ended(two, t + SECOND) && !b.were_ended(HOST_KEY, t + SECOND)
+        // An answer from before the end opens nothing any more.
+        assert !b.allow(one, "w", 15, t + SECOND, t + 3 * SECOND) && b.allow(one, "w", 15, t + 3 * SECOND, t + 3 * SECOND)
+        b.revoke(HOST_KEY, t + 4 * SECOND)
+        for key in [one.clone(), two.clone(), HOST_KEY.clone()] { assert !b.covers(key, "w", t + 5 * SECOND) && b.were_ended(key, t + 4 * SECOND) }
+        // Nobody we know opens or has nothing.
+        assert !b.allow(key_of(3), "w", 15, t, t) && !b.covers(key_of(3), "w", t) && b.were_ended(key_of(3), t)
+    }
+}
+
+test "removing a machine ends all that it had, at once, and nothing of the others'" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let t = 1000 * SECOND
+        let (one, two) = (key_of(1), key_of(2))
+        let waits = request(named_machine("Linux box", 1), "i", t, 180 * SECOND)
+        let other = request(named_machine("Laptop", 2), "i", t, 180 * SECOND)
+        b.post(waits, t)?
+        b.post(other, t)?
+        for key in [one.clone(), two.clone()] { assert b.allow(key, "w", 15, t, t) && b.knows(key) }
+        // Even a request that the owner has said yes to.
+        assert b.settle(waits.id, .Allow { minutes: 15 }, t + SECOND) && b.holds(waits.id)
+        let m = b.machines()
+        assert m.remove("linux BOX")?.key == one
+        b.set_machines(m, t + 2 * SECOND)
+        assert !b.knows(one) && !b.holds(waits.id) && (try b.settled(waits.id)) is .Err(.Removed) && b.open(waits.id, t + 2 * SECOND) is .None
+        assert !b.covers(one, "w", t + 2 * SECOND) && b.were_ended(one, t + 2 * SECOND) && !b.allow(one, "w", 15, t + 3 * SECOND, t + 3 * SECOND)
+        assert (try b.post(waits, t + 3 * SECOND)) is .Err(.Removed)
+        assert b.knows(two) && b.holds(other.id) && b.covers(two, "w", t + 3 * SECOND) && b.knows(HOST_KEY)
+        // If the same key joins again, nothing from before comes back.
+        m.add(named_machine("Linux box", 1), 2000)?
+        b.set_machines(m, t + 4 * SECOND)
+        assert b.knows(one) && !b.holds(waits.id) && !b.covers(one, "w", t + 4 * SECOND) && b.were_ended(one, t + 3 * SECOND) && !b.allow(one, "w", 15, t + 3 * SECOND, t + 5 * SECOND)
+        assert b.allow(one, "w", 15, t + 5 * SECOND, t + 5 * SECOND)
+    }
+}
+
+test "the page names the other machines that wait for the same login" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let mine = request(mini(), "i", 0, 100)
+        let linux_box = request(named_machine("Linux box", 1), "i", 0, 50)
+        let laptop = request(named_machine("Laptop", 2), "j", 0, 100)
+        b.post(mine, 0)?
+        b.post(linux_box, 0)?
+        b.post(laptop, 0)?
+        assert b.around(mine, 1).others == ["Linux box"] && b.around(linux_box, 1).others == ["Mac mini"] && b.around(laptop, 1).others.is_empty()
+        assert b.around(mine, 1).host == "Mac mini" && !b.around(mine, 1).reused
+        // Not one that ran out or was answered.
+        assert b.around(mine, 50).others.is_empty()
+        assert b.settle(mine.id, .Deny, 2) && b.around(linux_box, 3).others.is_empty()
+        // Two requests that aren't about a login have nothing in common.
+        b.close(mine.id)
+        b.close(linux_box.id)
+        let (a, c) = (request(mini(), "", 0, 100), request(named_machine("Linux box", 1), "", 0, 100))
+        b.post(a, 0)?
+        b.post(c, 0)?
+        assert b.around(a, 1).others.is_empty()
+    }
+}
+
+// ---- questions from the network
+
+priv fn dated(at: u64, start: str, ask: str) -> Dated fails { Failure } { Dated.read(std.bytes.of_str("{\"at\":$at,\"start\":\"$start\",\"ask\":$ask}"))? }
+priv const LISTING: str = "{\"action\":\"list\"}"
+priv fn id_of(n: u64) -> Vec<u8> { std.bytes.of_str("question $n") }
+priv fn heard(mut b: Board, key: str, id: u64, d: Dated, now: u64) -> str needs { sodium.Raw } {
+    match (try b.hear(key, id_of(id), d, now)) { .Ok(s) => "ok ${s.machine.name} ${if s.rank is .Newcomer { "Newcomer" } else { "Machine" }}", .Err(f) => f.status() }
+}
+
+test "a question is let in by its key, its time and the host's start, once" {
+    provide { sodium.Raw } {
+        let t = 5000 * SECOND
+        let b = board(0, t)?
+        let now = t + 60 * SECOND
+        let noon = NOON + 60_000
+        assert heard(mut b, key_of(3), 1, dated(noon, b.start, LISTING)?, now) == "not_known" && heard(mut b, HOST_KEY, 1, dated(noon, b.start, LISTING)?, now) == "not_known" && heard(mut b, "", 1, dated(noon, b.start, LISTING)?, now) == "not_known"
+        // Whoever isn't known isn't told that the time is wrong either.
+        assert heard(mut b, key_of(3), 1, dated(0, "", LISTING)?, now) == "not_known"
+        for (at, start) in [(noon + 120_001, b.start.clone()), (noon - 120_001, b.start.clone()), (0, b.start.clone()), (std.u64.MAX, b.start.clone()), (noon, ""), (noon, code(16))] { assert heard(mut b, key_of(1), 1, dated(at, start, LISTING)?, now) == "late" }
+        assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now) == "ok Linux box Machine"
+        assert heard(mut b, key_of(2), 2, dated(noon - 120_000, b.start, LISTING)?, now) == "ok Laptop Machine"
+        // The same question again, for as long as its time would be good.
+        for (id, at, key) in [(1u64, noon + 120_000, key_of(1)), (2, noon - 120_000, key_of(2))] { assert heard(mut b, key, id, dated(at, b.start, LISTING)?, now) == "repeated" }
+        assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now + 240 * SECOND) == "repeated"
+        assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now + 240 * SECOND + 1_000_000) == "late"
+        // By then it isn't remembered any more, nor needs to be.
+        assert heard(mut b, key_of(1), 3, dated(noon + 300_000, b.start, LISTING)?, now + 300 * SECOND) == "ok Linux box Machine" && b.seen.len() == 1
+    }
+}
+
+test "after a restart no question from before counts, and late says what to ask with" {
+    provide { sodium.Raw } {
+        let t = 5000 * SECOND
+        let old = board(0, t)?
+        let b = board(0, t)?
+        assert b.start != old.start && heard(mut b, key_of(1), 1, dated(NOON, old.start, LISTING)?, t) == "late"
+        // A machine whose clock is an hour behind, on its first question.
+        let wall = NOON - 3_600_000
+        let c = HostClock.new()
+        let first = Dated.read(c.date(LISTING, wall))?
+        assert first.at == wall && heard(mut b, key_of(1), 1, first, t) == "late"
+        let .Some(right) = HostClock.from_answer(b.late(t + SECOND), wall + 1000) else { assert false; return }
+        assert heard(mut b, key_of(1), 2, Dated.read(right.date(LISTING, wall + 1500))?, t + 2 * SECOND) == "ok Linux box Machine"
+        // Kept in a file, it saves the second round trip next time.
+        assert heard(mut b, key_of(1), 3, Dated.read(HostClock.read(std.bytes.of_str(right.write())).date(LISTING, wall + 90_000))?, t + 90 * SECOND) == "ok Linux box Machine"
+    }
+}
+
+test "four questions at once and 300 in five minutes, for each machine" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let d = dated(NOON, b.start, LISTING)?
+        let from = b.hear(key_of(1), id_of(0), d, 0)?
+        for n in 1..4 { assert heard(mut b, key_of(1), n, d, 0) == "ok Linux box Machine" }
+        assert heard(mut b, key_of(1), 4, d, 0) == "busy" && heard(mut b, key_of(2), 5, d, 0) == "ok Laptop Machine"
+        // Being busy doesn't mean that it can be sent again by someone else.
+        b.done(from)
+        assert heard(mut b, key_of(1), 4, d, 0) == "repeated" && heard(mut b, key_of(1), 6, d, 0) == "ok Linux box Machine"
+        for _ in 0..9 { b.done(from) }
+        for n in 6..300 {
+            let s = b.hear(key_of(1), id_of(1000 + n), d, 0)?
+            b.done(s)
+        }
+        assert heard(mut b, key_of(1), 2000, d, 0) == "rate_limited" && heard(mut b, key_of(2), 2001, d, 0) == "ok Laptop Machine"
+        // Whoever carries the one that was too many can't bring it again once there is room, and it takes no room itself.
+        let seen = b.seen.len()
+        for _ in 0..2000 { let _ = heard(mut b, key_of(1), 2000, dated(NOON + 200_000, b.start, LISTING)?, 299 * SECOND) }
+        assert b.seen.len() <= seen && heard(mut b, key_of(1), 2000, dated(NOON + 200_000, b.start, LISTING)?, 300 * SECOND) == "rate_limited"
+        assert heard(mut b, key_of(1), 2002, dated(NOON + 200_001, b.start, LISTING)?, 300 * SECOND) == "ok Linux box Machine"
+        assert heard(mut b, key_of(1), 2000, dated(NOON + 300_000, b.start, LISTING)?, 300 * SECOND) == "ok Linux box Machine"
+        // Never less than none, also for a machine that is gone.
+        b.set_machines(Machines.new(), 0)
+        b.done(from)
+        assert heard(mut b, key_of(1), 3000, d, 0) == "not_known"
+    }
+}
+
+// ---- joining
+
+priv fn join(secret: str) -> str { "{\"action\":\"join\",\"secret\":\"$secret\"}" }
+priv fn card() -> wire.HostCard { wire.HostCard { sign: Vec.filled(32, 7u8), seal: Vec.filled(32, 8u8) } }
+
+test "an invite is for one name and ten minutes, and belongs to the first key with its code" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        for (name, why) in [("", Failure.BadName), ("--", .BadName), ("a\nb", .BadName), ("linux-box", .NameTaken), ("LAPTOP.", .NameTaken), ("LAPTOP!", .BadName), ("Mac rn1ni", .NameTaken), ("Mac Mini", .NameTaken)] { assert (try b.invite(name, card(), 0)) is .Err(f) && f == why }
+        // Without an invite nobody new gets any further.
+        assert heard(mut b, key_of(3), 1, dated(NOON, b.start, join("x"))?, 0) == "not_known"
+        let code = b.invite("Work PC", card(), 0)?
+        let (secret, host) = wire.trust(code, card().bytes())?
+        assert host.bytes() == card().bytes() && secret.len() == 22
+        assert heard(mut b, key_of(3), 1, dated(NOON, b.start, LISTING)?, 0) == "not_known"
+        // With one, a newcomer learns the time, and a wrong code changes nothing, however often.
+        assert heard(mut b, key_of(3), 1, dated(NOON, "", join(secret))?, 0) == "late"
+        for n in 0..2000 { assert heard(mut b, key_of(3), n, dated(NOON, b.start, join(if n % 2 == 0 { "" } else { "${secret}A" }))?, 0) == "no_invite" }
+        assert b.seen.is_empty()
+        let new = b.hear(key_of(3), id_of(1), dated(NOON, b.start, join(secret))?, 0)?
+        assert new == Sender { machine: named_machine("Work PC", 3), rank: .Newcomer }
+        assert heard(mut b, key_of(4), 2, dated(NOON, b.start, join(secret))?, 0) == "no_invite" && heard(mut b, key_of(3), 1, dated(NOON, b.start, join(secret))?, 0) == "repeated"
+        assert heard(mut b, key_of(3), 3, dated(NOON + 599_999, b.start, join(secret))?, 599_999_999_999) == "ok Work PC Newcomer"
+        assert heard(mut b, key_of(3), 4, dated(NOON + 600_000, b.start, join(secret))?, 600 * SECOND) == "not_known"
+    }
+}
+
+test "joining has its own place in line, and ends the invite when it is done" {
+    provide { sodium.Raw } {
+        let b = board(8 * SECOND, 0)?
+        let secret = wire.trust(b.invite("Work PC", card(), 0)?, card().bytes())?.0
+        let who = b.hear(key_of(3), id_of(1), dated(NOON, b.start, join(secret))?, 0)?.machine
+        for m in [mini(), named_machine("Linux box", 1)] { b.post(request(m, "", 0, 180 * SECOND), 0)? }
+        // Nobody can wait here without the invite.
+        assert (try b.post(joining(named_machine("Work PC", 4), 0), 0)) is .Err(.NoInvite)
+        let first = joining(who, 0)
+        b.post(first, 0)?
+        assert (try b.post(joining(who, 0), 9 * SECOND)) is .Err(.Busy)
+        // The new computer hung up and asks again: the phone rings again, not more often than for anyone else.
+        b.close(first.id)
+        assert (try b.post(joining(who, 0), SECOND)) is .Err(.RateLimited)
+        let again = joining(who, 9 * SECOND)
+        b.post(again, 9 * SECOND)?
+        assert b.settle(again.id, .Allow { minutes: 0 }, 10 * SECOND) && b.holds(again.id) && !b.knows(who.key)
+        let m = b.machines()
+        m.add(who, 1234)?
+        b.set_machines(m, 11 * SECOND)
+        b.close(again.id)
+        // It is a machine now. If it never got the answer, asking again is enough, and nobody else can use the code.
+        assert b.knows(who.key) && heard(mut b, key_of(3), 2, dated(NOON, b.start, join(secret))?, 12 * SECOND) == "ok Work PC Machine" && heard(mut b, key_of(4), 3, dated(NOON, b.start, join(secret))?, 12 * SECOND) == "not_known"
+        // Its own prompts start from nothing.
+        b.post(request(who, "", 12 * SECOND, SECOND), 12 * SECOND)?
+    }
+}
+
+test "a no, or another invite, ends the earlier one" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let secret = wire.trust(b.invite("Work PC", card(), 0)?, card().bytes())?.0
+        let who = b.hear(key_of(3), id_of(1), dated(NOON, b.start, join(secret))?, 0)?.machine
+        let c = joining(who, 0)
+        b.post(c, 0)?
+        assert b.settle(c.id, .Deny, 1) && b.settled(c.id)? is .Some(_)
+        b.close(c.id)
+        assert heard(mut b, key_of(3), 2, dated(NOON, b.start, join(secret))?, 0) == "not_known" && (try b.post(joining(who, 0), 0)) is .Err(.NoInvite)
+        // The same name can be invited again, with another code.
+        let second = wire.trust(b.invite("Work PC", card(), 0)?, card().bytes())?.0
+        assert second != secret && heard(mut b, key_of(3), 3, dated(NOON, b.start, join(secret))?, 0) == "no_invite" && heard(mut b, key_of(3), 4, dated(NOON, b.start, join(second))?, 0) == "ok Work PC Newcomer"
+        let d = joining(who, 0)
+        b.post(d, 0)?
+        assert b.settle(d.id, .Allow { minutes: 0 }, 1)
+        let third = wire.trust(b.invite("Other PC", card(), 0)?, card().bytes())?.0
+        assert !b.holds(d.id) && (try b.settled(d.id)) is .Err(.Removed) && heard(mut b, key_of(3), 5, dated(NOON, b.start, join(second))?, 0) == "no_invite" && heard(mut b, key_of(4), 6, dated(NOON, b.start, join(third))?, 0) == "ok Other PC Newcomer"
+        // A no to anything else leaves it alone.
+        let e = request(mini(), "", 0, SECOND)
+        b.post(e, 0)?
+        assert b.settle(e.id, .Deny, 1) && heard(mut b, key_of(4), 7, dated(NOON, b.start, join(third))?, 0) == "ok Other PC Newcomer"
+    }
+}
+
+test "the page says if a different computer had the name before" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let m = b.machines()
+        let _ = m.remove("Linux box")?
+        b.set_machines(m, 0)
+        assert b.around(joining(named_machine("LINUX-BOX", 3), 0), 0).reused && !b.around(joining(named_machine("Linux box", 1), 0), 0).reused && !b.around(joining(named_machine("Work PC", 3), 0), 0).reused
+        assert !b.around(request(named_machine("Linux box", 3), "", 0, 0), 0).reused
+    }
+}
+
+test "what strangers do takes a line of the log every ten minutes, no more" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let t = 1000 * SECOND
+        assert b.count_stranger(t) == Option<u64>.Some(1)
+        for n in 1..500 { assert b.count_stranger(t + n * SECOND) is .None }
+        assert b.count_stranger(t + 600 * SECOND) == Option<u64>.Some(500) && b.count_stranger(t + 601 * SECOND) is .None
+        // Repeats are counted for each machine, and for all that are none together.
+        for key in [key_of(1), key_of(2), key_of(3)] { assert b.count_repeat(key, t) == Option<u64>.Some(1) && b.count_repeat(key, t + SECOND) is .None }
+        assert b.count_repeat(key_of(4), t + SECOND) is .None && b.count_repeat(key_of(4), t + 600 * SECOND) == Option<u64>.Some(3)
+    }
+}
+
+test "phone setup needs the newest code, works once, and ends" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        assert b.setup("", 0) is .None && b.is_set_up("", 0) is .None
+        let old = b.open_setup(false, 0)
+        let code = b.open_setup(true, 0)
+        assert code.len() == 9 && code.byte(4) == '-' && code != old && b.setup(old, 1) is .None && b.setup("", 1) is .None && b.is_set_up(old, 1) is .None
+        assert b.setup(code, 599 * SECOND) is .Some(s) && s.challenge.len() == 32 && s.alone && b.is_set_up(code, 599 * SECOND) == Option<bool>.Some(false)
+        assert b.setup(code, 600 * SECOND) is .None && b.is_set_up(code, 600 * SECOND) is .None
+        b.finish_setup(code)
+        // Whoever waits still hears that it worked, also just after the ten minutes.
+        assert b.setup(code, 1) is .None && b.is_set_up(code, 601 * SECOND) == Option<bool>.Some(true)
+        // The one who asked for it left. A phone that was late with an older code doesn't end this one.
+        let last = b.open_setup(false, 0)
+        b.finish_setup(code)
+        b.close_setup(code)
+        assert b.setup(last, 1) is .Some(s) && !s.alone
+        b.close_setup(last)
+        assert b.setup(last, 1) is .None
+    }
+}
+
+test "the page's list has what can be answered now, and shows that the owner is looking" {
+    provide { sodium.Raw } {
+        let t = 1000 * SECOND
+        let b = board(0, t)?
+        let mine = request(mini(), "i", t, 180 * SECOND)
+        let other = request(named_machine("Linux box", 1), "j", t, 180 * SECOND)
+        b.post(mine, t)?
+        b.post(other, t)?
+        assert !b.is_watched(mine.id, t) && [c.id.clone() for c in b.waiting(t)] == [mine.id.clone(), other.id.clone()]
+        assert b.is_watched(mine.id, t + 7 * SECOND) && !b.is_watched(mine.id, t + 8 * SECOND)
+        // Whoever opened a request's own page is still reading it, and only that one.
+        b.see(mine.id)
+        assert b.is_watched(mine.id, t + 100 * SECOND) && !b.is_watched(other.id, t + 100 * SECOND)
+        assert b.settle(mine.id, .Deny, t) && b.waiting(t).len() == 1 && b.waiting(t + 180 * SECOND).is_empty()
+        for n in 1..8 { b.add_news("$n", n) }
+        assert [n.title.clone() for n in b.news()] == ["7", "6", "5", "4", "3"] && b.news()[0].at == 7
+    }
+}

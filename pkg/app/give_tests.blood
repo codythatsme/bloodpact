@@ -1,0 +1,44 @@
+namespace app
+
+test "what the phone shows is one line of at most 300 characters" {
+    assert one_line("  many \n lines\tand   spaces \r\n") == "many lines and spaces"
+    assert one_line("no-break\u{a0}space") == "no-break space"
+    assert one_line(" \n ") == ""
+    let exact = "é".repeat(300)
+    assert one_line(exact) == exact
+    let long = one_line("é".repeat(301))
+    assert std.text.char_count(long) == 300 && long == "${"é".repeat(299)}…"
+}
+
+test "only a real variable name is taken for --env" {
+    for good in ["A", "_", "API_KEY", "a1"] { assert is_name(good) }
+    for bad in ["", "1A", "A-B", "A B", "é", "A=", "A\0"] { assert !is_name(bad) }
+}
+
+/// What `give --title T --for x`, followed by `words`, says is wrong before it asks anyone anything.
+priv fn wrong(words: str) -> str needs { std.sys.Host } fails { cli.Usage } {
+    let .Give(give) = cli.parse<Command>(std.text.split_whitespace("give --title T --for x $words"))? else { return "not give" }
+    let board = core.Pasteboard.Private { name: "org.local.vault-approval.test.give" }
+    let s = core.Settings { root: "", state: "", service_uid: 1, root_uid: 1, op: "", lifetime_ms: 1, gap_ms: 1, pasteboard: board }
+    try { let _ = place(Here { settings: s, mac: MAC, home: "", spot: .Host }, give)?; "nothing" } catch {
+        Usage { message } => message
+        Refused { message } => message
+    }
+}
+
+test "what's wrong with the words after give, or with this computer, is found first" {
+    provide { std.sys.Host } {
+        for fine in ["-- cat", "--env A=b --env C=d=e -- /bin/cat -- -x", "--field otp -- cat", "--env A=b --field= -- cat"] {
+            assert wrong(fine)? == "nothing"
+        }
+        for nowhere in ["", "--", "--field otp", "--clipboard -- cat", "--clipboard --env A=b"] {
+            assert wrong(nowhere)? == "Say where it goes: --clipboard, or -- and a command."
+        }
+        for env in ["A", "=b", "A=", "1=b"] { assert wrong("--env $env -- cat")? == ENV_LOOKS_LIKE }
+        assert wrong("cat")? == "Put -- before the command."
+        assert wrong("--env A=b --field c -- cat")? == "Use --env or --field, not both."
+        for missing in ["no-such-program", "/etc/hosts", "/etc"] {
+            assert wrong("-- $missing")? == "There's no program called \"$missing\", so nothing was asked for."
+        }
+    }
+}

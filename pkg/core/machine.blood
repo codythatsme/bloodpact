@@ -1,0 +1,147 @@
+/// The computers that may ask, and what each is called.
+namespace core
+
+/// One machine. The host is one too, for the agents that run on it.
+@derive(Eq, Show)
+pub struct Machine {
+    /// As the owner approved it.
+    pub name: str
+    /// The machine's public signing key as base64url, or `HOST_KEY`.
+    pub key: str
+}
+
+pub const HOST_KEY: str = "host"
+
+/// The eight characters of a machine that wants to join, for a person to compare. Empty for the host.
+pub fn Machine.check(m: Machine) -> str needs { sodium.Raw } { if key_bytes(m.key) is .Some(k) { wire.check(k) } else { "" } }
+
+/// A machine's key in the one way to write it, as bytes.
+priv fn key_bytes(key: str) -> Option<Vec<u8>> {
+    let .Ok(bytes) = try std.enc.base64_decode_vec(key, .UrlNoPad) else { return .None }
+    if bytes.len() == 32 && url64(bytes) == key { .Some(bytes) } else { .None }
+}
+
+/// What a machine may be called: ordinary text such as "Linux box", with something in it besides punctuation. Only
+/// Latin letters, because others have some that look just like them and some that nobody can see. Setup
+/// leaves the same characters in the Mac's own name.
+pub fn is_name(s: str) -> bool {
+    for c in s.chars() { if letter(c) is .None && c != 0x2019 && (c >= 0x80 || !has_byte(" -_.,'()&+", c.to_u8())) { return false } }
+    plain(s, 30) && !bare(s).is_empty()
+}
+
+/// Whether a person could take one name for the other: case, accents, spaces and punctuation make no difference, nor do
+/// letters that look alike on a phone.
+pub fn same_name(a: str, b: str) -> bool { bare(a) == bare(b) }
+
+priv fn bare(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if letter(c) is .Some(l) { out.push(l) } }
+    out.replace("rn", "m").replace("vv", "w")
+}
+
+/// The letters from U+00C0 to U+017F without their accents. The two that aren't letters are dots.
+priv const LATIN: str = "aaaaaaaceeeeiiiidnooooo.ouuuuypbaaaaaaaceeeeiiiidnooooo.ouuuuypyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkiiiiiiiiiinnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+
+/// A Latin letter or a digit in the simplest way to write what it looks like: "i" for I, l and 1, and "o" for 0.
+priv fn letter(c: u32) -> Option<str> {
+    let low = if c < 0x80 && std.text.is_ascii_alnum(c.to_u8()) { std.text.ascii_lower(c.to_u8()) } else if c >= 0xc0 && c < 0x180 { LATIN.byte((c - 0xc0).to_u64()) } else { return .None }
+    match low { '.' => .None, 'l' | '1' => .Some("i"), '0' => .Some("o"), _ => .Some(std.text.from_scalar(low.to_u32())) }
+}
+
+// ---- machines.json
+
+priv const MACHINES_MOST: u64 = 16
+/// Enough to recognise a name for years, and few enough for the file.
+priv const REMOVED_MOST: u64 = 50
+/// How far behind the time of a machine's last question may be, so that not every question writes the file.
+priv const USED_EVERY: u64 = 600
+
+/// Times are in seconds since 1970, and `used` is 0 if it hasn't asked anything yet.
+@derive(std.Json, Eq, Show)
+pub struct Member { pub name: str, pub key: str, pub added: u64, pub used: u64 }
+@derive(std.Json)
+priv struct Gone { name: str, key: str }
+@derive(std.Json)
+priv struct MachinesFile { v: u64, machines: Vec<Member>, removed: Vec<Gone> }
+
+/// The machines that have joined, in the order they came, and the last ones that were removed.
+pub struct Machines { pub all: Vec<Member>, priv removed: Vec<Gone> }
+
+pub fn Machines.new() -> Machines { Machines { all: [], removed: [] } }
+
+/// Fails if anything in the file is wrong: a damaged one must not look like "no machines".
+pub fn Machines.read(file: [u8]) -> Machines fails { Failure } {
+    let f: MachinesFile = std.json.decode_bytes<MachinesFile>(file) catch { _ => fail .Unavailable }
+    if f.v != 1 || f.machines.len() > MACHINES_MOST || f.removed.len() > REMOVED_MOST { fail .Unavailable }
+    for i in 0..f.machines.len() {
+        let m = f.machines[i]
+        if !is_name(m.name) || key_bytes(m.key) is .None { fail .Unavailable }
+        for j in 0..i { if f.machines[j].key == m.key || same_name(f.machines[j].name, m.name) { fail .Unavailable } }
+    }
+    for g in f.removed { if !is_name(g.name) || key_bytes(g.key) is .None { fail .Unavailable } }
+    Machines { all: f.machines.clone(), removed: f.removed.clone() }
+}
+
+pub fn Machines.write(m: Machines) -> str { std.json.encode(MachinesFile { v: 1, machines: m.all.clone(), removed: m.removed.clone() }) }
+
+/// The machine with this key, if it has joined.
+pub fn Machines.with_key(m: Machines, key: str) -> Option<Machine> {
+    for x in m.all { if x.key == key { return .Some(Machine { name: x.name.clone(), key: x.key.clone() }) } }
+    .None
+}
+
+/// Fails if there can't be one more called `name`: `BadName`, `NameTaken` or `TooMany`.
+pub fn Machines.has_room(m: Machines, name: str) fails { Failure } {
+    if !is_name(name) { fail .BadName }
+    if m.all.any({ x => same_name(x.name, name) }) { fail .NameTaken }
+    if m.all.len() >= MACHINES_MOST { fail .TooMany }
+}
+
+/// Lets a machine in that the owner approved.
+pub fn Machines.add(mut m: Machines, new: Machine, wall: u64) fails { Failure } {
+    m.has_room(new.name)?
+    if key_bytes(new.key) is .None || m.with_key(new.key) is .Some(_) { fail .Error }
+    m.all.push(Member { name: new.name.clone(), key: new.key.clone(), added: wall, used: 0 })
+}
+
+/// Takes away the machine that `name` can only mean, and gives back which one that was.
+pub fn Machines.remove(mut m: Machines, name: str) -> Machine fails { Failure } {
+    let .Some(n) = m.all.find_index { x => same_name(x.name, name) } else { fail .NoMachine }
+    m.take(n)
+}
+
+/// The same for a machine that says itself that it leaves.
+pub fn Machines.leave(mut m: Machines, key: str) -> Machine fails { Failure } {
+    let .Some(n) = m.all.find_index { x => x.key == key } else { fail .NoMachine }
+    m.take(n)
+}
+
+priv fn Machines.take(mut m: Machines, n: u64) -> Machine {
+    let gone = Machine { name: m.all[n].name.clone(), key: m.all[n].key.clone() }
+    m.all.retain { x => x.key != gone.key }
+    m.removed.retain { g => g.key != gone.key }
+    if m.removed.len() >= REMOVED_MOST { m.removed = m.removed.slice(1, m.removed.len()) }
+    m.removed.push(Gone { name: gone.name.clone(), key: gone.key.clone() })
+    gone
+}
+
+/// After the host lost its keys: no machine could recognise it any more. True if there were any.
+pub fn Machines.forget(mut m: Machines) -> bool {
+    let any = !m.all.is_empty()
+    m.all.clear()
+    any
+}
+
+/// Whether a different computer had this name, or one like it, and was removed.
+pub fn Machines.is_reused(m: Machines, new: Machine) -> bool { m.removed.any { g => g.key != new.key && same_name(g.name, new.name) } }
+
+/// Notes that a machine asked something at `wall`. True if that is worth saving.
+pub fn Machines.touch(mut m: Machines, key: str, wall: u64) -> bool {
+    for x in mut m.all {
+        if x.key == key && wall >= x.used && wall - x.used >= USED_EVERY {
+            x.used = wall
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,34 @@
+namespace core
+
+priv fn json(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b) }
+
+test "plain answers" {
+    assert json(said("ready")) == "{\"status\":\"ready\"}" && json(with_text("username", "username", "a\"b")) == "{\"status\":\"username\",\"username\":\"a\\\"b\"}"
+    assert json(with_texts("wrong_site", "saved", ["https://a.com"])) == "{\"status\":\"wrong_site\",\"saved\":[\"https://a.com\"]}" && json(with_texts("no_saved_website", "saved", [])) == "{\"status\":\"no_saved_website\",\"saved\":[]}"
+}
+
+test "answers about machines" {
+    assert json(with_pairs("joined", [("name", "Ann's \"PC\""), ("host", "Mac mini")])) == r#"{"status":"joined","name":"Ann's \"PC\"","host":"Mac mini"}"# && json(with_pairs("left", [])) == "{\"status\":\"left\"}"
+    let m = two_machines()?
+    assert m.touch(key_of(2), 5000)
+    // Names and times, but no keys.
+    assert json(with_machines(m)) == r#"{"status":"machines","machines":[{"name":"Linux box","added":1000,"used":0},{"name":"Laptop","added":1001,"used":5000}]}"# && json(with_machines(Machines.new())) == "{\"status\":\"machines\",\"machines\":[]}"
+}
+
+test "given values are exact" {
+    let i = login(r#"[{"id":"password","type":"CONCEALED","value":"p\"a\\s\/\u00e9\n"},{"id":"TOTP","type":"OTP","totp":"123456"},{"id":"empty","type":"STRING","value":""}]"#)?
+    defer Item.close(move i)
+    assert json(with_values(i, ["password", "otp"])?) == "{\"status\":\"given\",\"values\":{\"password\":\"p\\\"a\\\\s/é\\n\",\"otp\":\"123456\"}}"
+    assert (try with_values(i, ["password", "empty"])) is .Err(.NoField) && (try with_values(i, ["nope"])) is .Err(.NoField)
+}
+
+test "a site's answer keeps today's shape and hides every secret" {
+    let s = Secrets.new()
+    defer Secrets.close(move s)
+    s.set("password", "made-up")
+    let headers: Vec<Header> = []
+    for (name, value) in [("x-echo", "is made-up"), ("vary", "a"), ("set-cookie", "session=abc123; Path=/; HttpOnly"), ("content-length", "5"), ("content-encoding", "gzip"), ("transfer-encoding", "chunked"), ("vary", "b"), ("set-cookie", " seen = made-up ;x"), ("set-cookie", "nothing"), ("set-cookie", "=x"), ("content-type", "text/plain")] {
+        headers.push(Header { name: name.clone(), value: value.clone() })
+    }
+    assert json(with_answer(418, headers, b"it was \xffmade-up", s)) == "{\"status\":\"sent\",\"code\":418,\"headers\":[[\"content-type\",\"text/plain\"],[\"set-cookie\",\"session=abc123\"],[\"set-cookie\",\"seen=[hidden by vault-approval]\"],[\"vary\",\"a, b\"],[\"x-echo\",\"is [hidden by vault-approval]\"]],\"body\":\"${std.enc.base64_str(b"it was \xff[hidden by vault-approval]", .Standard)}\"}"
+}

@@ -1,0 +1,94 @@
+/// The folder that holds a machine's key, in a made-up home.
+namespace app
+
+priv fn at_home(home: str) -> Here {
+    let nothing = core.Settings { root: "", state: "", service_uid: 1, root_uid: 1, op: "", lifetime_ms: 1, gap_ms: 1, pasteboard: .Private { name: "org.local.vault-approval.test.files" } }
+    Here { settings: nothing, mac: MAC, home: home.clone(), spot: .Machine }
+}
+
+priv fn change_mode(mode: str, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let run = std.sys.command("/bin/chmod")
+    for word in [mode.clone(), path.clone()] { std.sys.arg(mut run, word) }
+    let _ = std.sys.Process.run(run)?
+}
+
+priv fn why_not(h: Here, name: str) -> str needs { std.os.Libc, std.sys.Fs } {
+    try { let _ = load(h, name)?; "" } catch { Refused { message } => message }
+}
+
+test "a file is private from the start, comes back, is replaced and goes" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("va-files")?
+        defer t.close()?
+        let h = at_home(t.path())
+        let dir = folder(h)?
+        assert load(h, "a.json")? is .None
+        forget(h, "a.json")?
+        save(h, "a.json", b"one")?
+        save(h, "a.json", b"two")?
+        assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700 && std.sys.Fs.stat("$dir/a.json")?.mode & 0o777 == 0o600
+        assert (load(h, "a.json")? ?? std.bytes.Bytes.new()).to_str()? == "two"
+        assert std.sys.Fs.list(dir)?.len() == 1
+        forget(h, "a.json")?
+        assert load(h, "a.json")? is .None
+    }
+}
+
+test "a file or folder that isn't this user's alone is refused, and so is a link" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("va-files")?
+        defer t.close()?
+        let h = at_home(t.path())
+        let dir = folder(h)?
+        save(h, "a.json", b"one")?
+        for mode in ["0640", "0604", "0620", "0602", "0601"] {
+            change_mode(mode, "$dir/a.json")?
+            assert why_not(h, "a.json") == "Other users of this computer can open $dir/a.json. Run: chmod 600 '$dir/a.json'"
+        }
+        std.sys.Fs.symlink("a.json", "$dir/link")?
+        assert why_not(h, "link") == "$dir/link is a link. Put the real thing there instead."
+        std.sys.Fs.create_dir_mode("$dir/sub", 0o700)?
+        assert why_not(h, "sub") == "$dir/sub isn't an ordinary file."
+        change_mode("0710", dir)?
+        assert why_not(h, "a.json") == "Other users of this computer can open $dir. Run: chmod 700 '$dir'"
+        assert (try save(h, "a.json", b"two")) is .Err(_)
+        let other = try { let _ = private_mode("/usr")?; "" } catch { Refused { message } => message }
+        assert other == "/usr belongs to another user of this computer."
+    }
+}
+
+test "without a home there is nowhere to keep a key" {
+    provide { std.os.Libc, std.sys.Host } {
+        for home in ["", "relative", "./x"] { assert why_not(at_home(home), "a.json") == "HOME isn't set, so there is no place for this computer's key." }
+    }
+}
+
+priv fn with_root(root: str, home: str) -> Here { Here { settings: core.Settings { root: root.clone(), ..at_home("").settings }, ..at_home(home) } }
+
+test "a computer is what it has files for" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("va-files")?
+        defer t.close()?
+        let root = t.path()
+        assert spot(with_root(root, root)) is .Neither && spot(with_root(root, "")) is .Neither
+        save(at_home(t.path()), JOINED, b"{}")?
+        assert spot(with_root(root, root)) is .Machine
+        // Any program of the user's can put a host.json there, and none can make a host.
+        std.sys.write_text("${t.path()}/config.json", "{}")?
+        assert spot(with_root(root, root)) is .Host && spot(with_root(root, "")) is .Host
+    }
+}
+
+test "what a save that was cut off left behind goes, and nothing else" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("va-files")?
+        defer t.close()?
+        let h = at_home(t.path())
+        sweep(h)
+        for name in [JOINED, JOINING, CLOCK, ".host.json.12.3", ".joining.json.12.3", ".clock.json.9.9", ".host.json", "host.json.1", ".other.json.1.1"] { save(h, name, b"x")? }
+        sweep(h)
+        let left = [e.name.clone() for e in std.sys.Fs.list(folder(h)?)?]
+        left.sort()
+        assert left == [".host.json", ".other.json.1.1", "clock.json", "host.json", "host.json.1", "joining.json"]
+    }
+}

@@ -1,0 +1,79 @@
+/// The web requests that the host makes itself.
+namespace host
+
+/// Sends the notification, if there is anywhere to send it, and stops soon after `go_on` says no. It is only the doorbell: of
+/// what comes back, only the status counts, and that doesn't mean that the phone rang. The log never has the address,
+/// which can hold a key.
+priv fn ring(h: Host, n: core.Notice, go_on: || -> bool from { go_on }) needs { native.curl.Raw, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { core.Failure } {
+    let .Some(to) = h.config.notify else { return }
+    let r = native.curl.Request {
+        method: "POST", url: to.url.clone(), body: to.body(n, h.config.site)?, pin: h.config.pin(to.site), most: 65_536, total_ms: 15_000
+        headers: [native.curl.Header { name: "Content-Type", value: std.bytes.of_str("application/json") }]
+    }
+    for x in to.headers { r.headers.push(native.curl.Header { name: x.name.clone(), value: std.bytes.of_str(x.value) }) }
+    let (code, why) = match (try native.curl.fetch_while(r, go_on)) {
+        .Ok(got) => (got.code, "answered ${got.code}")
+        .Err(f) => (f.status, "didn't take it: ${f.detail}")
+    }
+    if (code >= 200 && code < 300) || !go_on() { return }
+    log("notify - ${to.site.site()} $why")
+    fail .NotRung
+}
+
+/// What the owner should hear about, and nobody waits for.
+pub shareable service Bell {
+    fn tell(n: core.Notice)
+    /// The next one to send. None once the host stops.
+    fn next() -> Option<core.Notice>
+}
+
+priv fn new_notices() -> std.sync.Channel<core.Notice> { std.sync.Channel.new<core.Notice>(0) }
+priv fn drop_notices(move c: std.sync.Channel<core.Notice>) { std.sync.Channel.close_drain(move c) { move _n => () } }
+
+pub layer Bell.Live: Bell needs { Desk } {
+    let notices: std.sync.Channel<core.Notice> = new_notices()
+    defer drop_notices(move notices)
+
+    fn tell(n: core.Notice) {
+        // The page shows it too, in case it can't be sent. It always shows which phones can approve.
+        if n.event != "phone" { Desk.add_news("${n.title}. ${n.message}") }
+        let _ = notices.try_send(n.clone())
+    }
+    fn next() -> Option<core.Notice> { try { .Some(notices.recv()?) } catch { std.sync.ChannelClosed { .. } => .None } }
+}
+
+/// Sends them until the host stops. `ring` puts what went wrong in the log.
+priv fn pass_on_news(h: Host) needs { Bell, native.curl.Raw, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    while Bell.next() is .Some(n) { ring(h, n, { => true }) ?? () }
+}
+
+/// Sends an approved `use`, so the secret goes straight to the site. Gives back the site's status and the answer for
+/// the agent, with every secret in it hidden. It gives up soon after `go_on` says no.
+priv fn send(c: core.Config, a: core.Action, to: core.Origin, secrets: core.Secrets, go_on: || -> bool from { go_on }) -> (u64, std.bytes.Bytes) needs { native.curl.Raw, std.sys.Poll, sodium.Raw } fails { core.Failure } {
+    let core.Filled { headers, body } = secrets.request(a)?
+    let r = native.curl.Request { method: a.method.clone(), url: a.url.clone(), body: move body, pin: c.pin(to) }
+    for h in move headers {
+        let core.FilledHeader { name, value } = move h
+        r.headers.push(native.curl.Header { name, value })
+    }
+    let got = try native.curl.fetch_while(r, go_on)
+    sodium.wipe(mut r.body)
+    for h in mut r.headers { sodium.wipe(mut h.value) }
+    match move got {
+        .Ok(answer) => {
+            let headers = [core.Header { name: h.name.clone(), value: std.text.from_utf8_lossy(h.value) } for h in answer.headers]
+            let reply = core.with_answer(answer.code, headers, answer.body, secrets)
+            // The site may have sent the secret back.
+            sodium.wipe(mut answer.body)
+            for h in mut answer.headers { sodium.wipe(mut h.value) }
+            for h in mut headers { std.text.zeroize(mut h.value) }
+            (answer.code, reply)
+        }
+        .Err(f) => {
+            if f.why is .NotTrusted | .NoTls { fail .NotTrusted }
+            // Once any of it was sent, the site may have the login, whoever gave up.
+            if !f.sent && !go_on() { fail .Cancelled }
+            fail .SendFailed
+        }
+    }
+}

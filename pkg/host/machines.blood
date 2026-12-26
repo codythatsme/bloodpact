@@ -1,0 +1,140 @@
+/// The other machines: letting one in, taking it out again, and the keys that they know this host by.
+namespace host
+
+/// The list of machines, on disk and on the desk. Only one task at a time changes it, so that no change is lost.
+pub shareable service Roll {
+    /// Lets a machine in, if the request that the owner approved is still there.
+    fn add(m: core.Machine, id: str) fails { core.Failure }
+    fn remove(name: str) -> Gone from {} fails { core.Failure }
+    fn leave(key: str) -> Gone from {} fails { core.Failure }
+    /// Notes when a machine last asked for something.
+    fn touch(key: str)
+}
+
+/// A machine that can't ask any more. If that isn't `saved`, it can again after a restart.
+pub struct Gone { machine: core.Machine, saved: bool }
+
+pub layer Roll.File(state: str): Roll needs { Desk, std.sys.Fs, std.sys.Clock } {
+    let turn: std.sync.Shared<std.sync.Mutex<bool>> = new_turn()
+
+    fn add(m: core.Machine, id: str) fails { core.Failure } {
+        std.sync.Shared.with_mutex(turn) { mut _turn =>
+            let all = Desk.machines()
+            all.add(m, wall())?
+            if !Desk.holds(id) { fail .Removed }
+            // The disk comes first. If that fails, nothing has changed.
+            save_machines(state, all)?
+            Desk.set_machines(all)
+        }
+    }
+    fn remove(name: str) -> Gone fails { core.Failure } {
+        std.sync.Shared.with_mutex(turn) { mut _turn =>
+            let all = Desk.machines()
+            let gone = all.remove(name) catch { _ => {
+                // It may have gone before without being saved. Then only the file still has it.
+                let before = read_machines(state)?
+                before.remove(name)?
+            } }
+            take_out(state, all, gone)
+        }
+    }
+    fn leave(key: str) -> Gone fails { core.Failure } {
+        std.sync.Shared.with_mutex(turn) { mut _turn =>
+            let all = Desk.machines()
+            let gone = all.leave(key)?
+            take_out(state, all, gone)
+        }
+    }
+    fn touch(key: str) {
+        std.sync.Shared.with_mutex(turn) { mut _turn =>
+            let all = Desk.machines()
+            if all.touch(key, wall()) {
+                // Only for the owner to read, so it doesn't matter much if this can't be saved.
+                save_machines(state, all) ?? ()
+                Desk.set_machines(all)
+            }
+        }
+    }
+}
+
+priv fn new_turn() -> std.sync.Shared<std.sync.Mutex<bool>> { std.sync.Shared.new_mutex<bool>(false) }
+
+/// `all` is without `gone`. That counts from this moment, also if the disk is full.
+priv fn take_out(state: str, all: core.Machines, gone: core.Machine) -> Gone needs { Desk, std.sys.Fs } {
+    Desk.set_machines(all)
+    Gone { machine: gone.clone(), saved: (try save_machines(state, all)) is .Ok(_) }
+}
+
+/// The host's own keys, or nothing if their file or the list of machines is damaged. Then no other machine is
+/// answered, and nothing can be changed that would replace a damaged file.
+pub shareable service Keys {
+    fn card() -> Option<core.wire.HostCard>
+    fn read(question: [u8]) -> core.wire.Question from {} fails { sodium.Refused }
+    /// A short answer, on the web server's own thread. It never waits for a long one to be sealed.
+    fn tell(move q: core.wire.Question, text: [u8]) -> Vec<u8> fails { sodium.Refused }
+    fn answer(move q: core.wire.Question, text: [u8]) -> Vec<u8> fails { sodium.Refused }
+}
+
+/// Two copies: one for the web server's thread, and one for all the others.
+pub layer Keys.Held(move ears: Option<core.wire.HostKeys>, move mouth: Option<core.wire.HostKeys>): Keys needs { sodium.Raw } {
+    let public: Option<core.wire.HostCard> = card_of(ears)
+    let reading: std.sync.Shared<std.sync.Mutex<Option<core.wire.HostKeys>>> = locked(move ears)
+    defer drop_keys(move reading)
+    let telling: std.sync.Shared<std.sync.Mutex<Option<core.wire.HostKeys>>> = locked(move mouth)
+    defer drop_keys(move telling)
+
+    fn card() -> Option<core.wire.HostCard> { public.clone() }
+    fn read(question: [u8]) -> core.wire.Question fails { sodium.Refused } {
+        std.sync.Shared.with_mutex(reading) { mut k => match k { .Some(keys) => core.wire.read(question, keys)?, .None => fail .Forged } }
+    }
+    fn tell(move q: core.wire.Question, text: [u8]) -> Vec<u8> fails { sodium.Refused } { std.sync.Shared.with_mutex(reading) { mut k => seal(move q, text, k)? } }
+    fn answer(move q: core.wire.Question, text: [u8]) -> Vec<u8> fails { sodium.Refused } { std.sync.Shared.with_mutex(telling) { mut k => seal(move q, text, k)? } }
+}
+
+priv fn seal(move q: core.wire.Question, text: [u8], k: Option<core.wire.HostKeys>) -> Vec<u8> needs { sodium.Raw } fails { sodium.Refused } {
+    if k is .Some(keys) { return core.wire.answer(move q, text, keys)? }
+    core.wire.Question.close(move q)
+    fail .Forged
+}
+
+priv fn card_of(k: Option<core.wire.HostKeys>) -> Option<core.wire.HostCard> { if k is .Some(keys) { .Some(keys.card()) } else { .None } }
+priv fn locked(move k: Option<core.wire.HostKeys>) -> std.sync.Shared<std.sync.Mutex<Option<core.wire.HostKeys>>> { std.sync.Shared.new_mutex<Option<core.wire.HostKeys>>(move k) }
+priv fn drop_keys(move k: std.sync.Shared<std.sync.Mutex<Option<core.wire.HostKeys>>>) needs { sodium.Raw } {
+    std.sync.Shared.release_mutex_with(move k) { move v => if move v is .Some(keys) { core.wire.HostKeys.close(move keys) } }
+}
+
+priv fn card() -> core.wire.HostCard needs { Keys } fails { core.Failure } { Keys.card() ?? { fail .Unavailable } }
+
+/// Lets one machine ask to join. It isn't in before the owner says so on the phone.
+priv fn invite(h: Host, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let mine = card()?
+    if ask.len() != 2 { fail .Invalid }
+    if read_passkeys(h.settings.state)?.is_empty() { fail .NoPasskey }
+    let name = ask.text("name").to_owned()
+    let code = Desk.invite(name, mine)?
+    log("invite - opened | $name")
+    core.with_pairs("invited", [("name", name.clone()), ("address", h.config.site.text()), ("code", code)])
+}
+
+/// Ends all that a machine has open. It's looked at again just before anything is released to it.
+priv fn remove(ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let _ = card()?
+    if ask.len() != 2 { fail .Invalid }
+    let name = ask.text("name").to_owned()
+    let gone = Roll.remove(name)?
+    tell_removed("remove", gone)
+    let more = [("name", gone.machine.name.clone())].to_vec()
+    if !gone.saved { more.push(("unsaved", "yes")) }
+    core.with_pairs("removed", more)
+}
+
+/// What a new machine needs to know. Also the answer if it asks once more.
+priv fn joined(h: Host, m: core.Machine) -> std.bytes.Bytes { core.with_pairs("joined", [("name", m.name.clone()), ("host", h.config.name.clone())]) }
+
+/// The owner should know about every machine that goes. It has gone, whether or not the phone can be told.
+priv fn tell_removed(what: str, gone: Gone) needs { Bell, std.sys.Clock, std.sys.Stdio } {
+    let m = gone.machine
+    log("$what - done${by(m)}")
+    if !gone.saved { log("$what - machines.json can't be written, so after a restart it could ask again${by(m)}") }
+    Bell.tell(core.removed_notice(m.name))
+}

@@ -1,0 +1,92 @@
+/// Answers, in words.
+namespace app
+
+/// Words on the command line that don't make sense together, found after the parser let them through.
+pub struct Usage { message: str }
+
+/// Why nothing more can be done, in words for whoever ran the command.
+pub struct Refused { message: str }
+
+priv fn advice(status: str) -> str {
+    match status {
+        "unavailable" => "The host can't use its own files. The owner can find out which one. On the host: sudo vault-approval host setup",
+        "unpaired" => "The host has no 1Password vault yet. The owner runs, on the host: sudo vault-approval host setup",
+        "vault_error" => "1Password didn't give the host what it asked for. Try again in a minute.",
+        "notify_failed" => "The host couldn't send the notification, so nothing was released. The owner finds the reason in its log.",
+        "unexpected" => "The login changed in 1Password in the meantime, so nothing was released. Try again.",
+        "duplicate" => "The vault has a login with that title already, so nothing was saved.",
+        "delivery_failed" => "The request to the site broke off. It may have arrived all the same, so check there before you try again.",
+        "invalid" => "The host didn't accept that. Check what you typed, and run: vault-approval status",
+        "wrong_site" => "That address isn't saved on this login in 1Password, so nothing was sent.",
+        "no_saved_website" => "This login has no website saved in 1Password, so there is nowhere it may be sent.",
+        "missing_field" => "This login doesn't have one of the fields you named.",
+        "unknown" => "No single login in the vault has exactly that title. Run: vault-approval list",
+        "no_passkey" => "No phone is set up yet. The owner runs, on the host: sudo vault-approval enroll",
+        "certificate_not_trusted" => "The site's certificate isn't trusted, so nothing was sent.",
+        "ambiguous_result" => "Check 1Password for the new entry before retrying. Its creation could not be confirmed.",
+        "denied" => "The owner said no. Don't ask again for the same thing.",
+        "expired" => "Nobody answered in 3 minutes.",
+        "cancelled" => "The 15 minutes ended before anything was released.",
+        "rate_limited" => "Too many requests. Try again in 10 seconds, and if it says this again, in a few minutes.",
+        "used_up" => "This computer has used its share of what 1Password allows in a day. It gets it back bit by bit over the next 24 hours.",
+        "needs_root" => "Run it again with sudo.",
+        "busy" => "Another request is waiting for an answer.",
+        "late" => "This computer and the host can't agree on the time. Check the clock of both.",
+        "repeated" => "The host got this question twice and carried out only one, and that answer is lost.\nIf you were saving a login or sending something, check whether it happened before you try again.",
+        "removed" => "The host has removed this computer, so it can't ask any more.",
+        "no_invite" => "The code is wrong, its 10 minutes are over, or another computer used it. Make a new one on the host: vault-approval invite NAME",
+        "bad_name" => "A name is ordinary text such as \"Linux box\": Latin letters, digits, spaces and a few signs, at most 30 characters.",
+        "name_taken" => "A computer with that name or one like it has joined already, or it is the host's own name.\nIf it's the same computer, first run: vault-approval remove NAME",
+        "too_many_machines" => "The host has as many computers as it can take. Remove one first: vault-approval remove NAME",
+        "too_many_phones" => "Three phones can approve already. To put a new one in their place, run: sudo vault-approval enroll --replace",
+        "no_such_machine" => "No computer has that name. Run: vault-approval machines",
+        _ => "",
+    }
+}
+
+/// Prints the status, with what to do about it, and answers the exit status.
+pub fn report(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let good = answer.status is "approved" | "created" | "paired" | "ready" | "revoked" | "sent"
+    if good { std.sys.Stdio.write_out("${answer.status}\n")? } else { std.sys.Stdio.eprintln(answer.status) }
+    let words = advice(answer.status)
+    if !words.is_empty() { std.sys.Stdio.eprintln(words) }
+    if !answer.fields.is_empty() { std.sys.Stdio.eprintln("It has: ${std.text.join(answer.fields, ", ")}") }
+    if !answer.saved.is_empty() { std.sys.Stdio.eprintln("Saved websites: ${std.text.join(answer.saved, ", ")}") }
+    if good { 0 } else { 1 }
+}
+
+/// Lists the vault's titles. They are data from the vault, so each stays on one line, in quotes.
+pub fn show(answer: Answer, words: Vec<str>) -> u8 needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let items = answer.items.clone() ?? { fail unavailable() }
+    items.sort_by({ (a: Item, b: Item) -> Ordering => fold(a.title).cmp(fold(b.title)) })
+    let out = ""
+    for i in items {
+        let text = fold("${i.title} ${std.text.join(i.sites, " ")}")
+        if !words.all({ w => text.contains(fold(w)) }) { continue }
+        let notes = [quoted(i.title), std.text.lower(i.type.replace("_", " "))].to_vec()
+        for site in i.sites { notes.push(site.clone()) }
+        if items.count({ o => o.title == i.title }) > 1 { notes.push("DUPLICATE TITLE, can't be used until the owner renames one") }
+        out.push("${std.text.join(notes, "  ")}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    if out.is_empty() {
+        std.sys.Stdio.eprintln(if words.is_empty() { "The vault is empty." } else { "Nothing matches. The vault has ${items.len()} items; run it without a word to see them all." })
+    }
+    if answer.hidden > 0 {
+        std.sys.Stdio.eprintln("Not shown because they can't be used here: ${answer.hidden} (documents, or titles with odd spacing or characters).")
+    }
+    if out.is_empty() { 1 } else { 0 }
+}
+
+/// `text` without the difference between capital and small letters.
+priv fn fold(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_char(std.text.fold_char(c)) }
+    out
+}
+
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() ?? ""
+}
