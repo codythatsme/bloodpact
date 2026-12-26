@@ -145,7 +145,7 @@ pub fn set_up(h: Here, change: Option<str>) -> u8 needs { Setup } fails { Refuse
     }
     let tested = 0
     if is_new || old is .None || !changes.is_empty() {
-        say("\nNow a test. Nothing is released. ${if config.notify is .Some(_) { "Your phone should ring. If it doesn't, open" } else { "On the phone, tap See what is waiting, or open" }} ${config.site.text()}\n$WAITING")
+        say("\nNow a test. Nothing is released. ${if config.notify is .Some(_) { "Your phone should ring. If it doesn't, open" } else { "On the phone, tap Requests, or open" }} ${config.site.text()}\n$WAITING")
         let answer = ask(host, plain("test"))?
         tested = report(answer)?.to_u64()
         if answer.status == "notify_failed" { say((output(h.mac.path, "tail", ["-n", "2", "${h.settings.state}/vault-approval.log"]) ?? "").trim_end()) }
