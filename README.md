@@ -168,7 +168,6 @@ All of this is on the host, and most of it needs the computer's password. Face I
 ```sh
 sudo vault-approval host setup                  # checks everything, and repairs what it can
 sudo vault-approval host setup --change FILE    # changes a setting, see below
-sudo vault-approval host go-back                # returns to the version before the last update
 sudo vault-approval pair                        # gives it the token of another vault
 sudo vault-approval enroll                      # sets up one more phone, three at most
 sudo vault-approval enroll --replace            # sets up a phone in place of all others, for when one is lost

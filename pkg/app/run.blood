@@ -81,7 +81,7 @@ priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, 
         .Pair => pair(h)?,
         .Host(what) => {
             if !(std.os.target() is .MacOs) { fail Refused { message: "Only a Mac can be the host for now. This computer can join one with: vault-approval join" } }
-            match what { .Setup { change } => set_up(h, change)?, .GoBack => go_back(h)?, .Uninstall => uninstall(h)?, .Serve => host.serve(h.settings), .Check => host.check(h.settings) }
+            match what { .Setup { change } => set_up(h, change)?, .Uninstall => uninstall(h)?, .Serve => host.serve(h.settings), .Check => host.check(h.settings) }
         },
     }
 }

@@ -77,6 +77,6 @@ It runs as root from the start, through `sudo`, and the program never asks for a
 - In the service's own folder root creates and changes nothing, because it would follow a link that somebody who broke into the service had left there. The service's user does that.
 - A settings file is read once. What it changes is shown before anything happens.
 
-What is installed changes in one short step. Before it, the new version has to open the files that are there while the old one still runs. After it, the new version has to answer with what those files mean. If it doesn't, or if anything else goes wrong, the old one is put back. If the run is cut off, the next one puts it back first. `go-back` does the same with the version before the last update. Every step can be repeated, `uninstall` included, and a lock that only root can take keeps two runs apart.
+What is installed changes in one short step. Before it, the new version has to open the files that are there while the old one still runs. After it, the new version has to answer with what those files mean. If it doesn't, or if anything else goes wrong, the old one is put back. If the run is cut off, the next one puts it back first. Every step can be repeated, `uninstall` included, and a lock that only root can take keeps two runs apart.
 
 The phone comes before the vault. So a setup that was left half done holds no key to anything, and from the moment there is one, the phone guards it.

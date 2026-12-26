@@ -1,4 +1,4 @@
-/// The host's files. An older version must be able to read them again, so that going back works.
+/// The host's files.
 namespace core
 
 // ---- config.json, written by the installer
@@ -113,6 +113,5 @@ pub fn write_passkeys(all: Vec<Passkey>) -> str {
         point.push_bytes(k.key)
         lines.push(Line { id: k.id.clone(), key: std.enc.base64_str(point, .Standard), added: k.added })
     }
-    // As versions before 0.2.0 wrote a slash. Only the keys have any.
-    std.json.encode(lines).replace("/", "\\/")
+    std.json.encode(lines)
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
-# What `sudo vault-approval host setup`, `host go-back` and `host uninstall` do to the Mac. tools/embed.sh puts this file into the program, so
+# What `sudo vault-approval host setup` and `host uninstall` do to the Mac. tools/embed.sh puts this file into the program, so
 # there is nothing beside the program that someone could change or macOS could block. Nobody runs it by hand.
-# The program gives it one word, mend, install, go-back or uninstall, and exactly this environment:
+# The program gives it one word, mend, install or uninstall, and exactly this environment:
 #   PATH, ROOT, STATE, PLIST, CLIENT   where everything is, from main.blood
 #   LOCK     a folder that only root can open
 #   NUM      the number of the service's user      OWNER   the number of the person who uses sudo
@@ -56,8 +56,6 @@ function is_well {
 }
 # Whether it can also answer other computers. It reads those files only when it starts, so without this a file that was mended would not count.
 function has_keys { [[ -e "$STATE/host.sealed" ]] && ! ask_status | grep -q "^Other computers"; }
-# An older version gets more time than a new one, because nothing else could take its place. launchd waits 15 seconds between tries.
-LONG=90
 function service_file { cat <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -84,19 +82,15 @@ function service_file { cat <<END
 END
 }
 
-# ---- the version before this one
+# ---- what is here while a change is made, so that it can be put back
 # Where the passkeys for an address go while another one is tried.
 MOVED_KEYS=$STATE/passkeys.json.moved
-# Copies of it are in one of two folders. "previous" is what go-back returns to. "before" is what was here when a change began,
-# and is only there until the change is done or undone. If it's there at the start, the last run was cut off.
-# These are the files that belong to a version, and their names in such a folder.
+# Copies are in the folder "before" until the change is done or undone. If it's there at the start, the last run was cut off.
+# These are the files, and their names in it.
 function each_file {
     "$1" "$ROOT/vault-approval" "$2/vault-approval"
     "$1" "$CLIENT" "$2/client"
     "$1" "$PLIST" "$2/daemon.plist"
-}
-# What an update also replaces, but go-back doesn't.
-function each_setting {
     "$1" "$ROOT/config.json" "$2/config.json"
     "$1" "$ROOT/op" "$2/op"
 }
@@ -104,13 +98,12 @@ function each_setting {
 function keep { if [[ -e "$1" ]]; then cp -p "$1" "$2"; else : > "$2"; fi; }
 # Moving needs no room, so it also works when the disk is full. A copy that is gone was put back already.
 function put_back { if [[ -s "$2" ]]; then mv -f "$2" "$1"; elif [[ -e "$2" ]]; then rm -f "${1:?}"; fi; }
-# What a run that was cut off had half made, and what isn't kept of an earlier version, because the settings may have a key in them.
-function clear_new { rm -rf "${ROOT:?}"/*.new "${ROOT:?}"/previous/{config.json,op}; }
+# What a run that was cut off had half made.
+function clear_new { rm -rf "${ROOT:?}"/*.new; }
 # The folder gets its name only once everything is in it.
 function begin {
     mkdir "$ROOT/before.new"
     each_file keep "$ROOT/before.new"
-    each_setting keep "$ROOT/before.new"
     sync
     mv "$ROOT/before.new" "$ROOT/before"
 }
@@ -120,13 +113,13 @@ function forget { mv "$ROOT/before" "$ROOT/before.new"; clear_new; }
 function restore {
     stop_service
     each_file put_back "$ROOT/before"
-    each_setting put_back "$ROOT/before"
     # Never over newer ones: somebody may have shut out a lost phone since a run that was cut off.
     if [[ -e "$MOVED_KEYS" ]]; then sudo -u "$NAME" /bin/mv -n "$MOVED_KEYS" "$STATE/passkeys.json"; rm -f "${MOVED_KEYS:?}"; fi
     start_service
     forget
+    # This gets more time than a new version, because nothing else could take its place. launchd waits 15 seconds between tries.
     if [[ ! -e "$PLIST" ]]; then echo "Nothing was installed before, so nothing runs now."
-    elif is_well $LONG; then echo "What was here before is back, and answers: $want"
+    elif is_well 90; then echo "What was here before is back, and answers: $want"
     else echo "What was here before is back in place but doesn't answer. $LOG may say why."; fi
 }
 # Whatever goes wrong during a change ends here. PIPE is ignored so that launchctl isn't ended by it when nobody reads the output.
@@ -181,26 +174,8 @@ if [[ -e "$ROOT/before" ]]; then
     restore || true
     echo "If that run was to change a setting, do that again."
     heed
-    [[ "$1" != go-back ]] || quit "To go back further, use go-back again."
 fi
 [[ "$1" != mend ]] || exit 0
-
-if [[ "$1" == go-back ]]; then
-    [[ -e "$ROOT/previous" ]] || quit "There's no earlier version to go back to."
-    echo "Going back. This can take a minute."
-    trap clear_new EXIT
-    cp -Rp "$ROOT/previous" "$ROOT/next.new" # while the service still runs, in case the disk is full
-    begin
-    trap undo EXIT
-    stop_service
-    each_file put_back "$ROOT/next.new"
-    start_service
-    is_well $LONG
-    trap - EXIT
-    forget
-    echo "The version from before the last update is back, and answers: $want"
-    exit 0
-fi
 
 # ---- what an update needs, all of it before anything changes
 function verify_op_signature {
@@ -212,7 +187,7 @@ while read -r -d : f; do if verify_op_signature "$f" 2>/dev/null; then OP=$f; br
 codesign --verify --strict "$SELF"
 # A Mac that had joined a host has it there already, put there by hand.
 [[ ! -e "$CLIENT" || -f "$ROOT/installed" ]] || cmp -s "$SELF" "$CLIENT" ||
-    quit "$CLIENT is there already, and it isn't this version of Vault Approval. If it is an older one, from when this Mac had joined a host, remove it and run this again: sudo rm $CLIENT"
+    quit "$CLIENT is there already, and it isn't this program. If it's from when this Mac had joined a host, remove it and run this again: sudo rm $CLIENT"
 if [[ ! -f "$ROOT/installed" ]]; then
     [[ ! -e "$PLIST" && ! -e "$STATE" ]] || quit "Something is left of an earlier installation: $PLIST or $STATE"
     if dscl . -list /Users UniqueID | awk -v n=$NUM -v u=$NAME '$2==n || $1==u {f=1} END{exit !f}' ||
@@ -258,13 +233,6 @@ unmark "$ROOT/vault-approval.new"
 install -o root -g "$NAME" -m 750 "$OP" "$ROOT/op.new"
 verify_op_signature "$ROOT/op.new"
 unmark "$ROOT/op.new"
-# An old download would bring back what was mended since.
-function version_of { "$1" --version 2>/dev/null | tr -dc '0-9.' || true; }
-if [[ -e "$ROOT/vault-approval" ]]; then
-    ours=$(version_of "$ROOT/vault-approval") theirs=$(version_of "$ROOT/vault-approval.new")
-    [[ "$ours" == "$theirs" || "$(printf '%s\n' "$ours" "$theirs" | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -1)" == "$theirs" ]] ||
-        quit "This Mac has version $ours, and $SELF is the older $theirs, so it wasn't installed. To return to the version before the last update: sudo vault-approval host go-back"
-fi
 service_file > "$ROOT/daemon.plist.new"
 function for_service { chown root:"$NAME" "$1"; chmod 640 "$1"; }
 cat <&3 > "$ROOT/config.json.new"
@@ -304,13 +272,5 @@ start_service
 is_well 20
 trap - EXIT
 rm -f "${MOVED_KEYS:?}"
-if [[ ! -s "$ROOT/before/daemon.plist" || "$(version_of "$ROOT/vault-approval")" == "$(version_of "$ROOT/before/vault-approval")" ]]; then
-    # The first version, or the same one again, with other settings or built again. It doesn't push out the one before it.
-    forget
-else
-    # Also here, half a folder must not be taken for a whole one.
-    [[ ! -e "$ROOT/previous" ]] || mv "$ROOT/previous" "$ROOT/previous.new"
-    mv "$ROOT/before" "$ROOT/previous"
-    clear_new
-fi
+forget
 echo "Installed, and answers: $want"
