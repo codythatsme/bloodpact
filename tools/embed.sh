@@ -1,0 +1,9 @@
+#!/bin/sh
+# Puts the instructions for agents and the installer into the program. build.sh runs this first. A test in pkg/app fails if they differ.
+set -eu
+cd "$(dirname "$0")/.."
+embed() { # NAME FROM TO
+    { printf '/// Written by tools/embed.sh. Change %s, not this.\nnamespace app\n\npriv const %s: str = r###"' "$2" "$1"; cat "$2"; printf '"###\n'; } > "$3"
+}
+embed SKILL skill/secrets/SKILL.md pkg/app/skill_text.blood
+embed INSTALL pkg/app/install.sh pkg/app/install_text.blood

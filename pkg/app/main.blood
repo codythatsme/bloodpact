@@ -1,0 +1,32 @@
+namespace app
+
+/// Fixed. No flag, variable or file changes any of it. HOME only says where a machine keeps its own key.
+priv const REAL: core.Settings = core.Settings {
+    root: "/Library/PrivilegedHelperTools/org.local.vault-approval"
+    state: "/private/var/db/org.local.vault-approval"
+    // _vaultapproval, which install.sh makes with this number.
+    service_uid: 457
+    root_uid: 0
+    op: "/Library/PrivilegedHelperTools/org.local.vault-approval/op"
+    lifetime_ms: 180_000
+    gap_ms: 8_000
+    pasteboard: .General
+}
+
+priv const MAC: Mac = Mac {
+    plist: "/Library/LaunchDaemons/org.local.vault-approval.plist"
+    client: "/usr/local/bin/vault-approval"
+    lock: "/private/var/root"
+    path: "/usr/bin:/bin:/usr/sbin:/sbin"
+    program: ""
+    port: 7790
+    outside: 17790
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc } {
+        provide { std.os.ExitCleanup, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } {
+            run(REAL, MAC, std.sys.home_dir() ?? "", std.os.args_bytes())
+        }
+    }
+}

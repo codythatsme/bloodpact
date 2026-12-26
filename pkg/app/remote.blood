@@ -1,0 +1,103 @@
+/// How a machine asks its host: a sealed question and its answer, over HTTPS. What is in them is `core.wire`'s.
+namespace app
+
+priv const NOT_JOINED: str = "This computer hasn't joined a host yet. On the host, run: vault-approval invite NAME\nThen run here what it prints."
+/// This answer isn't signed, so it may not come from the host.
+priv const NOT_KNOWN: str = "The answer was that the host doesn't know this computer. Check that on the host with: vault-approval machines\nIf it isn't there, it was removed, or the host was set up again. To join again, run here: vault-approval leave\nThen on the host: vault-approval invite NAME"
+priv const BROKE_OFF: str = "The connection to the host broke before the answer came."
+priv const CANCELLED: str = "Cancelled."
+
+/// How long a host that is off may take to answer.
+priv const CONNECT_MS: u64 = 10_000
+
+/// The host's answer to `request`, which is the same text that its own agents send over the socket. `.None` if the host
+/// doesn't know this computer. Wipe it after use.
+priv fn ask_host(h: Here, j: core.Joined, request: str) -> Option<std.bytes.Bytes> needs { Asking } fails { Refused, std.sys.IoError } {
+    // Without this file, or a place to write it, everything works. It only takes a second question every time.
+    let clock = match load(h, CLOCK) ?? .None { .Some(file) => core.HostClock.read(file), .None => core.HostClock.new() }
+    let .Some(first) = ask_once(j, clock, request)? else { return .None }
+    // The host started again since, or one of the two clocks was set.
+    let .Some(right) = core.HostClock.from_answer(first, wall_ms()) else { return .Some(first) }
+    first.zeroize()
+    let _ = try save(h, CLOCK, std.bytes.of_str(right.write()))
+    ask_once(j, right, request)?
+}
+
+priv fn ask_once(j: core.Joined, clock: core.HostClock, request: str) -> Option<std.bytes.Bytes> needs { Asking } fails { Refused, std.sys.IoError } {
+    let me = j.signing_key() catch { _ => fail unavailable() }
+    defer sodium.SigningKey.close(move me)
+    let text = clock.date(request, wall_ms())
+    defer text.zeroize()
+    let (question, waiting) = core.wire.ask(text, me, j.host) catch { _ => fail unavailable() }
+    defer core.wire.Waiting.close(move waiting)
+    if question.len() > core.wire.QUESTION_MOST { fail Refused { message: "That's more than the host takes at once, so nothing was asked for." } }
+    let got = call(j.site, native.curl.Request {
+        method: "POST", url: "${j.site.text()}/v1/ask", body: question, most: LONGEST, connect_ms: CONNECT_MS, total_ms: PATIENCE_NS / 1_000_000
+        headers: [native.curl.Header { name: "Content-Type", value: std.bytes.of_str("application/octet-stream") }]
+    })?
+    if got.code == 401 { return .None }
+    check_code(j.site, got.code)?
+    let told = core.wire.receive(got.body, waiting, j.host) catch { _ => fail stranger(j.site) }
+    defer sodium.Secret.close(move told)
+    .Some(std.bytes.Bytes.from_vec(told.view().to_vec()))
+}
+
+/// The two keys of whatever host is at `site`. They prove nothing until a join code says that they are the right ones.
+priv fn ask_for_card(site: core.Origin) -> Vec<u8> needs { Asking } fails { Refused, std.sys.IoError } {
+    let got = call(site, native.curl.Request { method: "GET", url: "${site.text()}/v1/host", most: 4096, connect_ms: CONNECT_MS, total_ms: 30_000 })?
+    check_code(site, got.code)?
+    got.body
+}
+
+/// One exchange. Ctrl-C closes the connection, which the host takes to mean that nobody wants the answer any more.
+priv fn call(site: core.Origin, r: native.curl.Request) -> native.curl.Response needs { Asking } fails { Refused, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int])?
+    defer { let _ = try signals.close() }
+    // How often this was looked at since Ctrl-C, which is every half second.
+    let stopped: u64 = 0
+    let got = try native.curl.fetch_while(r, { =>
+        if stopped > 0 || (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { stopped += 1 }
+        // libcurl can't leave a name server that doesn't answer, so we go without it.
+        if stopped > 4 {
+            std.sys.Stdio.eprintln(CANCELLED)
+            std.os.exit(1)
+        }
+        stopped == 0
+    })
+    // The answer can come between two looks.
+    if stopped > 0 || (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { fail Refused { message: CANCELLED } }
+    match move got { .Ok(answer) => move answer, .Err(e) => fail Refused { message: trouble(site, e) } }
+}
+
+/// Why there is no answer, and what to do about it.
+priv fn trouble(site: core.Origin, e: native.curl.Failed) -> str {
+    let where = site.text()
+    match e.why {
+        .NoLibcurl | .OldLibcurl => "This computer has no libcurl, or a very old one, and Vault Approval needs it to reach the host. Install curl, then try again.",
+        .NotTrusted | .NoTls => "Something answered at $where but couldn't prove that it belongs there, so nothing was sent.\nCheck this computer's date and time, and the network it is on.\n(${e.detail})",
+        .TooLarge => stranger(site).message,
+        _ => if e.sent {
+            "$BROKE_OFF\nIf you were saving a login or sending something, check whether it happened before you try again."
+        } else {
+            "Can't reach the host at $where, so nothing was asked for.\nCheck that the host is on, and that this computer is on the same network, such as Tailscale.\n(${e.detail})"
+        },
+    }
+}
+
+priv fn check_code(site: core.Origin, code: u64) fails { Refused } {
+    match code {
+        200 => (),
+        // The host's program before there were machines answers this too.
+        404 => fail Refused { message: "There's no host for other computers at ${site.text()}.\nIf the address is right, update Vault Approval on the host." },
+        413 => fail Refused { message: "That's more than the host takes at once, so nothing was asked for." },
+        500 | 502 | 503 | 504 => fail Refused { message: "The computer at ${site.text()} is on, but Vault Approval isn't working there.\nOn the host, run: vault-approval status" },
+        _ => fail stranger(site),
+    }
+}
+
+priv fn stranger(site: core.Origin) -> Refused {
+    Refused { message: "What answered at ${site.text()} isn't your host. It learned nothing.\nCheck the network, and whether the host still has this address." }
+}
+
+/// Milliseconds since 1970.
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }

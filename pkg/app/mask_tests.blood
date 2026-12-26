@@ -1,0 +1,156 @@
+namespace app
+
+/// A quote, a backslash, URL and base64 trouble, and an accent.
+priv const SECRET: str = "p\"a\\s/s&=+%é x"
+
+/// The masked text when `text` arrives `size` bytes at a time.
+priv fn drip(text: [u8], size: u64, hidden: Vec<Vec<u8>>) -> std.bytes.Bytes {
+    let m = Mask.new(hidden)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let to = std.num.min(at + size, text.len())
+        m.feed(text[at..to], mut out)
+        at = to
+    }
+    m.finish(mut out)
+    out
+}
+
+/// The same answer from the whole text at once, written to be obviously right: mark every byte
+/// any form covers, and start a new `[hidden]` wherever no form reaches across from the byte before.
+priv fn whole(text: [u8], hidden: Vec<Vec<u8>>) -> std.bytes.Bytes {
+    let inside = Vec.filled(text.len(), false)
+    let across = Vec.filled(text.len(), false)
+    for f in hidden {
+        for at in 0..text.len() {
+            if at + f.len() <= text.len() && std.bytes.eq(text[at..at + f.len()], f) {
+                for i in at..at + f.len() {
+                    inside[i] = true
+                    if i > at { across[i] = true }
+                }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        if !inside[i] {
+            out.push_byte(text[i])
+        } else if !across[i] {
+            out.push_str("[hidden]")
+        }
+    }
+    out
+}
+
+test "a secret split across reads of 1, 2, 3 and 7 bytes is hidden, and its beginning alone is not" {
+    let start = "p\"a\\s"
+    for size in [1u64, 2, 3, 7, 4096] {
+        assert drip("a $SECRET b $start c", size, forms(SECRET)).to_str()? == "a [hidden] b $start c"
+    }
+}
+
+test "the JSON, URL, base64 and hex forms are hidden, split any way" {
+    let raw = std.bytes.of_str(SECRET)
+    let shown = [
+        "p\\\"a\\\\s/s&=+%\\u00e9 x",
+        "p\\\"a\\\\s/s&=+%é x",
+        "p%22a%5Cs%2Fs%26%3D%2B%25%C3%A9%20x",
+        "p%22a%5cs%2fs%26%3d%2b%25%c3%a9%20x",
+        "p%22a%5Cs%2Fs%26%3D%2B%25%C3%A9+x",
+        std.enc.base64_str(raw, .Standard),
+        std.enc.base64_str(raw, .Url),
+        std.enc.hex_str_in(raw, .Lower),
+        std.enc.hex_str_in(raw, .Upper),
+    ]
+    for form in shown {
+        for size in [1u64, 2, 3, 7, 4096] {
+            assert drip("<$form>", size, forms(SECRET)).to_str()?.replace("=", "") == "<[hidden]>"
+        }
+    }
+}
+
+test "mixed case survives lower-case percent escapes" {
+    assert drip("Ab%2fCd!", 1, forms("Ab/Cd!")).to_str()? == "[hidden]"
+}
+
+test "a password inside a basic authorization header is hidden at every alignment" {
+    for user in ["a", "ab", "abc", "abcd"] {
+        let header = std.enc.base64_str("$user:correct horse", .Standard)
+        let got = drip(header, 1, forms("correct horse")).to_str()?
+        assert got.contains("[hidden]")
+        // At most the one character that also holds bits of the neighbouring byte is left at each end.
+        let left = got.replace("[hidden]", "").replace("=", "")
+        assert left.len() <= user.len() * 8 / 6 + 4
+    }
+}
+
+test "a short last line of a key is hidden with the lines before it" {
+    let key = "-----BEGIN KEY-----\nAAAAAAAAAAAAAAAA\nZZZZ"
+    for size in [1u64, 2, 3, 7, 40, 4096] {
+        assert drip("$key.", size, forms(key)).to_str()? == "[hidden]."
+    }
+    assert drip("AAAAAAAAAAAAAAAA\n", 3, forms(key)).to_str()? == "[hidden]\n"
+}
+
+test "one secret that begins another does not uncover its end" {
+    let both: Vec<Vec<u8>> = [std.bytes.of_str("abcd"), std.bytes.of_str("abcdef")]
+    for size in [1u64, 2, 3, 4, 5, 6, 7] {
+        assert drip("abcdef abcdxx", size, both).to_str()? == "[hidden] [hidden]xx"
+    }
+}
+
+test "forms shorter than 4 bytes are not hidden" {
+    assert drip("abc 616263 YWJj", 1, forms("abc")).to_str()? == "abc [hidden] [hidden]"
+}
+
+test "nothing to hide passes bytes through unchanged" {
+    let bytes = [0u8, 255, 10, 200, 128]
+    assert drip(bytes, 1, []).into_vec() == bytes.to_vec()
+}
+
+priv fn draw_bytes(mut t: std.Tape, least: u64, most: u64, letters: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(least, most) { out.push(letters[t.pick(letters.len())]) }
+    out
+}
+
+/// Two letters and short forms, so that forms overlap, repeat and begin one another.
+test "however the output is cut, the result is the whole-buffer one" (seed: u64, mut t: std.Tape) {
+    let hidden: Vec<Vec<u8>> = []
+    for _ in 0..t.uint_span(1, 3) { hidden.push(draw_bytes(mut t, 1, 6, b"ab")) }
+    let text = draw_bytes(mut t, 0, 40, b"abc")
+    let m = Mask.new(hidden)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let to = std.num.min(at + t.uint_span(1, 9), text.len())
+        m.feed(text.view_of()[at..to], mut out)
+        at = to
+    }
+    m.finish(mut out)
+    t.show("forms", std.text.join([std.text.from_utf8_lossy(f) for f in hidden], ","))
+    t.show("text", std.text.from_utf8_lossy(text))
+    assert out.into_vec() == whole(text, hidden).into_vec()
+}
+
+/// Real values, with whole and cut forms of them mixed into the output.
+test "real forms mixed into output are hidden the same way however it is cut" (seed: u64, mut t: std.Tape) {
+    let value = ""
+    for _ in 0..t.uint_span(1, 14) {
+        value.push(["a", "B", "7", "\"", "\\", "/", "+", " ", "%", "é", "\n", "=", "🔑"][t.pick(13)])
+    }
+    let hidden = forms(value)
+    let text: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 6) {
+        if hidden.len() > 0 && t.bool() {
+            let f = hidden[t.pick(hidden.len())].clone()
+            let to = t.uint_span(0, f.len())
+            text.append_copy(f.slice(0, to))
+        } else {
+            text.append_copy(draw_bytes(mut t, 0, 4, b"a7=+%2 "))
+        }
+    }
+    let want = whole(text, hidden)
+    for size in [1u64, 2, 3, 7] { assert drip(text, size, hidden).into_vec() == want.view_of().to_vec() }
+}

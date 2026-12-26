@@ -1,0 +1,16 @@
+/// The host: the socket for agents, the page for the phone, 1Password, and what happens in between. What may be done
+/// is decided in `core`.
+Package {
+    name: "host"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env, .Tty]
+    deps: [
+        Dep { name: "core", allow_ffi: true }
+        Dep { name: "sodium", allow_ffi: true }
+        Dep { name: "p256", allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // No C here. This only lets the host pass on what the packages above need.
+    ffi: Ffi {}
+}

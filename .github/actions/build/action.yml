@@ -1,0 +1,18 @@
+name: Build
+description: Get exactly the Blood that is pinned, then check, build and test everything
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: 0.0.22
+        SHA: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+      run: |
+        curl -fsSL --proto =https -o blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+        echo "$SHA  blood.tar.gz" | shasum -a 256 -c -
+        mkdir -p ~/.blood/toolchains/v$VERSION ~/.blood/bin
+        tar -xzf blood.tar.gz -C ~/.blood/toolchains/v$VERSION
+        rm blood.tar.gz
+        ln -s ../toolchains/v$VERSION/blood ../toolchains/v$VERSION/blood-dev ~/.blood/bin/
+    - shell: bash
+      run: ./build.sh

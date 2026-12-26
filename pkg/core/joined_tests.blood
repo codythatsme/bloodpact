@@ -1,0 +1,91 @@
+namespace core
+
+priv fn site_of(address: str) -> Origin { Origin.read(address) ?? Origin { secure: false, host: "", port: 0 } }
+priv fn is_joined(file: [u8]) -> bool needs { sodium.Raw } {
+    match move (try Joined.read(file)) { .Ok(j) => { Joined.close(move j); true }, .Err(f) => { assert f is .Unavailable; false } }
+}
+
+test "what a machine keeps about its host comes back as it was written" {
+    provide { sodium.Raw } {
+        let j = Joined.new(site_of("https://mini.example.ts.net:17790"), card(), "1one")
+        defer Joined.close(move j)
+        let k = j.signing_key()?
+        defer sodium.SigningKey.close(move k)
+        for name in ["", "Linux (box)"] {
+            j.name = name.clone()
+            let file = j.write()
+            let same = Joined.read(file)?
+            defer Joined.close(move same)
+            let l = same.signing_key()?
+            defer sodium.SigningKey.close(move l)
+            assert same.name == name && same.site.text() == "https://mini.example.ts.net:17790" && k.public == l.public && same.write().view_of() == file.view_of()
+            assert same.is_with(site_of("https://mini.example.ts.net:17790"), card(), "1one") && !same.is_with(site_of("https://mini.example.ts.net"), card(), "1one")
+            assert !same.is_with(site_of("https://mini.example.ts.net:17790"), wire.HostCard { sign: card().seal.clone(), seal: card().sign.clone() }, "1one")
+            // Another invite is another join, and gets another key. The code itself isn't kept.
+            assert !same.is_with(site_of("https://mini.example.ts.net:17790"), card(), "1two") && !std.text.from_utf8_lossy(file).contains("1one")
+        }
+        let other = Joined.new(site_of("https://a.com"), card(), "")
+        defer Joined.close(move other)
+        let o = other.signing_key()?
+        defer sodium.SigningKey.close(move o)
+        assert o.public != k.public
+    }
+}
+
+priv const KEPT: str = r#"{"v":1,"address":"https://a.com:8443","name":"Linux box","host":{"sign":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","seal":"CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg"},"seed":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#
+
+test "a damaged host.json is unavailable, wherever the damage is" {
+    provide { sodium.Raw } {
+        let j = Joined.read(std.bytes.of_str(KEPT))?
+        defer Joined.close(move j)
+        assert std.text.from_utf8_lossy(j.write()) == KEPT && !j.is_with(site_of("https://a.com:8443"), card(), "")
+        for i in 0..KEPT.len() { assert !is_joined(std.bytes.of_str(KEPT[..i])) }
+        for (from, to) in [("\"v\":1", "\"v\":2"), ("https://a.com:8443", "http://a.com"), ("https://a.com:8443", "https://a.com/x"), ("https://a.com:8443", ""), ("Linux box", " x"), ("Linux box", "!"), ("BwcHBw", "BwcHB"), ("CAgICA", "CAgIC!"), ("AAAAAAAAAAA\"", "\""), ("AAAAAAAAAAA\"", "AAAAAAAAAAB\""), ("\"seed\"", "\"sead\""), ("}}", "}} x"), ("\"Linux box\"", "5"), ("}\",\"seed", "x")] {
+            let bad = KEPT.replace(from, to)
+            if bad != KEPT { assert !is_joined(std.bytes.of_str(bad)) }
+        }
+        assert !is_joined(b"\xff") && !is_joined(b"[]") && !is_joined(b"null")
+    }
+}
+
+test "a host's address is a name and maybe a port" {
+    for (typed, want) in [("https://mini.example.ts.net:17790", "https://mini.example.ts.net:17790"), ("https://Mini.Example.ts.net/", "https://mini.example.ts.net"), ("mini.example.ts.net:17790", "https://mini.example.ts.net:17790"), ("https://a.com:443", "https://a.com"), ("http://localhost:8080", "http://localhost:8080"), ("https://localhost", "https://localhost")] {
+        assert host_address(typed) is .Some(o) && o.text() == want
+    }
+    for bad in ["", "http://mini.example.ts.net", "http://127.0.0.1:80", "http://localhost.evil.example", "https://a.com/x", "https://a.com//", "https://a.com/?", "https://a.com?x", "https://a.com#x", "https://u@a.com", "ftp://a.com", "https://a.com https://b.com", "https://", "--code"] { assert host_address(bad) is .None }
+}
+
+test "the host's clock: a damaged file is the same as none" {
+    let none = HostClock.new()
+    let start = std.text.repeat("A", 32)
+    let good = "{\"v\":1,\"start\":\"$start\",\"ahead\":-1500}"
+    let c = HostClock.read(std.bytes.of_str(good))
+    assert c.write() == good && c != none && HostClock.read(std.bytes.of_str(none.write())) == none
+    for bad in ["", "x", "{}", "[]", good.replace("1,", "2,"), good.replace("AA\"", "\""), good.replace("AAAA\"", "A\\\"A\""), good.replace("-1500", "\"x\""), good.replace("-1500", "1000000000000001"), good.replace("-1500", "-9223372036854775808"), good.replace("-1500", "1e99")] { assert HostClock.read(std.bytes.of_str(bad)) == none }
+    // Whatever the clocks say, there is a time to send, and nothing overflows.
+    for (ahead, wall, at) in [("-1500", 5000u64, 3500u64), ("-1500", 100, 0), ("1000000000000000", std.u64.MAX, 2_000_000_000_000_000), ("-1000000000000000", 0, 0)] {
+        let d = Dated.read(HostClock.read(std.bytes.of_str(good.replace("-1500", ahead))).date(r#"{"action":"test","x":"{\"start\":\"\"}"}"#, wall))?
+        assert d.at == at && d.start == start && d.ask.len() == 2 && d.ask.text("x") == "{\"start\":\"\"}"
+    }
+}
+
+test "only an answer that says late sets the clock" {
+    let start = std.text.repeat("B", 32)
+    let late = late_answer(10_000, start)
+    assert std.text.from_utf8_lossy(late) == "{\"status\":\"late\",\"at\":10000,\"start\":\"$start\"}"
+    // As it comes out of a message, with the spaces.
+    late.push_str("    ")
+    let .Some(c) = HostClock.from_answer(late, 8000) else { assert false; return }
+    assert Dated.read(c.date("{}", 9000))?.at == 11_000 && Dated.read(c.date("{}", 9000))?.start == start
+    for (at, wall) in [(std.u64.MAX, 0u64), (0, std.u64.MAX)] { assert HostClock.from_answer(late_answer(at, start), wall) is .Some(_) }
+    for other in ["", "{}", "{\"status\":\"ready\"}", "{\"status\":\"denied\",\"at\":1,\"start\":\"$start\"}", "{\"status\":\"late\",\"at\":1}", "{\"status\":\"late\",\"at\":-1,\"start\":\"$start\"}", "{\"status\":\"late\",\"at\":1,\"start\":\"\\\",\\\"ask\"}"] { assert HostClock.from_answer(std.bytes.of_str(other), 0) is .None }
+}
+
+test "what is inside a question: a time, a start and one object of texts" {
+    let d = Dated.read(b" { \"start\" : \"s\", \"ask\" : {\"action\":\"li\\u0073t\"} , \"at\":7, \"later\":[1] }  ")?
+    assert d.at == 7 && d.start == "s" && d.ask.text("action") == "list" && d.ask.len() == 1
+    for bad in ["", " ", "{}", "[]", "{\"at\":7,\"start\":\"s\"}", "{\"at\":\"7\",\"start\":\"s\",\"ask\":{}}", "{\"at\":-7,\"start\":\"s\",\"ask\":{}}", "{\"at\":7.5,\"start\":\"s\",\"ask\":{}}", "{\"at\":99999999999999999999,\"start\":\"s\",\"ask\":{}}", "{\"at\":7,\"start\":5,\"ask\":{}}", "{\"at\":7,\"start\":\"s\",\"ask\":[]}", "{\"at\":7,\"start\":\"s\",\"ask\":\"{}\"}", "{\"at\":7,\"start\":\"s\",\"ask\":{\"a\":1}}", "{\"at\":7,\"start\":\"s\",\"ask\":{\"a\":\"1\",\"a\":\"2\"}}", "{\"at\":7,\"start\":\"s\",\"ask\":{}} x", "{\"at\":7,\"start\":\"s\",\"ask\":{}", std.text.repeat("{\"ask\":", 100_000)] {
+        assert (try Dated.read(std.bytes.of_str(bad))) is .Err(.NotKnown)
+    }
+    assert (try Dated.read(b"{\"at\":7,\"start\":\"\xff\",\"ask\":{}}")) is .Err(.NotKnown)
+}

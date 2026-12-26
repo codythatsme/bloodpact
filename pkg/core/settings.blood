@@ -1,0 +1,23 @@
+/// Everything that a test may change. The real program has these as constants, and no flag, variable or file for them.
+namespace core
+
+pub struct Settings {
+    /// Belongs to root: config.json and wrapping.key.
+    pub root: str
+    /// Belongs to the service user: account.sealed, passkeys.json and run/request.sock.
+    pub state: str
+    /// The user that the host must run as, and that must own its socket.
+    pub service_uid: u32
+    /// Who may register a phone and pair a vault.
+    pub root_uid: u32
+    /// The 1Password program.
+    pub op: str
+    /// How long the phone has to answer.
+    pub lifetime_ms: u64
+    /// The least time between two prompts on the phone.
+    pub gap_ms: u64
+    pub pasteboard: Pasteboard
+}
+
+/// The clipboard that everyone shares, or one that only a test knows.
+pub enum Pasteboard { General, Private { name: str } }

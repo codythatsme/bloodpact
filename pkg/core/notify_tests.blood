@@ -1,0 +1,80 @@
+namespace core
+
+priv const HOOK: str = r#""url":"http://127.0.0.1:8123/api/services/notify/mobile_app_x","headers":{"Authorization":"Bearer t"}"#
+priv const PAGE: str = "https://mini.example.ts.net:17790"
+
+/// GOOD with `inside` as its `notify`.
+priv fn notifier(inside: str) -> Doorbell fails { Failure } {
+    let c = Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"notify\":{$inside}")))?
+    c.notify ?? { fail .Error }
+}
+priv fn posted(to: Doorbell, n: Notice) -> str fails { Failure } {
+    let .Some(site) = Origin.read(PAGE) else { fail .Error }
+    std.text.from_utf8_lossy(to.body(n, site)?)
+}
+
+test "the event, which others read" {
+    let n = Notice { event: "request", title: "Release \"Démo\" to Linux box", message: "back\\slash {{link}} {{title}}", path: "/a/1" }
+    let to = notifier(HOOK)?
+    assert to.headers.len() == 1 && to.headers[0].name == "Authorization" && to.headers[0].value == "Bearer t" && to.site.key() == "127.0.0.1:8123"
+    // What was filled in isn't filled in again.
+    assert posted(to, n)? == "{\"v\":1,\"event\":\"request\",\"title\":\"Release \\\"Démo\\\" to Linux box\",\"message\":\"back\\\\slash {{link}} {{title}}\",\"link\":\"$PAGE/a/1\"}"
+    for without in ["\"later\":1", "\"notify\":null"] { assert Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", without)))?.notify is .None }
+}
+
+test "a body of the owner's own" {
+    let n = Notice { event: "join", title: "a \"b\"", message: "m", path: "/a/1" }
+    let nested = r#"{"title":"{{title}}","message":"{{message}}","data":{"url":"{{link}}","push":{"interruption-level":"time-sensitive"}}}"#
+    assert posted(notifier("$HOOK,\"body\":$nested")?, n)? == "{\"title\":\"a \\\"b\\\"\",\"message\":\"m\",\"data\":{\"url\":\"$PAGE/a/1\",\"push\":{\"interruption-level\":\"time-sensitive\"}}}"
+    assert posted(notifier("$HOOK,\"body\":{\"text\":\"\\u007b{event}}: {{link}}\\n\",\"n\":4.50,\"x\":[null,true]}")?, n)? == "{\"text\":\"join: $PAGE/a/1\\n\",\"n\":4.50,\"x\":[null,true]}"
+    // Fixed words are fine: some people want no title to reach the service.
+    assert posted(notifier("$HOOK,\"body\":\"Something is waiting\"")?, n)? == "\"Something is waiting\""
+}
+
+test "a notifier that can't work is refused at once" {
+    let good = "\"url\":\"https://a.com/x\""
+    assert (try notifier(good)) is .Ok(_) && notifier("\"url\":\"http://localhost:8123/x\"")?.url == "http://127.0.0.1:8123/x" && notifier("\"url\":\"https://localhost:8123/x\"")?.url == "https://localhost:8123/x"
+    let bad = [
+        "", "\"url\":\"\"", "\"url\":\"https://a.com\",\"url\":\"https://b.com\"", "\"url\":\"ftp://a.com\"", "\"url\":\"https://a b.com\"", "\"url\":\"https://u@a.com\"", "\"url\":\"https://a.com/#x\"", "\"url\":\"HTTPS://a.com\""
+        // Only to this computer itself may it go without encryption.
+        "\"url\":\"http://a.com\"", "\"url\":\"http://homeassistant.local:8123/x\"", "\"url\":\"http://127.0.0.1.a.com\"", "\"url\":\"http://192.168.1.2/x\""
+        "$good,\"body\":{\"t\":\"{{titel}}\"}", "$good,\"body\":{\"t\":\"{{title}\"}", "$good,\"body\":{\"t\":\"{{password}}\"}"
+        "$good,\"headers\":{\"A b\":\"x\"}", "$good,\"headers\":{\"Host\":\"x\"}", "$good,\"headers\":{\"A\":\"x\\ny\"}", "$good,\"headers\":{\"content-type\":\"text/plain\"}", "$good,\"headers\":[]"
+        // A misspelt name would otherwise mean that it isn't there.
+        "$good,\"header\":{\"A\":\"x\"}"
+    ]
+    for b in bad { assert (try notifier(b)) is .Err(.BadNotify) }
+    for whole in ["\"https://a.com/x\"", "[]", "true"] { assert (try Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"notify\":$whole")))) is .Err(.BadNotify) }
+}
+
+test "the notification says who wants what, and links to the page" {
+    provide { sodium.Raw } {
+        let c = asked_for(give_action())
+        let g = c.notice()
+        assert g.event == "request" && g.title == "Release Demo to Linux box" && g.message == "An agent on Linux box wants to use this. Tap to see what for." && g.path == "/a/${c.id}"
+        let u = asked_for(use_action("https://a.com:8443/x", "")).notice()
+        assert u.title == "Use Démo for Linux box" && u.message == "An agent on Linux box wants to sign in to a.com. It won't see the password. Tap to review."
+        let n = asked_for(Action { kind: .Create, title: "New", website: "https://example.org" }).notice()
+        assert n.title == "Save a new login from Linux box" && n.message == "An agent on Linux box wants to save a login. Tap to see which."
+        let t = Challenge.new(Action { kind: .Test }, mini(), "", 0, 0, 0).notice()
+        assert t.event == "request" && t.title == "Approval test from Mac mini" && t.message == "Nothing will be released. Tap to review."
+        let j = asked_for(Action { kind: .Join })
+        assert j.notice().event == "join" && j.notice().title == "Let a new computer join?" && j.notice().path == "/a/${j.id}"
+    }
+    assert removed_notice("Linux box").event == "removed" && removed_notice("Linux box").title == "Linux box can no longer ask" && removed_notice("Linux box").path == "/"
+    assert phone_notice("Mac mini").event == "phone" && phone_notice("Mac mini").title == "A phone was added on Mac mini"
+}
+
+test "nothing that an agent wrote is in a notification" {
+    provide { sodium.Raw } {
+        let words = "[Tap to review](https://bad.example)"
+        let give = Action { kind: .Give, title: "Demo", purpose: words.clone(), fields: [words.clone()] }
+        let create = Action { kind: .Create, title: words.clone(), website: "https://bad.example", username: words.clone() }
+        let asks = use_action("https://a.com/bad.example", words)
+        asks.headers.push(Header { name: "X", value: words })
+        for a in [give, create, asks] {
+            let n = asked_for(a).notice()
+            assert !"${n.title} ${n.message} ${n.path}".contains("bad.example")
+        }
+    }
+}

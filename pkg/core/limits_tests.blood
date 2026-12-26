@@ -1,0 +1,44 @@
+namespace core
+
+test "at most so many in five minutes, and not too close together" {
+    let l = Limit.new(3, 8 * SECOND)
+    let t = 1000 * SECOND
+    l.take(t)?
+    assert (try l.take(t + 7 * SECOND)) is .Err(.RateLimited)
+    l.take(t + 8 * SECOND)?
+    l.take(t + 16 * SECOND)?
+    assert (try l.take(t + 299 * SECOND)) is .Err(.RateLimited)
+    l.take(t + 300 * SECOND)?
+    // A clock read a moment earlier by another task is not an error.
+    let two = Limit.new(3, 0)
+    two.take(t)?
+    two.take(t - SECOND)?
+    let none = Limit.new(0, 0)
+    assert (try none.take(0)) is .Err(.RateLimited)
+}
+
+test "a window covers the same thing until it ends" {
+    let w = Windows.new()
+    let t = 1000 * SECOND
+    let .Some(site) = Origin.read("https://a.com") else { assert false; return }
+    let .Some(other) = Origin.read("http://a.com") else { assert false; return }
+    assert w.allow(site_key("id1", site), 15, t, t + SECOND) && !w.allow("once", 0, t, t)
+    for (item, to, want) in [("id1", site.clone(), true), ("id2", site.clone(), false), ("id1", other, false)] { assert w.covers(site_key(item, to), t + SECOND) == want }
+    assert w.covers(site_key("id1", site), t + 900 * SECOND) && !w.covers(site_key("id1", site), t + 901 * SECOND)
+    // Never longer than fifteen minutes.
+    assert w.allow("long", 999, t, t) && !w.covers("long", t + 900 * SECOND)
+    let ab: Vec<str> = ["a", "b"]
+    let ba: Vec<str> = ["b", "a"]
+    assert fields_key("id1", ab) == fields_key("id1", ba) && fields_key("id1", ab) != fields_key("id1", ["a"]) && fields_key("id1", ["a"]) != site_key("id1", site)
+}
+
+test "revoke ends every window, also one that is about to open" {
+    let w = Windows.new()
+    let t = 1000 * SECOND
+    assert w.allow("a", 15, t, t)
+    w.clear(t + 2 * SECOND)
+    assert !w.covers("a", t + 3 * SECOND) && !w.allow("b", 15, t + SECOND, t + 3 * SECOND) && !w.covers("b", t + 3 * SECOND)
+    assert w.allow("c", 15, t + 4 * SECOND, t + 5 * SECOND)
+    // What was under way at the time can tell, also once there is a new window.
+    assert w.were_ended(t + SECOND) && w.were_ended(t + 2 * SECOND) && !w.were_ended(t + 3 * SECOND) && !Windows.new().were_ended(t)
+}

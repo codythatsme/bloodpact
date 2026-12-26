@@ -1,0 +1,42 @@
+/// Checks the ES256 signatures a phone's passkey makes, with HACL*'s P-256. Only the host needs it,
+/// and nothing here is secret: it holds no private key.
+namespace p256
+
+/// HACL*'s own functions. They keep no state, so any number of tasks may use them at once.
+pub shareable extern service Raw {
+    priv fn verify(digest_len: u32, @ptr digest: [u8], @ptr key: [u8], @ptr r: [u8], @ptr s: [u8]) -> bool = "Hacl_P256_ecdsa_verif_without_hash"
+    priv fn valid(@ptr key: [u8]) -> bool = "Hacl_P256_validate_public_key"
+}
+
+/// `key` is x then y, 32 bytes each. False unless it is a real point on the curve.
+pub fn valid_key(key: [u8]) -> bool needs { Raw } { key.len() == 64 && Raw.valid(key) }
+
+/// Whether `der` is `key`'s signature over the message with this SHA-256 `digest`.
+pub fn verify(key: [u8], digest: [u8], der: [u8]) -> bool needs { Raw } {
+    if key.len() != 64 || digest.len() != 32 { return false }
+    let .Some(rs) = signature(der) else { return false }
+    Raw.verify(32, digest, key, rs[0..32], rs[32..64])
+}
+
+/// `SEQUENCE { INTEGER r, INTEGER s }` in strict DER as r then s, 32 bytes each.
+priv fn signature(der: [u8]) -> Option<[u8; 64]> {
+    // At most 2 + 35 + 35 bytes, so every length is one byte.
+    if der.len() < 8 || der.len() > 72 || der[0] != 0x30 || der[1].to_u64() != der.len() - 2 { return .None }
+    let out: [u8; 64] = [0; 64]
+    let at: u64 = 2
+    for half in 0..2 {
+        if at + 2 > der.len() || der[at] != 0x02 { return .None }
+        let n = der[at + 1].to_u64()
+        let from = at + 2
+        if n == 0 || n > 33 || from + n > der.len() { return .None }
+        if der[from] >= 0x80 { return .None }                                  // negative
+        if der[from] == 0 && (n == 1 || der[from + 1] < 0x80) { return .None } // zero, or a needless leading 0
+        let skip: u64 = if der[from] == 0 { 1 } else { 0 }
+        let size = n - skip
+        if size > 32 { return .None }
+        for i in 0..size { out[half * 32 + 32 - size + i] = der[from + skip + i] }
+        at = from + n
+    }
+    if at != der.len() { return .None }
+    .Some(out)
+}

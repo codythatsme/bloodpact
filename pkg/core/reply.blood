@@ -1,0 +1,143 @@
+/// What the socket answers: one JSON object with a `status`.
+namespace core
+
+/// Just a status. The rest here are the statuses that come with something more.
+pub fn said(status: str) -> std.bytes.Bytes { with_texts(status, "", []) }
+
+/// A status and a list of names under `key`.
+pub fn with_texts(status: str, key: str, texts: Vec<str>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("status", status)
+    if !key.is_empty() {
+        w.key(key)
+        w.begin_array()
+        for t in texts { w.str(t) }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// A status and one more text under `key`.
+pub fn with_text(status: str, key: str, text: str) -> std.bytes.Bytes { with_pairs(status, [(key.clone(), text.clone())]) }
+
+/// A status and any number of texts, each under its own key.
+pub fn with_pairs(status: str, pairs: [(str, str)]) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("status", status)
+    for p in pairs { w.field_str(p.0, p.1) }
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// The machines that have joined, for the owner. Never their keys, which nobody needs to see.
+pub fn with_machines(m: Machines) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("status", "machines")
+    w.key("machines")
+    w.begin_array()
+    for x in m.all {
+        w.begin_object()
+        w.field_str("name", x.name)
+        w.field_u64("added", x.added)
+        w.field_u64("used", x.used)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// What agents may see without approval: each item's title, type and saved sites. Never a username, a field or a
+/// full address. `hidden` counts the items that can't be asked for.
+pub fn with_items(all: Vec<Listed>) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    let hidden: u64 = 0
+    w.begin_object()
+    w.field_str("status", "listed")
+    w.key("items")
+    w.begin_array()
+    for i in all {
+        if !i.is_usable() { hidden += 1; continue }
+        w.begin_object()
+        w.field_str("title", i.title)
+        w.field_str("type", i.category)
+        w.key("sites")
+        w.begin_array()
+        for s in i.sites { w.str(s.text()) }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("hidden", hidden)
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// The approved fields of a login. Wipe the answer once it is sent.
+pub fn with_values(i: Item, fields: Vec<str>) -> std.bytes.Bytes fails { Failure } {
+    let size: u64 = 64
+    for f in fields { size += f.len() * 6 + i.value(f)?.len() * 6 + 8 }
+    // Big enough at once, because growing would leave a copy behind.
+    let w = std.json.Writer.with_capacity(size)
+    w.begin_object()
+    w.field_str("status", "given")
+    w.key("values")
+    w.begin_object()
+    for f in fields { w.field_str(f, i.value(f)?) }
+    w.end_object()
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// A site's answer to a `use`, with every secret in it hidden. Cookies are cut to their name and value, and headers
+/// that no longer fit the body are left out.
+pub fn with_answer(code: u64, headers: Vec<Header>, body: [u8], secrets: Secrets) -> std.bytes.Bytes {
+    let kept: Vec<Header> = []
+    for h in headers {
+        if h.name == "content-length" || h.name == "content-encoding" || h.name == "transfer-encoding" { continue }
+        let shown = std.text.from_utf8_lossy(secrets.hide(h.value))
+        if h.name == "set-cookie" {
+            let .Some(c) = cookie(shown) else { continue }
+            shown = c
+        } else {
+            // One entry for each name, as if the site had sent them together.
+            let same = kept.find_index { k => k.name == h.name }
+            if same is .Some(n) {
+                kept[n].value.push(", $shown")
+                continue
+            }
+        }
+        kept.push(Header { name: h.name.clone(), value: shown })
+    }
+    kept.sort_by { (a: Header, b: Header) -> std.Ordering => a.name.cmp(b.name) }
+    let w = std.json.Writer.with_capacity(body.len() / 3 * 4 + 4096)
+    w.begin_object()
+    w.field_str("status", "sent")
+    w.field_u64("code", code)
+    w.key("headers")
+    w.begin_array()
+    for h in kept {
+        w.begin_array()
+        w.str(h.name)
+        w.str(h.value)
+        w.end_array()
+    }
+    w.end_array()
+    w.field_str("body", std.enc.base64_str(secrets.hide(body), .Standard))
+    w.end_object()
+    w.finish_bytes()
+}
+
+/// `name=value`, without where the cookie may go or when it ends.
+priv fn cookie(value: str) -> Option<str> {
+    let pair = value[..std.bytes.find_byte(value, 0, value.len(), ';')].clone()
+    let equals = std.bytes.find_byte(pair, 0, pair.len(), '=')
+    if equals == pair.len() { return .None }
+    let name = pair[..equals].clone().trim()
+    if name.is_empty() { return .None }
+    .Some("$name=${pair[equals + 1..].clone().trim()}")
+}

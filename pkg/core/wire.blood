@@ -1,0 +1,216 @@
+/// What travels between a machine and its host. The address, and any proxy on the way, only carries bytes: it learns
+/// nothing but their number and when, and can change nothing.
+///
+///   question   machine key (32) | signature (64) | sealed( machine key (32) | reply key (32) | JSON )
+///   answer     0x0A while the owner decides, then 0x01 | signature (64) | sealed( JSON )
+///
+/// The JSON ends in spaces, up to a multiple of 256 bytes, so that its length says little.
+namespace core.wire
+
+priv const HOST: str = "vault-approval host 1\n"
+priv const MACHINE: str = "vault-approval machine 1\n"
+priv const ASKED: str = "vault-approval question 1\n"
+priv const TOLD: str = "vault-approval answer 1\n"
+priv const CODE: str = "vault-approval code 1\n"
+priv const PAD: u64 = 256
+priv const KEY: u64 = 32
+priv const SIGNATURE: u64 = 64
+priv const ENVELOPE: u64 = 96
+
+/// The longest question: a request as long as the host's socket takes, and what goes round it.
+pub const QUESTION_MOST: u64 = 262_144 + 464
+
+/// Sent as often as this while the owner decides, so that nothing on the way gives up.
+pub const BEAT: u8 = 0x0a
+pub const BEAT_EVERY: u64 = 15 * core.SECOND
+priv const START: u8 = 0x01
+
+// ---- the host's keys
+
+/// The two public keys of a host. A machine keeps them from the day it joins.
+pub struct HostCard { pub sign: Vec<u8>, pub seal: Vec<u8> }
+
+/// What `GET /v1/host` answers: one after the other, 64 bytes.
+pub fn HostCard.bytes(c: HostCard) -> Vec<u8> {
+    let out = c.sign.clone()
+    out.push_bytes(c.seal)
+    out
+}
+
+/// The secret halves. Close them on every path.
+pub linear struct HostKeys { priv sign: sodium.SigningKey, priv open: sodium.BoxKey }
+
+pub fn HostKeys.card(k: HostKeys) -> HostCard { HostCard { sign: k.sign.public.clone(), seal: k.open.public.clone() } }
+
+pub fn HostKeys.close(move k: HostKeys) needs { sodium.Raw } {
+    let HostKeys { sign, open } = move k
+    sodium.SigningKey.close(move sign)
+    sodium.BoxKey.close(move open)
+}
+
+/// So that no other sealed file can be passed off as this one.
+priv const FILE: str = "vault-approval host keys 1"
+
+/// What to store as host.sealed for a host that has no keys yet: 64 new secret bytes, sealed like account.sealed under
+/// the 32 bytes of `wrapping.key`.
+pub fn HostKeys.new_file(wrapping: sodium.Secret) -> Vec<u8> needs { sodium.Raw } fails { core.Failure } {
+    let seed = sodium.Secret.random(2 * KEY)
+    defer sodium.Secret.close(move seed)
+    try { sodium.lock(seed.view(), FILE, wrapping)? } catch { sodium.Refused.Forged => fail .Unavailable }
+}
+
+/// Every way that host.sealed can be damaged is the same to us: it can't be used.
+pub fn HostKeys.from_file(file: [u8], wrapping: sodium.Secret) -> HostKeys needs { sodium.Raw } fails { core.Failure } {
+    let seed = sodium.unlock(file, FILE, wrapping) catch { _ => fail .Unavailable }
+    defer sodium.Secret.close(move seed)
+    if seed.view().len() != 2 * KEY { fail .Unavailable }
+    let sign = sodium.SigningKey.from_seed(seed.view()[..KEY]) catch { _ => fail .Unavailable }
+    errdefer sodium.SigningKey.close(move sign)
+    let open = sodium.BoxKey.from_secret(seed.view()[KEY..]) catch { _ => fail .Unavailable }
+    HostKeys { sign, open }
+}
+
+// ---- questions and answers
+
+/// What a machine keeps until its answer comes. Close it on every path.
+pub linear struct Waiting { priv id: Vec<u8>, priv reply: sodium.BoxKey }
+
+pub fn Waiting.close(move w: Waiting) needs { sodium.Raw } {
+    let Waiting { reply, .. } = move w
+    sodium.BoxKey.close(move reply)
+}
+
+/// A question as the host reads it. Close it or answer it on every path.
+pub linear struct Question {
+    /// Whose it is: `core.Machine.key` of the machine that signed it.
+    pub key: str
+    /// The same for no two questions, so one that was seen before is a repeat.
+    pub id: Vec<u8>
+    /// The JSON.
+    pub text: sodium.Secret
+    priv reply: Vec<u8>
+}
+
+pub fn Question.close(move q: Question) needs { sodium.Raw } {
+    let Question { text, .. } = move q
+    sodium.Secret.close(move text)
+}
+
+/// `text` as only the holder of `host` can read it, and `me` can have written it.
+pub fn ask(text: [u8], me: sodium.SigningKey, host: HostCard) -> (Vec<u8>, Waiting) needs { sodium.Raw } fails { sodium.Refused } {
+    let reply = sodium.BoxKey.fresh()
+    errdefer sodium.BoxKey.close(move reply)
+    let sealed = sealed_with(me.public, reply.public, text, host.seal)?
+    let out = me.public.clone()
+    out.push_bytes(me.sign(bound(ASKED, host.sign, me.public, sealed)))
+    out.push_bytes(sealed)
+    (out, Waiting { id: sodium.sha256(sealed), reply: move reply })
+}
+
+/// Refuses everything that wasn't made for this host, by whoever has the key at the front. Whether that is a machine
+/// of ours is for `core.Board.hear` to say.
+pub fn read(question: [u8], host: HostKeys) -> Question needs { sodium.Raw } fails { sodium.Refused } {
+    if question.len() < ENVELOPE { fail .Forged }
+    let machine = question[..KEY]
+    let sealed = question[ENVELOPE..]
+    if !sodium.signed_by(machine, bound(ASKED, host.sign.public, machine, sealed), question[KEY..ENVELOPE]) { fail .Forged }
+    let inside = host.open.open(sealed)?
+    defer sodium.Secret.close(move inside)
+    let b = inside.view()
+    // The sender's key is inside too, so nobody can sign and send what another machine sealed.
+    if b.len() < 2 * KEY || b[..KEY] != machine { fail .Forged }
+    let text = b[2 * KEY..].to_vec()
+    Question { key: core.url64(machine), id: sodium.sha256(sealed), text: sodium.Secret.take(mut text), reply: b[KEY..2 * KEY].to_vec() }
+}
+
+/// The last thing sent for a question, with the 0x01 that ends the waiting.
+pub fn answer(move q: Question, text: [u8], host: HostKeys) -> Vec<u8> needs { sodium.Raw } fails { sodium.Refused } {
+    let Question { id, text: asked, reply, .. } = move q
+    sodium.Secret.close(move asked)
+    let sealed = sealed_with([], [], text, reply)?
+    let out: Vec<u8> = [START]
+    out.push_bytes(host.sign.sign(bound(TOLD, id, [], sealed)))
+    out.push_bytes(sealed)
+    out
+}
+
+/// The JSON in everything that came back for a question. Refuses what this host didn't say in answer to that question.
+pub fn receive(stream: [u8], w: Waiting, host: HostCard) -> sodium.Secret needs { sodium.Raw } fails { sodium.Refused } {
+    let from: u64 = 0
+    while from < stream.len() && stream[from] == BEAT { from += 1 }
+    if stream.len() - from < 1 + SIGNATURE || stream[from] != START { fail .Forged }
+    let signature = stream[from + 1..from + 1 + SIGNATURE]
+    let sealed = stream[from + 1 + SIGNATURE..]
+    if !sodium.signed_by(host.sign, bound(TOLD, w.id, [], sealed), signature) { fail .Forged }
+    w.reply.open(sealed)?
+}
+
+/// Two keys, or none, and then `text`, filled up with spaces, sealed for `to`.
+priv fn sealed_with(from: [u8], reply: [u8], text: [u8], to: [u8]) -> Vec<u8> needs { sodium.Raw } fails { sodium.Refused } {
+    let size = from.len() + reply.len() + (text.len() + PAD - 1) / PAD * PAD
+    // Big enough at once, because growing would leave a copy behind.
+    let all: Vec<u8> = Vec.with_capacity(size)
+    defer sodium.wipe(mut all)
+    all.push_bytes(from)
+    all.push_bytes(reply)
+    all.push_bytes(text)
+    all.push_bytes(Vec.filled(size - all.len(), 32u8))
+    sodium.seal(all, to)?
+}
+
+/// What is signed or hashed: what it is for, the keys or the question that it is tied to, and the rest.
+priv fn bound(label: str, a: [u8], b: [u8], rest: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str(label)
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.push_bytes(rest)
+    out
+}
+
+// ---- joining
+
+/// A new join code, and the secret in it that lets one machine ask. Its other half is a fingerprint of the host's
+/// keys, so that the machine knows the real host whatever the network does.
+pub fn new_code(host: HostCard) -> (str, str) needs { sodium.Raw } {
+    let secret = sodium.random(16)
+    let all = secret.clone()
+    all.push_bytes(fingerprint(host))
+    ("1${core.url64(all)}", core.url64(secret))
+}
+
+priv fn fingerprint(host: HostCard) -> Vec<u8> needs { sodium.Raw } {
+    let whole = sodium.sha256(bound(HOST, host.sign, host.seal, []))
+    whole.view_of()[..16].to_vec()
+}
+
+/// The secret in `code` and the host's keys, if `card`, which `GET /v1/host` answered, is the host that made the code.
+/// Until then the machine sends nothing.
+pub fn trust(code: str, card: [u8]) -> (str, HostCard) needs { sodium.Raw } fails { sodium.Refused } {
+    if code.len() != 44 || !code.starts_with("1") || card.len() != 2 * KEY { fail .Forged }
+    let all = std.enc.base64_decode_vec(std.bytes.of_str(code)[1..], .UrlNoPad) catch { _ => fail .Forged }
+    let host = HostCard { sign: card[..KEY].to_vec(), seal: card[KEY..].to_vec() }
+    if all.len() != 32 || !sodium.same(all.view_of()[16..], fingerprint(host)) { fail .Forged }
+    (core.url64(all.view_of()[..16]), host)
+}
+
+/// By this a machine knows a code again that it doesn't keep.
+pub fn code_id(code: str) -> str needs { sodium.Raw } { core.url64(sodium.sha256(bound(CODE, std.bytes.of_str(code), [], []))) }
+
+/// None of them looks like another: no I, O, 0 or 1.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/// Eight characters for a person to compare, such as "2ZQR-GCW8": on the new machine's own screen and on the phone.
+pub fn check(machine: [u8]) -> str needs { sodium.Raw } { eight(sodium.sha256(bound(MACHINE, machine, [], []))) }
+
+/// The first five bytes as such characters.
+pub fn eight(from: [u8]) -> str {
+    let bits: u64 = 0
+    for i in 0..5 { bits = bits * 256 + from[i].to_u64() }
+    let out = ""
+    for i in 0..8 {
+        if i == 4 { out.push("-") }
+        let at = (bits >> ((7 - i) * 5)) & 31
+        out.push(LETTERS[at..at + 1])
+    }
+    out
+}

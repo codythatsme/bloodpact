@@ -1,0 +1,174 @@
+/// Everything but P-256: signatures, sealing, hashing, randomness and wiping, all done by libsodium.
+///
+/// Every C call here returns before its buffers can go away and libsodium keeps none of their
+/// addresses, so no `defer keep(..)` is needed. Secrets live in a `Secret`, which never grows (a
+/// grown `Vec` leaves its old copy behind) and which the compiler makes every path close.
+namespace sodium
+
+/// libsodium's own functions. Only this package can call them; `main` provides them. They keep no state of
+/// their own after `start`, so any number of tasks may use them at once.
+pub shareable extern service Raw {
+    priv fn init() -> i32 = "sodium_init"
+    priv fn wipe(mut b: [u8]) = "sodium_memzero"
+    priv fn same(@ptr a: [u8], @ptr b: [u8], n: u64) -> i32 = "sodium_memcmp"
+    priv fn random(mut b: [u8]) = "randombytes_buf"
+    priv fn sha256(@ptr mut out: [u8], data: [u8]) -> i32 = "crypto_hash_sha256"
+    priv fn sign_seed(@ptr mut public: [u8], @ptr mut secret: [u8], @ptr seed: [u8]) -> i32 = "crypto_sign_seed_keypair"
+    priv fn sign(@ptr mut sig: [u8], sig_len: Option<std.ffi.MutPtr<u64>>, msg: [u8], @ptr secret: [u8]) -> i32 = "crypto_sign_detached"
+    priv fn verify(@ptr sig: [u8], msg: [u8], @ptr public: [u8]) -> i32 = "crypto_sign_verify_detached"
+    priv fn box_public(@ptr mut public: [u8], @ptr secret: [u8]) -> i32 = "crypto_scalarmult_base"
+    priv fn seal(@ptr mut out: [u8], msg: [u8], @ptr to: [u8]) -> i32 = "crypto_box_seal"
+    priv fn seal_open(@ptr mut out: [u8], sealed: [u8], @ptr public: [u8], @ptr secret: [u8]) -> i32 = "crypto_box_seal_open"
+    priv fn lock(@ptr mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>, msg: [u8], about: [u8], nsec: Option<std.ffi.Ptr<u8>>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_chacha20poly1305_ietf_encrypt"
+    priv fn unlock(@ptr mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>, nsec: Option<std.ffi.MutPtr<u8>>, locked: [u8], about: [u8], @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_chacha20poly1305_ietf_decrypt"
+}
+
+/// Why bytes from outside were refused. One case on purpose: callers must not tell attackers more.
+@derive(Copy, Eq, Show)
+pub enum Refused { Forged }
+
+priv const SEAL_EXTRA: u64 = 48
+priv const KEY: u64 = 32
+priv const NONCE: u64 = 12
+priv const TAG: u64 = 16
+
+/// Call once, first thing in `main`. Stops the program if the system has no randomness.
+pub fn start() needs { Raw } { assert Raw.init() >= 0 }
+
+/// Secret bytes. Close it on every path, normally with `defer sodium.Secret.close(move s)`.
+pub linear struct Secret { priv bytes: Vec<u8> }
+
+pub fn Secret.random(n: u64) -> Secret needs { Raw } {
+    let bytes: Vec<u8> = Vec.filled(n, 0u8)
+    Raw.random(mut bytes)
+    Secret { bytes }
+}
+
+/// Take over secret bytes that arrived in an ordinary buffer, and wipe that buffer.
+pub fn Secret.take(mut from: [u8]) -> Secret needs { Raw } {
+    let bytes: Vec<u8> = Vec.filled(from.len(), 0u8)
+    for i in 0..from.len() { bytes[i] = from[i] }
+    Raw.wipe(mut from)
+    Secret { bytes }
+}
+
+/// Borrow the bytes. Pass them on to a file or pipe; don't copy them into text.
+pub fn Secret.view(s: Secret) -> [u8] from { s } { s.bytes.view_of() }
+
+pub fn Secret.close(move s: Secret) needs { Raw } {
+    let Secret { bytes } = move s
+    Raw.wipe(mut bytes)
+}
+
+pub fn random(n: u64) -> Vec<u8> needs { Raw } {
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    Raw.random(mut out)
+    out
+}
+
+pub fn sha256(data: [u8]) -> Vec<u8> needs { Raw } {
+    let out: Vec<u8> = Vec.filled(32, 0u8)
+    let _ = Raw.sha256(mut out, data)
+    out
+}
+
+/// Compares without its timing showing where the bytes differ.
+pub fn same(a: [u8], b: [u8]) -> bool needs { Raw } { a.len() == b.len() && Raw.same(a, b, a.len()) == 0 }
+
+/// Wipe an ordinary buffer.
+pub fn wipe(mut b: [u8]) needs { Raw } { Raw.wipe(mut b) }
+
+/// An Ed25519 key. `seed` (32 bytes) is what to store.
+pub linear struct SigningKey { pub public: Vec<u8>, priv secret: Vec<u8> }
+
+pub fn SigningKey.from_seed(seed: [u8]) -> SigningKey needs { Raw } fails { Refused } {
+    if seed.len() != KEY { fail .Forged }
+    let public: Vec<u8> = Vec.filled(32, 0u8)
+    let secret: Vec<u8> = Vec.filled(64, 0u8)
+    assert Raw.sign_seed(mut public, mut secret, seed) == 0
+    SigningKey { public, secret }
+}
+
+pub fn SigningKey.sign(k: SigningKey, msg: [u8]) -> Vec<u8> needs { Raw } {
+    let sig: Vec<u8> = Vec.filled(64, 0u8)
+    assert Raw.sign(mut sig, .None, msg, k.secret) == 0
+    sig
+}
+
+pub fn SigningKey.close(move k: SigningKey) needs { Raw } {
+    let SigningKey { secret, .. } = move k
+    Raw.wipe(mut secret)
+}
+
+pub fn signed_by(public: [u8], msg: [u8], sig: [u8]) -> bool needs { Raw } {
+    public.len() == 32 && sig.len() == 64 && Raw.verify(sig, msg, public) == 0
+}
+
+/// An X25519 key that others seal bytes for.
+pub linear struct BoxKey { pub public: Vec<u8>, priv secret: Vec<u8> }
+
+pub fn BoxKey.from_secret(secret: [u8]) -> BoxKey needs { Raw } fails { Refused } {
+    if secret.len() != KEY { fail .Forged }
+    BoxKey.of(secret.to_vec())
+}
+
+pub fn BoxKey.fresh() -> BoxKey needs { Raw } { BoxKey.of(random(KEY)) }
+
+priv fn BoxKey.of(move secret: Vec<u8>) -> BoxKey needs { Raw } {
+    let public: Vec<u8> = Vec.filled(KEY, 0u8)
+    assert Raw.box_public(mut public, secret) == 0
+    BoxKey { public, secret }
+}
+
+pub fn BoxKey.close(move k: BoxKey) needs { Raw } {
+    let BoxKey { secret, .. } = move k
+    Raw.wipe(mut secret)
+}
+
+/// Encrypt for the holder of `to` (libsodium's sealed box: a new X25519 key every time, then
+/// XSalsa20-Poly1305). It hides the bytes and stops changes; it does not say who sent them, so sign
+/// the result.
+pub fn seal(msg: [u8], to: [u8]) -> Vec<u8> needs { Raw } fails { Refused } {
+    if to.len() != KEY { fail .Forged }
+    let out: Vec<u8> = Vec.filled(msg.len() + SEAL_EXTRA, 0u8)
+    if Raw.seal(mut out, msg, to) != 0 { fail .Forged }
+    out
+}
+
+pub fn BoxKey.open(k: BoxKey, sealed: [u8]) -> Secret needs { Raw } fails { Refused } {
+    if sealed.len() < SEAL_EXTRA { fail .Forged }
+    let bytes: Vec<u8> = Vec.filled(sealed.len() - SEAL_EXTRA, 0u8)
+    if Raw.seal_open(mut bytes, sealed, k.public, k.secret) != 0 { fail .Forged }
+    Secret { bytes }
+}
+
+/// Encrypt for storage with one key (ChaCha20-Poly1305, RFC 8439): nonce, then ciphertext, then tag, which is
+/// also what CryptoKit calls a combined box. The same `about` must be given to open it, so one file can't be
+/// passed off as another. Refuses only a key that isn't 32 bytes.
+pub fn lock(plain: [u8], about: [u8], key: Secret) -> Vec<u8> needs { Raw } fails { Refused } {
+    let nonce = random(NONCE)
+    let body = lock_with(plain, about, nonce, key.bytes)?
+    let out = Vec.with_capacity<u8>(NONCE + body.len())
+    out.push_bytes(nonce)
+    out.push_bytes(body)
+    out
+}
+
+pub fn unlock(locked: [u8], about: [u8], key: Secret) -> Secret needs { Raw } fails { Refused } {
+    if locked.len() < NONCE + TAG { fail .Forged }
+    unlock_with(locked[NONCE..], about, locked[..NONCE], key.bytes)?
+}
+
+priv fn lock_with(plain: [u8], about: [u8], nonce: [u8], key: [u8]) -> Vec<u8> needs { Raw } fails { Refused } {
+    if nonce.len() != NONCE || key.len() != KEY { fail .Forged }
+    let out: Vec<u8> = Vec.filled(plain.len() + TAG, 0u8)
+    assert Raw.lock(mut out, .None, plain, about, .None, nonce, key) == 0
+    out
+}
+
+priv fn unlock_with(body: [u8], about: [u8], nonce: [u8], key: [u8]) -> Secret needs { Raw } fails { Refused } {
+    if body.len() < TAG || nonce.len() != NONCE || key.len() != KEY { fail .Forged }
+    let bytes: Vec<u8> = Vec.filled(body.len() - TAG, 0u8)
+    if Raw.unlock(mut bytes, .None, .None, body, about, nonce, key) != 0 { fail .Forged }
+    Secret { bytes }
+}

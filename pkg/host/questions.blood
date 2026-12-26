@@ -1,0 +1,197 @@
+/// The door for other machines, `POST /v1/ask`. docs/design.md has the messages. A question is read
+/// on the web server's own thread, where nothing waits. One that is let through then has a task of its own.
+namespace host
+
+/// How many questions may be on their way in at once. The other connections stay free for the phone's page.
+priv const ARRIVING_MOST: u64 = 256
+/// The same for one address, if whatever serves HTTPS says which it is. Tailscale does, so one computer that sends
+/// slowly on purpose can't keep the others out.
+priv const ARRIVING_EACH: u64 = 16
+/// Longer than the web server lets one take. It doesn't say so when it gives up on one.
+priv const ARRIVING_FOR: u64 = 12 * core.SECOND
+/// As many as `core.Board` lets through: four from each of 16 machines, and four about joining.
+priv const TASKS: u64 = 68
+/// How much of a long answer goes to the web server at a time.
+priv const PIECE: u64 = 65_536
+
+/// A question that was let through. `line` is the connection it came on, and `caller` closes when that does.
+linear struct Job { line: u64, from: core.Sender, ask: core.Ask, question: core.wire.Question, caller: std.os.Fd }
+
+/// The connections that questions come on, by the number that the web server gives each.
+pub shareable service Lines {
+    /// Before anything but the head of a question is read. `from` is the address it seems to come from, or empty. False
+    /// if too many are coming in.
+    fn expect(line: u64, from: str) -> bool
+    /// Keeps the line open until its answer is out. `end` is the other end of `job.caller`.
+    fn start(move job: Job, move end: std.os.Fd)
+    /// The next question to work on. None once the host stops.
+    fn next() -> Option<Job> from {}
+    /// The answer to a question, unless whoever asked has left. An empty one just ends the line.
+    fn answer(line: u64, move sealed: Vec<u8>)
+    /// What to send now: a heartbeat, a piece of the answer, or nothing yet.
+    fn pull(line: u64, mut out: std.bytes.Bytes) -> http.PullStep
+    fn close(line: u64)
+}
+
+priv struct Arriving { line: u64, from: str, since: u64 }
+/// `sent` is how much of the answer is out.
+priv linear struct Open { line: u64, end: std.os.Fd, beat: u64, answer: Option<Vec<u8>>, sent: u64 }
+priv linear struct Switchboard { arriving: Vec<Arriving>, open: Vec<Open> }
+
+priv fn Switchboard.at(b: Switchboard, line: u64) -> Option<u64> { b.open.find_index { o => o.line == line } }
+
+priv fn new_switchboard() -> std.sync.Shared<std.sync.Mutex<Switchboard>> { std.sync.Shared.new_mutex<Switchboard>(Switchboard { arriving: [], open: Vec.new_linear<Open>() }) }
+priv fn drop_switchboard(move b: std.sync.Shared<std.sync.Mutex<Switchboard>>) needs { std.sys.Net } {
+    std.sync.Shared.release_mutex_with(move b) { move v =>
+        let Switchboard { open, .. } = move v
+        for o in move open { hang_up(move o) }
+    }
+}
+priv fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
+priv fn drop_jobs(move c: std.sync.Channel<Job>) needs { std.sys.Net, sodium.Raw } { std.sync.Channel.close_drain(move c) { move j => drop_job(move j) } }
+priv fn drop_handle(move h: http.ServerHandle) { h.release() }
+
+priv fn hang_up(move o: Open) needs { std.sys.Net } {
+    let Open { end, .. } = move o
+    std.sys.Net.close_quiet(move end)
+}
+priv fn drop_job(move j: Job) needs { std.sys.Net, sodium.Raw } {
+    let Job { ask, question, caller, .. } = move j
+    ask.wipe()
+    core.wire.Question.close(move question)
+    std.sys.Net.close_quiet(move caller)
+}
+
+pub layer Lines.Live(move server: http.ServerHandle): Lines needs { native.Raw, std.sys.Net, sodium.Raw } {
+    let board: std.sync.Shared<std.sync.Mutex<Switchboard>> = new_switchboard()
+    defer drop_switchboard(move board)
+    let jobs: std.sync.Channel<Job> = new_jobs()
+    defer drop_jobs(move jobs)
+    defer drop_handle(move server)
+
+    fn expect(line: u64, from: str) -> bool {
+        let now = native.ticks()
+        std.sync.Shared.with_mutex(board) { mut b =>
+            b.arriving.retain { a => now - a.since < ARRIVING_FOR }
+            if b.arriving.len() >= ARRIVING_MOST || (!from.is_empty() && b.arriving.count({ a => a.from == from }) >= ARRIVING_EACH) { return false }
+            b.arriving.push(Arriving { line, from: from.clone(), since: now })
+            true
+        }
+    }
+    fn start(move job: Job, move end: std.os.Fd) {
+        let o = Open { line: job.line, end, beat: native.ticks(), answer: .None, sent: 0 }
+        std.sync.Shared.with_mutex(board) { mut b =>
+            b.arriving.retain { a => a.line != o.line }
+            b.open.push_linear(move o)
+        }
+        // There is always room, so this only fails when the host is stopping.
+        if move (jobs.try_send(move job)) is .Err(.Full { item } | .Closed { item }) { drop_job(move item) }
+    }
+    fn next() -> Option<Job> { try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None } }
+    fn answer(line: u64, move sealed: Vec<u8>) {
+        let all: Option<Vec<u8>> = .Some(move sealed)
+        std.sync.Shared.with_mutex(board) { mut b => if b.at(line) is .Some(n) { b.open[n].answer = std.mem.take(mut all) } }
+        server.wake()
+    }
+    fn pull(line: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now = native.ticks()
+        std.sync.Shared.with_mutex(board) { mut b =>
+            let .Some(n) = b.at(line) else { return .Abort }
+            if b.open[n].answer is .Some(sealed) {
+                let from = b.open[n].sent
+                let to = std.num.min(from + PIECE, sealed.len())
+                out.push_bytes(sealed.view_of()[from..to])
+                let step: http.PullStep = if to == sealed.len() { .Done } else { .More }
+                b.open[n].sent = to
+                return step
+            }
+            if now - b.open[n].beat >= core.wire.BEAT_EVERY {
+                out.push_byte(core.wire.BEAT)
+                b.open[n].beat = now
+            }
+            .Wait
+        }
+    }
+    fn close(line: u64) {
+        std.sync.Shared.with_mutex(board) { mut b =>
+            b.arriving.retain { a => a.line != line }
+            if b.at(line) is .Some(n) { if move (try b.open.swap_remove(n)) is .Ok(o) { hang_up(move o) } }
+        }
+    }
+}
+
+/// What each question from outside gets that isn't from a machine of ours, or not in order. Always the same.
+priv fn stranger() -> http.Response needs { Desk, std.sys.Clock, std.sys.Stdio } {
+    if Desk.count_stranger() is .Some(n) { log("unknown - $n refused") }
+    http.Response.empty(401)
+}
+
+/// Reads a question and starts on it, or refuses it. What is wrong is only said to a machine of ours, or to whoever
+/// wants to join while an invite is open.
+priv fn hear(line: u64, body: [u8]) -> http.Outcome needs { Desk, Keys, Lines, std.sys.Unix, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
+    let .Ok(question) = move (try Keys.read(body)) else { return .Reply(stranger()) }
+    let d: core.Dated = match move (try core.Dated.read(question.text.view())) {
+        .Ok(d) => move d
+        .Err(_) => {
+            core.wire.Question.close(move question)
+            return .Reply(stranger())
+        }
+    }
+    let from: core.Sender = match move (try Desk.hear(question.key, question.id, d)) {
+        .Ok(from) => move from
+        .Err(f) => {
+            d.ask.wipe()
+            if f is .NotKnown {
+                core.wire.Question.close(move question)
+                return .Reply(stranger())
+            }
+            if f is .Repeated && Desk.count_repeat(question.key) is .Some(n) { log("repeat - $n refused${by(Desk.machines().with_key(question.key) ?? core.Machine { name: "a new machine", key: "" })}") }
+            return tell(move question, if f is .Late { Desk.late() } else { core.said(f.status()) })
+        }
+    }
+    let .Ok((caller, end)) = move (try std.sys.Unix.pair()) else {
+        d.ask.wipe()
+        Desk.done(from)
+        return tell(move question, core.said("unavailable"))
+    }
+    Lines.start(move Job { line, from, ask: d.ask, question, caller }, move end)
+    let head = http.ResponseHead { status: 200, headers: http.ClientHeaders.new() }
+    head.headers.set("Content-Type", SEALED) ?? ()
+    .Pull { head, flight: http.FlightId.new(line) }
+}
+
+priv const SEALED: str = "application/octet-stream"
+
+/// An answer that needs no waiting. There is none if the question had a key that nothing can be sealed for.
+priv fn tell(move question: core.wire.Question, said: std.bytes.Bytes) -> http.Outcome needs { Keys } {
+    let .Ok(sealed) = try Keys.tell(move question, said) else { return .Abort }
+    .Reply(http.Response.bytes(200, sealed).with_content_type(SEALED))
+}
+
+/// Works on questions until the host stops.
+priv fn answer_questions(h: Host) needs { Work, Lines, std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..TASKS { all.push_linear(fork { while move Lines.next() is .Some(job) { work_on(h, move job) } }) }
+        for t in move all { std.tasks.Task.join_ok<()>(move t) }
+    }
+}
+
+priv fn work_on(h: Host, move job: Job) needs { Work, Lines, std.sys.Net } {
+    let Job { line, from, ask, question, caller } = move job
+    defer std.sys.Net.close_quiet(move caller)
+    defer Desk.done(from)
+    defer ask.wipe()
+    if from.rank is .Machine { Roll.touch(from.machine.key) }
+    let reply = answer(h, caller.borrow(), from, ask)
+    // It may have been removed while its answer was made.
+    if from.rank is .Machine && ask.text("action") != "leave" && !Desk.knows(from.machine.key) {
+        reply.zeroize()
+        reply = core.said("removed")
+    }
+    // Nothing comes out if the machine gave a key that nothing can be sealed for.
+    Lines.answer(line, try { Keys.answer(move question, reply)? } catch { sodium.Refused.Forged => [] })
+    reply.zeroize()
+    // Until all of it is out, the question counts as one of the machine's four.
+    while !has_left(caller.borrow(), core.SECOND) { }
+}

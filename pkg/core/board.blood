@@ -1,0 +1,374 @@
+/// Everything the host remembers between requests. It is told the time, and never waits.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Answer { Allow { minutes: u64 }, Deny }
+
+/// An answer, and when it came.
+@derive(Copy, Eq, Show)
+pub struct Settled { pub answer: Answer, pub at: u64 }
+
+/// `seen` once its page was opened.
+priv struct Waiting { challenge: Challenge, settled: Option<Settled>, seen: bool = false }
+/// The ten minutes in which one phone can be registered. `challenge` is what its passkey signs, and if it is to be `alone`
+/// it takes the place of every other phone. It is `done` once a phone has used it.
+pub struct Setup { priv code: str, pub challenge: Vec<u8>, pub alone: bool, priv ends: u64, priv done: bool }
+
+/// Something that the owner was told and that needs no answer. `at` is seconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct News { pub title: str, pub at: u64 }
+/// How much of it the page shows.
+priv const NEWS_MOST: u64 = 5
+/// How long after the page last asked for the list the owner still counts as looking at it.
+priv const LOOKING: u64 = 8 * SECOND
+
+/// What needs no approval, but has a limit. A `Look` is at the login that a request is about, before anything else.
+@derive(Copy, Eq, Show)
+pub enum Lookup { List, Username, Look, Covered }
+
+/// How many requests to 1Password it takes. A `Look` counts for all that follows it.
+priv fn Lookup.cost(what: Lookup) -> u64 { match what { .List => 2, .Username => 3, .Look => 4, .Covered => 0 } }
+
+/// 1Password lets the whole account of a personal or Families plan make 1,000 requests a day. This is what all other
+/// machines have together, in equal shares, so that there is always some left for the host's own agents.
+priv const DAY_MOST: u64 = 600
+priv const PROMPTS_MOST: u64 = 6
+/// Looks that led neither to a prompt nor to a window.
+priv const VAIN_MOST: u64 = 30
+
+/// One machine's part, which no other machine can use up or see.
+priv struct Place {
+    key: str
+    prompts: Limit
+    /// Requests that an open window covers.
+    covered: Limit
+    lists: Limit
+    usernames: Limit
+    /// `may_look` says how many there may be.
+    looks: Limit
+    questions: Limit
+    /// The requests to 1Password of the last day.
+    reads: Vec<u64>
+    windows: Windows
+    /// Only one request of a machine at a time can wait for the phone.
+    waiting: Option<Waiting>
+    /// Questions that have no answer yet.
+    open: u64
+    repeats: Tally
+    /// No question from before this time, in milliseconds since 1970, is let in any more. One of them was one too many.
+    after: u64
+}
+
+priv fn Place.new(key: str, gap: u64, now: u64) -> Place {
+    let windows = Windows.new()
+    // Whatever began before this doesn't get a window here.
+    windows.clear(now)
+    Place { key: key.clone(), prompts: Limit.new(PROMPTS_MOST, gap), covered: Limit.new(120, 0), lists: Limit.new(30, 0), usernames: Limit.new(30, 0), looks: Limit.new(std.u64.MAX, 0), questions: Limit.new(300, 0), reads: [], windows, waiting: .None, open: 0, repeats: Tally.new(), after: 0 }
+}
+
+/// Reading the vault isn't free, so this fails if it could only end in `Busy` or `RateLimited`, or if too many looks led
+/// to nothing.
+priv fn Place.may_look(p: Place, now: u64) fails { Failure } {
+    let asked = p.prompts.recent(now)
+    if !p.windows.any(now) {
+        if p.waiting is .Some(_) { fail .Busy }
+        if asked >= PROMPTS_MOST { fail .RateLimited }
+    }
+    if p.looks.recent(now) >= VAIN_MOST + asked + p.covered.recent(now) { fail .RateLimited }
+}
+
+/// The key of the place where joining waits. It isn't the newcomer's own, so that a new key brings no new limits.
+priv const JOINING: str = "new"
+priv const OPEN_MOST: u64 = 4
+
+/// An offer for one machine to join. It belongs to the first key that uses it, and `key` is empty until then.
+priv struct Invite { name: str, secret: str, key: str, ends: u64 }
+
+/// A question that was let through, for as long as it could come again.
+priv struct Seen { id: Vec<u8>, until: u64 }
+/// How many milliseconds a question's time may be off.
+priv const LATE: u64 = 120_000
+
+pub struct Board {
+    /// What the host is called.
+    pub host: str
+    /// The least time between two prompts of one machine.
+    priv gap: u64
+    priv machines: Machines
+    /// The host's own, the one for joining, and one for each machine.
+    priv places: Vec<Place>
+    priv invite: Option<Invite>
+    priv setup: Option<Setup>
+    priv news: Vec<News>
+    /// When the page last asked what is waiting.
+    priv looked: Option<u64>
+    /// Which start of the host this is, and what both clocks said then. The one that anybody can set isn't looked at again.
+    priv start: str
+    priv wall: u64
+    priv began: u64
+    priv seen: Vec<Seen>
+    priv strangers: Tally
+}
+
+/// `now` is the clock that counts sleep and `wall` is milliseconds since 1970.
+pub fn Board.new(host: str, machines: Machines, gap: u64, now: u64, wall: u64) -> Board needs { sodium.Raw } {
+    let own = Place.new(HOST_KEY, gap, 0)
+    let b = Board { host: host.clone(), gap, machines: Machines.new(), places: [own, Place.new(JOINING, gap, 0)], invite: .None, setup: .None, news: [], looked: .None, start: code(16), wall, began: now, seen: [], strangers: Tally.new() }
+    b.set_machines(machines, now)
+    b
+}
+
+priv fn Board.at(b: Board, key: str) -> Option<u64> { b.places.find_index { p => p.key == key } }
+
+/// Fails with `Removed` if the machine is gone.
+priv fn Board.place(b: Board, key: str) -> u64 fails { Failure } { b.at(key) ?? { fail .Removed } }
+
+// ---- the machines
+
+pub fn Board.machines(b: Board) -> Machines { b.machines.clone() }
+
+/// Takes over a list that was just saved. Windows and waiting requests of machines that aren't on it end at once, and
+/// an invite that let one in is used up.
+pub fn Board.set_machines(mut b: Board, machines: Machines, now: u64) {
+    b.machines = machines.clone()
+    b.places.retain { p => p.key == HOST_KEY || p.key == JOINING || machines.with_key(p.key) is .Some(_) }
+    for m in machines.all { if b.at(m.key) is .None { b.places.push(Place.new(m.key, b.gap, now)) } }
+    if b.invite is .Some(i) && b.knows(i.key) { b.invite = .None }
+}
+
+/// Whether a machine still is one. Look again just before answering it.
+pub fn Board.knows(b: Board, key: str) -> bool { key != JOINING && b.at(key) is .Some(_) }
+
+/// Opens the one invite there can be, for ten minutes, and gives back the code to type on the new machine. An earlier
+/// invite ends, and so does what waits for the phone because of it.
+pub fn Board.invite(mut b: Board, name: str, card: wire.HostCard, now: u64) -> str needs { sodium.Raw } fails { Failure } {
+    b.machines.has_room(name)?
+    if same_name(name, b.host) { fail .NameTaken }
+    let (whole, secret) = wire.new_code(card)
+    b.invite = .Some(Invite { name: name.clone(), secret, key: "", ends: now + 600 * SECOND })
+    let n = b.place(JOINING)?
+    b.places[n].waiting = .None
+    whole
+}
+
+/// Who `key` is called, if it has the secret of the open invite and is the first that does.
+priv fn Board.claim(mut b: Board, key: str, secret: str, now: u64) -> Machine needs { sodium.Raw } fails { Failure } {
+    let .Some(i) = b.invite else { fail .NoInvite }
+    if now >= i.ends || !sodium.same(i.secret, secret) || (!i.key.is_empty() && i.key != key) { fail .NoInvite }
+    let new = Machine { name: i.name.clone(), key: key.clone() }
+    b.invite = .Some(Invite { key: key.clone(), name: i.name.clone(), secret: i.secret.clone(), ends: i.ends })
+    new
+}
+
+// ---- questions from the network
+
+/// Whose question this is, and that it may be looked at. Everything is checked here that has to be, in this order: the
+/// key, the time and the start of the host, repeats, limits. `NotKnown` is answered with an empty 401 and `Late` with
+/// `late`; for the rest the status is the answer. If it doesn't fail, `done` must follow once the question is answered.
+pub fn Board.hear(mut b: Board, key: str, id: Vec<u8>, d: Dated, now: u64) -> Sender needs { sodium.Raw } fails { Failure } {
+    let known = b.machines.with_key(key)
+    let inviting = match b.invite { .Some(i) => now < i.ends, .None => false }
+    if known is .None && !(inviting && d.ask.text("action") == "join") { fail .NotKnown }
+    let time = b.time(now)
+    if d.start != b.start || std.num.max(d.at, time) - std.num.min(d.at, time) > LATE { fail .Late }
+    b.seen.retain { s => s.until >= time }
+    if b.seen.any({ s => s.id == id }) { fail .Repeated }
+    // A wrong code changes nothing, so it needn't be remembered or counted.
+    let from = match known {
+        .Some(m) => Sender { machine: m, rank: .Machine }
+        .None => Sender { machine: b.claim(key, d.ask.text("secret"), now)?, rank: .Newcomer }
+    }
+    let n = b.place(from.place())?
+    if d.at < b.places[n].after { fail .RateLimited }
+    if (try b.places[n].questions.take(now)) is .Err(f) {
+        // Whoever carries it could send it again once there is room. To remember each one would take too long in a flood.
+        b.places[n].after = d.at + 1
+        fail f
+    }
+    b.seen.push(Seen { id: id.clone(), until: d.at + LATE })
+    if b.places[n].open >= OPEN_MOST { fail .Busy }
+    b.places[n].open += 1
+    from
+}
+
+/// Gives back the place that a question took in `hear`.
+pub fn Board.done(mut b: Board, from: Sender) {
+    if b.at(from.place()) is .Some(n) && b.places[n].open > 0 { b.places[n].open -= 1 }
+}
+
+priv fn Sender.place(s: Sender) -> str { if s.rank is .Newcomer { JOINING } else { s.machine.key.clone() } }
+
+/// The answer to a question that fails with `Late`: what to ask again with.
+pub fn Board.late(b: Board, now: u64) -> std.bytes.Bytes { late_answer(b.time(now), b.start) }
+
+/// Milliseconds since 1970, by the clock that nobody can set.
+priv fn Board.time(b: Board, now: u64) -> u64 { b.wall + since(now, b.began) / 1_000_000 }
+
+/// Counts a question from nobody we know. If it is time for a line in the log: how many there were since the last one.
+pub fn Board.count_stranger(mut b: Board, now: u64) -> Option<u64> { b.strangers.add(now) }
+
+/// The same for the repeats of one machine's questions.
+pub fn Board.count_repeat(mut b: Board, key: str, now: u64) -> Option<u64> {
+    let .Some(n) = b.at(if b.knows(key) { key.clone() } else { JOINING }) else { return .None }
+    b.places[n].repeats.add(now)
+}
+
+// ---- requests that wait for the phone
+
+/// Puts a request in front of the owner. It is `Busy` only if the same machine has one there already.
+pub fn Board.post(mut b: Board, c: Challenge, now: u64) fails { Failure } {
+    let joins = c.action.kind is .Join
+    // The owner may have ended the invite since the question came.
+    let invited = match b.invite { .Some(i) => i.key == c.machine.key, .None => false }
+    if joins && !invited { fail .NoInvite }
+    let n = b.place(if joins { JOINING } else { c.machine.key.clone() })?
+    if b.places[n].waiting is .Some(_) { fail .Busy }
+    b.places[n].prompts.take(now)?
+    b.places[n].waiting = .Some(Waiting { challenge: c.clone(), settled: .None })
+}
+
+/// Where the request with this id waits.
+priv fn Board.find(b: Board, id: str) -> Option<u64> {
+    b.places.find_index { p => match p.waiting { .Some(w) => w.challenge.id == id, .None => false } }
+}
+
+/// Takes a request away again, however it ended.
+pub fn Board.close(mut b: Board, id: str) { if b.find(id) is .Some(n) { b.places[n].waiting = .None } }
+
+/// Whether a request is still there. It goes if its machine is removed or its invite replaced, so look just before
+/// releasing anything, or saving a new machine.
+pub fn Board.holds(b: Board, id: str) -> bool { b.find(id) is .Some(_) }
+
+/// The request with this id, while it can still be answered.
+pub fn Board.open(b: Board, id: str, now: u64) -> Option<Challenge> {
+    let .Some(n) = b.find(id) else { return .None }
+    match b.places[n].waiting {
+        .Some(w) if w.settled is .None && now < w.challenge.ends => .Some(w.challenge.clone())
+        _ => .None
+    }
+}
+
+/// All that can be answered now, for the page. Asking for it also shows that the owner is looking.
+pub fn Board.waiting(mut b: Board, now: u64) -> Vec<Challenge> {
+    b.looked = .Some(now)
+    let out: Vec<Challenge> = []
+    for p in b.places { if p.waiting is .Some(w) && b.open(w.challenge.id, now) is .Some(c) { out.push(c) } }
+    out
+}
+
+/// Somebody opened the page of this request.
+pub fn Board.see(mut b: Board, id: str) {
+    for p in mut b.places { if p.waiting is .Some(w) && w.challenge.id == id { p.waiting = .Some(Waiting { seen: true, ..w.clone() }) } }
+}
+
+/// Whether the owner has this request in front of them without a notification: its page was opened, or the list is open.
+pub fn Board.is_watched(b: Board, id: str, now: u64) -> bool {
+    for p in b.places { if p.waiting is .Some(w) && w.challenge.id == id && w.seen { return true } }
+    if b.looked is .Some(t) { since(now, t) < LOOKING } else { false }
+}
+
+/// The latest comes first.
+pub fn Board.add_news(mut b: Board, title: str, wall: u64) {
+    let all = [News { title: title.clone(), at: wall }].to_vec()
+    for n in b.news { if all.len() < NEWS_MOST { all.push(n.clone()) } }
+    b.news = all
+}
+
+pub fn Board.news(b: Board) -> Vec<News> { b.news.clone() }
+
+/// What the page shows with a request that is open.
+pub fn Board.around(b: Board, c: Challenge, now: u64) -> Around {
+    let others: Vec<str> = []
+    for p in b.places {
+        if p.waiting is .Some(w) && !c.item.is_empty() && w.challenge.item == c.item && w.challenge.machine.key != c.machine.key && w.settled is .None && now < w.challenge.ends {
+            others.push(w.challenge.machine.name.clone())
+        }
+    }
+    Around { host: b.host.clone(), others, reused: c.action.kind is .Join && b.machines.is_reused(c.machine) }
+}
+
+/// The first answer counts. False if there was one already, or it came too late. A "no" to a join also ends the invite,
+/// so that nobody can go on ringing the phone with it.
+pub fn Board.settle(mut b: Board, id: str, answer: Answer, now: u64) -> bool {
+    let .Some(c) = b.open(id, now) else { return false }
+    let .Some(n) = b.find(id) else { return false }
+    if c.action.kind is .Join && answer is .Deny { b.invite = .None }
+    b.places[n].waiting = .Some(Waiting { challenge: move c, settled: .Some(Settled { answer, at: now }) })
+    true
+}
+
+/// The answer, if there is one yet. `Removed` if the request is gone, so that nobody waits for it any longer.
+pub fn Board.settled(b: Board, id: str) -> Option<Settled> fails { Failure } {
+    let .Some(n) = b.find(id) else { fail .Removed }
+    if b.places[n].waiting is .Some(w) { w.settled } else { .None }
+}
+
+// ---- limits and windows. `key` is always the machine's
+
+/// To be asked before the vault is read.
+pub fn Board.count(mut b: Board, key: str, what: Lookup, now: u64) fails { Failure } {
+    let n = b.place(key)?
+    let cost = if key == HOST_KEY { 0 } else { what.cost() }
+    b.places[n].reads.retain { t => since(now, t) < DAY }
+    if b.places[n].reads.len() + cost > DAY_MOST / std.num.max(b.machines.all.len(), 1) { fail .UsedUp }
+    match what {
+        .List => b.places[n].lists.take(now)?
+        .Username => b.places[n].usernames.take(now)?
+        .Look => {
+            b.places[n].may_look(now)?
+            b.places[n].looks.take(now)?
+        }
+        .Covered => b.places[n].covered.take(now)?
+    }
+    for _ in 0..cost { b.places[n].reads.push(now) }
+}
+
+pub fn Board.covers(b: Board, key: str, window: str, now: u64) -> bool {
+    if b.at(key) is .Some(n) { b.places[n].windows.covers(window, now) } else { false }
+}
+
+/// Opens a window for an answer that came at `answered`, unless the machine's were all ended since.
+pub fn Board.allow(mut b: Board, key: str, window: str, minutes: u64, answered: u64, now: u64) -> bool {
+    if b.at(key) is .Some(n) { b.places[n].windows.allow(window, minutes, answered, now) } else { false }
+}
+
+/// Whether the machine's windows were all ended at `since` or later, or the machine is gone.
+pub fn Board.were_ended(b: Board, key: str, since: u64) -> bool {
+    if b.at(key) is .Some(n) { b.places[n].windows.were_ended(since) } else { true }
+}
+
+/// Ends the windows of the machine that says so. The host's own agents end everyone's.
+pub fn Board.revoke(mut b: Board, key: str, now: u64) {
+    for p in mut b.places { if key == HOST_KEY || p.key == key { p.windows.clear(now) } }
+}
+
+// ---- setting up a phone
+
+/// Lets one phone register, and gives back the code to type on it. Forty bits are far too many to guess in ten minutes.
+pub fn Board.open_setup(mut b: Board, alone: bool, now: u64) -> str needs { sodium.Raw } {
+    let code = wire.eight(sodium.random(5))
+    b.setup = .Some(Setup { code: code.clone(), challenge: sodium.random(32), alone, ends: now + 600 * SECOND, done: false })
+    code
+}
+
+/// What a new phone needs, if `code` is the one that is open.
+pub fn Board.setup(b: Board, code: str, now: u64) -> Option<Setup> {
+    match b.setup {
+        .Some(s) if s.code == code && !s.done && now < s.ends => .Some(s.clone())
+        _ => .None
+    }
+}
+
+/// Whether a phone has used `code`. None if the time is up or another one took its place.
+pub fn Board.is_set_up(b: Board, code: str, now: u64) -> Option<bool> {
+    match b.setup {
+        .Some(s) if s.code == code && (s.done || now < s.ends) => .Some(s.done)
+        _ => .None
+    }
+}
+
+/// A phone has registered with `code`, so no other can. Another code may have been opened meanwhile, which this isn't about.
+pub fn Board.finish_setup(mut b: Board, code: str) { if b.setup is .Some(s) && s.code == code { b.setup = .Some(Setup { done: true, ..s.clone() }) } }
+
+/// Nobody waits for it any longer.
+pub fn Board.close_setup(mut b: Board, code: str) { if b.setup is .Some(s) && s.code == code && !s.done { b.setup = .None } }

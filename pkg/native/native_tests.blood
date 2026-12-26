@@ -1,0 +1,37 @@
+namespace native
+
+test "ticks go forward, in nanoseconds" {
+    provide { Raw, std.sys.Host } {
+        let from = ticks()
+        let blood = std.sys.Clock.now()
+        while std.sys.Clock.now() - blood < 50_000_000 { }
+        let took = ticks() - from
+        assert took >= 50_000_000 && took < 5_000_000_000
+        // Never behind Blood's own clock, which leaves out time asleep.
+        assert std.sys.Clock.now() <= ticks()
+    }
+}
+
+test "umask answers what it was before" {
+    provide { Raw } {
+        let was = umask(0o077)
+        assert umask(was) == 0o077
+    }
+}
+
+test "the kernel says who is at the other end of a Unix socket" {
+    provide { std.os.Libc } {
+        provide { Peers.Live, std.sys.Host } {
+            let (here, there) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move here)
+            defer std.sys.Net.close_quiet(move there)
+            assert Peers.uid(here) == std.os.current_euid() && Peers.uid(here) is .Some(_)
+            // Short, because a socket's path must be under 104 bytes.
+            let dir = std.r#test.TempDir.new_in("/private/tmp", "va")?
+            defer std.r#test.TempDir.close(move dir)?
+            let alone = std.sys.Unix.listen(dir.join("s"), 1)?
+            defer std.sys.Net.close_quiet(move alone)
+            assert Peers.uid(alone) is .None
+        }
+    }
+}

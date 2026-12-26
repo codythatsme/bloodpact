@@ -1,0 +1,91 @@
+/// `core.Board` behind one lock, for every task to share. Nothing here waits for anything but the lock. `machine` is
+/// always the key of the one that asks. `Roll` changes the machines, and nothing else does.
+namespace host
+
+pub shareable service Desk {
+    fn machines() -> core.Machines
+    fn set_machines(all: core.Machines)
+    /// Whether a machine still is one.
+    fn knows(machine: str) -> bool
+    /// Opens an invite and gives back its code.
+    fn invite(name: str, card: core.wire.HostCard) -> str fails { core.Failure }
+    /// Whose question this is. If it doesn't fail, `done` must follow.
+    fn hear(key: str, id: Vec<u8>, d: core.Dated) -> core.Sender fails { core.Failure }
+    fn done(from: core.Sender)
+    fn late() -> std.bytes.Bytes
+    /// These two count what is refused, and say how many there were when that is due in the log.
+    fn count_stranger() -> Option<u64>
+    fn count_repeat(machine: str) -> Option<u64>
+    /// Puts a request in front of the phone, unless the same machine has one there already.
+    fn post(c: core.Challenge) fails { core.Failure }
+    fn close(id: str)
+    /// Whether a request is still there. It goes if its machine is removed.
+    fn holds(id: str) -> bool
+    /// The request with this id, while it can still be answered.
+    fn open(id: str) -> Option<core.Challenge>
+    /// All that can be answered now. Asking shows that the owner is looking, which `is_watched` then says for a few seconds.
+    fn waiting() -> Vec<core.Challenge>
+    fn see(id: str)
+    fn is_watched(id: str) -> bool
+    fn news() -> Vec<core.News>
+    fn add_news(title: str)
+    /// What the page shows with it.
+    fn around(c: core.Challenge) -> core.Around
+    /// The first answer counts.
+    fn settle(id: str, answer: core.Answer) -> bool
+    fn settled(id: str) -> Option<core.Settled> fails { core.Failure }
+    fn count(machine: str, what: core.Lookup) fails { core.Failure }
+    fn covers(machine: str, window: str) -> bool
+    /// Whether every window of this machine was ended at `since` or later.
+    fn were_ended(machine: str, since: u64) -> bool
+    /// Opens a window for an answer that came at `answered`, unless all were ended since.
+    fn allow(machine: str, window: str, minutes: u64, answered: u64) -> bool
+    fn revoke(machine: str)
+    fn open_setup(alone: bool) -> str
+    fn setup(code: str) -> Option<core.Setup>
+    fn is_set_up(code: str) -> Option<bool>
+    fn finish_setup(code: str)
+    fn close_setup(code: str)
+}
+
+priv fn new_board(name: str, machines: core.Machines, gap: u64) -> std.sync.Shared<std.sync.Mutex<core.Board>> needs { native.Raw, sodium.Raw, std.sys.Clock } {
+    std.sync.Shared.new_mutex<core.Board>(core.Board.new(name, machines, gap, native.ticks(), wall_ms()))
+}
+
+/// `name` is what the host is called, and `machines` are those that joined before.
+pub layer Desk.Memory(name: str, machines: core.Machines, gap: u64): Desk needs { native.Raw, sodium.Raw, std.sys.Clock } {
+    let board: std.sync.Shared<std.sync.Mutex<core.Board>> = new_board(name, machines, gap)
+
+    fn machines() -> core.Machines { std.sync.Shared.with_mutex(board) { mut b => b.machines() } }
+    fn set_machines(all: core.Machines) { std.sync.Shared.with_mutex(board) { mut b => b.set_machines(all, native.ticks()) } }
+    fn knows(machine: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.knows(machine) } }
+    fn invite(name: str, card: core.wire.HostCard) -> str fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.invite(name, card, native.ticks())? } }
+    fn hear(key: str, id: Vec<u8>, d: core.Dated) -> core.Sender fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.hear(key, id, d, native.ticks())? } }
+    fn done(from: core.Sender) { std.sync.Shared.with_mutex(board) { mut b => b.done(from) } }
+    fn late() -> std.bytes.Bytes { std.sync.Shared.with_mutex(board) { mut b => b.late(native.ticks()) } }
+    fn count_stranger() -> Option<u64> { std.sync.Shared.with_mutex(board) { mut b => b.count_stranger(native.ticks()) } }
+    fn count_repeat(machine: str) -> Option<u64> { std.sync.Shared.with_mutex(board) { mut b => b.count_repeat(machine, native.ticks()) } }
+
+    fn post(c: core.Challenge) fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.post(c, native.ticks())? } }
+    fn close(id: str) { std.sync.Shared.with_mutex(board) { mut b => b.close(id) } }
+    fn holds(id: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.holds(id) } }
+    fn open(id: str) -> Option<core.Challenge> { std.sync.Shared.with_mutex(board) { mut b => b.open(id, native.ticks()) } }
+    fn waiting() -> Vec<core.Challenge> { std.sync.Shared.with_mutex(board) { mut b => b.waiting(native.ticks()) } }
+    fn see(id: str) { std.sync.Shared.with_mutex(board) { mut b => b.see(id) } }
+    fn is_watched(id: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.is_watched(id, native.ticks()) } }
+    fn news() -> Vec<core.News> { std.sync.Shared.with_mutex(board) { mut b => b.news() } }
+    fn add_news(title: str) { std.sync.Shared.with_mutex(board) { mut b => b.add_news(title, wall()) } }
+    fn around(c: core.Challenge) -> core.Around { std.sync.Shared.with_mutex(board) { mut b => b.around(c, native.ticks()) } }
+    fn settle(id: str, answer: core.Answer) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.settle(id, answer, native.ticks()) } }
+    fn settled(id: str) -> Option<core.Settled> fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.settled(id)? } }
+    fn count(machine: str, what: core.Lookup) fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.count(machine, what, native.ticks())? } }
+    fn covers(machine: str, window: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.covers(machine, window, native.ticks()) } }
+    fn were_ended(machine: str, since: u64) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.were_ended(machine, since) } }
+    fn allow(machine: str, window: str, minutes: u64, answered: u64) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.allow(machine, window, minutes, answered, native.ticks()) } }
+    fn revoke(machine: str) { std.sync.Shared.with_mutex(board) { mut b => b.revoke(machine, native.ticks()) } }
+    fn open_setup(alone: bool) -> str { std.sync.Shared.with_mutex(board) { mut b => b.open_setup(alone, native.ticks()) } }
+    fn setup(code: str) -> Option<core.Setup> { std.sync.Shared.with_mutex(board) { mut b => b.setup(code, native.ticks()) } }
+    fn is_set_up(code: str) -> Option<bool> { std.sync.Shared.with_mutex(board) { mut b => b.is_set_up(code, native.ticks()) } }
+    fn finish_setup(code: str) { std.sync.Shared.with_mutex(board) { mut b => b.finish_setup(code) } }
+    fn close_setup(code: str) { std.sync.Shared.with_mutex(board) { mut b => b.close_setup(code) } }
+}

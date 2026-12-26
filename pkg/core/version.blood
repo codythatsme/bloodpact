@@ -1,0 +1,30 @@
+namespace core
+
+/// This program's version. The first one that knew other machines is 0.2.0.
+pub const VERSION: str = "0.3.0"
+
+/// Where its instructions and new versions are.
+pub const PROJECT: str = "https://github.com/OWNER/vault-approval"
+
+/// What to do about each file of the host's that may be damaged.
+pub const DAMAGED: str = "$PROJECT#if-a-file-is-damaged"
+
+@derive(Copy, Eq, Show)
+pub enum Side { Host, Machine }
+
+/// Which side has the older program, when this machine and its host differ.
+pub fn older_side(host: str) -> Option<Side> { older(VERSION, host) }
+
+priv fn older(machine: str, host: str) -> Option<Side> {
+    if machine == host { return .None }
+    let ours = std.text.split(machine, ".")
+    let theirs = std.text.split(host, ".")
+    for i in 0..3 {
+        let (a, b) = (part(ours, i), part(theirs, i))
+        if a != b { return .Some(if a < b { Side.Machine } else { Side.Host }) }
+    }
+    .None
+}
+
+/// The `i`th number of a version such as "0.2.0". What isn't one counts as 0.
+priv fn part(parts: Vec<str>, i: u64) -> u64 { if i < parts.len() { std.num.parse_u64(parts[i]) ?? 0 } else { 0 } }

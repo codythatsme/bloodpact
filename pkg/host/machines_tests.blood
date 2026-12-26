@@ -1,0 +1,112 @@
+/// The host's own keys and the list of machines on disk, and another machine that talks to a whole host. The rest is in
+/// tests/, with a second implementation of the messages and a real passkey.
+namespace host
+
+/// A folder like a host's, with a wrapping key.
+priv fn made_folder(dir: str) -> core.Settings needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let s = settings(dir, std.os.current_euid() ?? 0)
+    std.sys.Fs.create_dir(s.state)?
+    write("${s.root}/wrapping.key", std.text.repeat("k", 32), 0o600)?
+    s
+}
+
+/// Whether a start finds these keys, or none if `keys` is empty, and lets `n` machines ask.
+priv fn starts_with(s: core.Settings, keys: [u8], n: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
+    let (found, count) = started(s)
+    found == keys.to_vec() && count == n
+}
+
+priv fn started(s: core.Settings) -> (Vec<u8>, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
+    let (ears, mouth, machines) = open_machines(s)
+    let card = if ears is .Some(k) { k.card().bytes() } else { [] }
+    assert (if mouth is .Some(k) { k.card().bytes() } else { [] }) == card
+    if move ears is .Some(k) { core.wire.HostKeys.close(move k) }
+    if move mouth is .Some(k) { core.wire.HostKeys.close(move k) }
+    (card, machines.all.len())
+}
+
+test "the host keeps its keys, and never replaces what it can't read" {
+    provide { std.sys.Host, sodium.Raw } {
+        sodium.start()
+        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        defer std.r#test.TempDir.close(move dir)?
+        let s = made_folder(dir.path())?
+        let (list, sealed) = ("${s.state}/machines.json", "${s.state}/host.sealed")
+        let (first, none) = started(s)
+        assert first.len() == 64 && none == 0 && starts_with(s, first, 0) && !std.sys.Fs.exists(list)?
+        assert std.sys.Fs.stat(sealed)?.mode & 0o777 == 0o600
+
+        let all = core.Machines.new()
+        all.add(core.Machine { name: "Linux box", key: core.url64(sodium.random(32)) }, 1)?
+        save_machines(s.state, all)?
+        assert std.sys.Fs.stat(list)?.mode & 0o777 == 0o600 && starts_with(s, first, 1)
+        for path in [list.clone(), sealed.clone(), "${s.root}/wrapping.key"] {
+            let good = std.sys.Fs.read(path)?
+            std.sys.write_text(path, "damaged")?
+            assert starts_with(s, [], 0) && std.sys.Fs.read_text(path)? == "damaged"
+            std.sys.Fs.write(path, good)?
+            assert starts_with(s, first, 1)
+        }
+        // Without the key that seals them no new ones can be made, so the machines aren't forgotten either.
+        let keys = std.sys.Fs.read(sealed)?
+        std.sys.Fs.remove(sealed)?
+        std.sys.write_text("${s.root}/wrapping.key", "short")?
+        assert starts_with(s, [], 0) && read_machines(s.state)?.all.len() == 1 && !std.sys.Fs.exists(sealed)?
+        std.sys.write_text("${s.root}/wrapping.key", std.text.repeat("k", 32))?
+        let (second, left) = started(s)
+        assert second.len() == 64 && second != first && left == 0 && read_machines(s.state)?.all.is_empty() && std.sys.Fs.read(sealed)? != keys
+    }
+}
+
+test "questions that never finish leave room for those of others" {
+    provide { std.sys.Host, sodium.Raw, native.Raw } {
+        let (server, handle) = http.BoundServer.bind(web_settings(0))?
+        defer server.close()
+        provide { Lines.Live(move handle) } {
+            for i in 0..ARRIVING_EACH { assert Lines.expect(i, "100.64.0.9") }
+            assert !Lines.expect(1000, "100.64.0.9") && Lines.expect(1001, "100.64.0.8")
+            for i in ARRIVING_EACH + 1..ARRIVING_MOST { assert Lines.expect(2000 + i, "") }
+            assert !Lines.expect(3000, "") && !Lines.expect(3001, "100.64.0.7")
+            Lines.close(3)
+            assert Lines.expect(3002, "100.64.0.9") && !Lines.expect(3003, "")
+        }
+    }
+}
+
+/// One question over HTTP: the status, and the answer once it is open. `late` is answered by asking again.
+priv fn question(home: str, me: sodium.SigningKey, card: core.wire.HostCard, mut clock: core.HostClock, request: str) -> (u64, str) needs { Real, std.sys.Clock, sodium.Raw } fails { std.sys.IoError } {
+    for _ in 0..2 {
+        let (sealed, waiting) = core.wire.ask(clock.date(request, wall_ms()), me, card) catch { _ => fail std.sys.io(.Invalid, "ask") }
+        defer core.wire.Waiting.close(move waiting)
+        let got = native.curl.fetch(native.curl.Request { method: "POST", url: "$home/v1/ask", body: sealed }) catch { native.curl.Failed { detail, .. } => fail std.sys.io(.Invalid, detail) }
+        if got.code != 200 { return (got.code, std.text.from_utf8_lossy(got.body)) }
+        let told = core.wire.receive(got.body, waiting, card) catch { _ => fail std.sys.io(.Invalid, "receive") }
+        defer sodium.Secret.close(move told)
+        let .Some(right) = core.HostClock.from_answer(told.view(), wall_ms()) else { return (200, std.text.from_utf8_lossy(told.view()).trim()) }
+        clock = right
+    }
+    (200, "late twice")
+}
+
+/// Another machine, which joined before the host started. Its key is made from `seed`.
+priv fn exercise_machine(s: core.Settings, home: str, seed: [u8]) needs { Real, std.sys.Clock, sodium.Raw } fails { std.sys.IoError } {
+    let me = sodium.SigningKey.from_seed(seed) catch { _ => fail std.sys.io(.Invalid, "seed") }
+    defer sodium.SigningKey.close(move me)
+    let got = native.curl.fetch(native.curl.Request { method: "GET", url: "$home/v1/host" }) catch { _ => fail std.sys.io(.Invalid, "host") }
+    assert got.code == 200 && got.body.len() == 64
+    let card = core.wire.HostCard { sign: got.body.view_of()[..32].to_vec(), seal: got.body.view_of()[32..].to_vec() }
+    let clock = core.HostClock.new()
+    assert question(home, me, card, mut clock, "{\"action\":\"status\"}")? == (200, "{\"status\":\"ready\",\"version\":\"${core.VERSION}\"}") && clock != core.HostClock.new()
+    assert question(home, me, card, mut clock, "{\"action\":\"username\",\"title\":\"Demo\"}")? == (200, "{\"status\":\"username\",\"username\":\"someone\"}")
+    for action in ["invite", "machines", "remove", "enroll", "pair"] { assert question(home, me, card, mut clock, "{\"action\":\"$action\"}")? == (200, "{\"status\":\"host_only\"}") }
+    assert web("$home/v1/ask", "", "noise")? == (401, "") && web("$home/v1/ask", home, "noise")? == (401, "") && web("$home/v1/host", home, "")?.0 == 403
+
+    // The owner sees when it was last there, and takes it off the list. Nothing is there to ring anyone.
+    let listed = ask(s, "{\"action\":\"machines\"}")?
+    assert listed.starts_with("{\"status\":\"machines\",\"machines\":[{\"name\":\"Linux box\",\"added\":1,\"used\":") && !listed.contains("\"used\":0")
+    assert ask(s, "{\"action\":\"remove\",\"name\":\"linux-BOX\"}")? == "{\"status\":\"removed\",\"name\":\"Linux box\"}\n" && question(home, me, card, mut clock, "{\"action\":\"status\"}")? == (401, "")
+    let invited = ask(s, "{\"action\":\"invite\",\"name\":\"Linux box\"}")?
+    let code = invited[std.bytes.find(invited, 0, invited.len(), "\"code\":\"") + 8..invited.len() - 3].clone()
+    let (_, same) = core.wire.trust(code, got.body) catch { _ => fail std.sys.io(.Invalid, "code") }
+    assert invited.contains("\"address\":\"$home\"") && same.bytes() == got.body && question(home, me, card, mut clock, "{\"action\":\"join\",\"secret\":\"x\"}")? == (200, "{\"status\":\"no_invite\"}")
+}

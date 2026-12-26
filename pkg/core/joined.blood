@@ -1,0 +1,144 @@
+/// What a machine keeps in its own folder: which host it belongs to, and what it knows of that host's clock.
+namespace core
+
+// ---- host.json, and the same file under another name while a join isn't done yet
+
+/// A machine's side of a join. Close it on every path.
+pub linear struct Joined {
+    /// The host's address.
+    pub site: Origin
+    /// What the host calls this machine. Empty until it let the machine in.
+    pub name: str
+    pub host: wire.HostCard
+    /// While a join isn't done, a hash of its code. After that it is empty.
+    pub code: str
+    /// What this machine's signing key is made from.
+    priv seed: sodium.Secret
+}
+
+/// The start of a join, with a new key. Save it before asking, so that asking again is asking with the same key.
+pub fn Joined.new(site: Origin, host: wire.HostCard, code: str) -> Joined needs { sodium.Raw } {
+    Joined { site: site.clone(), name: "", host: host.clone(), code: wire.code_id(code), seed: sodium.Secret.random(32) }
+}
+
+pub fn Joined.close(move j: Joined) needs { sodium.Raw } {
+    let Joined { seed, .. } = move j
+    sodium.Secret.close(move seed)
+}
+
+/// The key that this machine signs its questions with. Close it on every path.
+pub fn Joined.signing_key(j: Joined) -> sodium.SigningKey needs { sodium.Raw } fails { Failure } {
+    sodium.SigningKey.from_seed(j.seed.view()) catch { _ => fail .Unavailable }
+}
+
+/// Whether this is the join with this code of the host at `site` with the keys in `host`. Its key isn't for any other: the
+/// eight characters are safe to compare because nobody has long to look for a key with the same ones.
+pub fn Joined.is_with(j: Joined, site: Origin, host: wire.HostCard, code: str) -> bool needs { sodium.Raw } {
+    j.site == site && j.host.bytes() == host.bytes() && j.code == wire.code_id(code)
+}
+
+/// `Unavailable` for anything that isn't exactly what `write` makes.
+pub fn Joined.read(file: [u8]) -> Joined needs { sodium.Raw } fails { Failure } {
+    try {
+        let c = whole(file)?
+        let address = c.field("address")?.as_str()?
+        let name = c.field("name")?.as_str()?
+        let keys = c.field("host")?
+        let code = named(c, "code")?
+        let .Some(site) = host_address(address) else { fail Failure.Unavailable }
+        let .Some(sign) = key_bytes(keys.field("sign")?.as_str()?) else { fail Failure.Unavailable }
+        let .Some(seal) = key_bytes(keys.field("seal")?.as_str()?) else { fail Failure.Unavailable }
+        if c.field("v")?.as_u64()? != 1 || (!name.is_empty() && !is_name(name)) { fail Failure.Unavailable }
+        let text = c.field("seed")?.as_str()?
+        let seed = key_bytes(text)
+        std.text.zeroize(mut text)
+        let .Some(bytes) = move seed else { fail Failure.Unavailable }
+        Joined { site, name, host: wire.HostCard { sign, seal }, code, seed: sodium.Secret.take(mut bytes) }
+    } catch { _ => fail Failure.Unavailable }
+}
+
+/// Wipe it once it is saved, for its owner only.
+pub fn Joined.write(j: Joined) -> std.bytes.Bytes {
+    let seed = url64(j.seed.view())
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_object()
+    w.field_u64("v", 1)
+    w.field_str("address", j.site.text())
+    w.field_str("name", j.name)
+    w.key("host")
+    w.begin_object()
+    w.field_str("sign", url64(j.host.sign))
+    w.field_str("seal", url64(j.host.seal))
+    w.end_object()
+    if !j.code.is_empty() { w.field_str("code", j.code) }
+    w.field_str("seed", seed)
+    w.end_object()
+    std.text.zeroize(mut seed)
+    w.finish_bytes()
+}
+
+/// Where a host is, from what a person typed or pasted: `https://` and a name, with a port if it has one, but no path.
+/// Without encryption only on this computer itself.
+pub fn host_address(typed: str) -> Option<Origin> {
+    let .Some(o) = Origin.read(typed) else { return .None }
+    if !o.secure && o.host != "localhost" { return .None }
+    let from = if typed.contains("://") { std.bytes.find(typed, 0, typed.len(), "://") + 3 } else { 0 }
+    for i in from..typed.len() { if has_byte("/?#", typed.byte(i)) { return if i + 1 == typed.len() && typed.byte(i) == '/' { .Some(o) } else { .None } } }
+    .Some(o)
+}
+
+// ---- clock.json
+
+/// What a machine knows of its host from the last answer that was `late`. It is only there to save a second round trip.
+@derive(Eq, Show)
+pub struct HostClock {
+    /// The id the host made when it started, or empty if it isn't known.
+    priv start: str
+    /// How many milliseconds the host's clock is ahead of ours.
+    priv ahead: i64
+}
+@derive(std.Json)
+priv struct ClockFile { v: u64, start: str, ahead: i64 }
+
+/// About 30,000 years. More than that, or less, is a mistake.
+priv const TIME_MOST: u64 = 1_000_000_000_000_000
+
+pub fn HostClock.new() -> HostClock { HostClock { start: "", ahead: 0 } }
+
+/// A damaged file is the same as none: the host will say what is right.
+pub fn HostClock.read(file: [u8]) -> HostClock {
+    let .Ok(c) = try std.json.decode_bytes<ClockFile>(file) else { return HostClock.new() }
+    let most = TIME_MOST.to_i64()
+    if c.v != 1 || !is_start(c.start) || c.ahead > most || c.ahead < 0 - most { return HostClock.new() }
+    HostClock { start: c.start.clone(), ahead: c.ahead }
+}
+
+pub fn HostClock.write(c: HostClock) -> str { std.json.encode(ClockFile { v: 1, start: c.start.clone(), ahead: c.ahead }) }
+
+/// What to put in a question: `request`, which is what the host's own agents send over its socket, with the time.
+/// `wall` is ours, in milliseconds since 1970. Wipe the result after use, because a request can hold a new password.
+pub fn HostClock.date(c: HostClock, request: str, wall: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(request.len() + 128)
+    out.push_str("{\"at\":")
+    out.push_u64(std.num.max(std.num.min(wall, TIME_MOST).to_i64() + c.ahead, 0).to_u64())
+    out.push_str(",\"start\":\"${c.start}\",\"ask\":")
+    out.push_str(request)
+    out.push_byte('}')
+    out
+}
+
+/// If the host answered `late`: what to ask again with, once, and to save. `wall` is our time now.
+pub fn HostClock.from_answer(answer: [u8], wall: u64) -> Option<HostClock> {
+    let .Ok(l) = try std.json.decode_bytes<LateAnswer>(answer) else { return .None }
+    if l.status != "late" || !is_start(l.start) { return .None }
+    .Some(HostClock { start: l.start.clone(), ahead: std.num.min(l.at, TIME_MOST).to_i64() - std.num.min(wall, TIME_MOST).to_i64() })
+}
+
+@derive(std.Json)
+priv struct LateAnswer { status: str, at: u64, start: str }
+
+/// The answer to a question with another time or another start of the host in it: the right ones.
+priv fn late_answer(at: u64, start: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(std.json.encode(LateAnswer { status: "late", at, start: start.clone() }))) }
+
+/// What `code` makes.
+priv fn is_start(s: str) -> bool { s.len() == 32 && is_made_of(s, "") }

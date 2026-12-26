@@ -1,0 +1,145 @@
+/// What a request may look like, and one real exchange. tests/net.mjs tries the rest against real sites, among them
+/// certificates, timeouts, sizes and what a site can do wrong.
+namespace native.curl
+
+priv fn ask(url: str) -> Request { Request { method: "GET", url: url.clone() } }
+
+priv fn with_header(name: str, value: [u8]) -> Request {
+    Request { method: "GET", url: "http://127.0.0.1/", headers: [Header { name: name.clone(), value: value.to_vec() }] }
+}
+
+priv fn is_refused(r: Request) -> bool { (try check(r)) is .Err(_) }
+
+test "a URL is a plain site and a path" {
+    for url in ["http://127.0.0.1:8123/api?x=1", "https://example.com", "https://Example.com:443?q=[1]{a}'", "http://a-b.c/@~!$&'()*+,;="] {
+        assert !is_refused(ask(url))
+    }
+    for url in ["", "example.com", "HTTPS://example.com", "file:///etc/passwd", "ftp://example.com/", "https://me:pw@example.com/", "https://me@example.com",
+        "https://[::1]/", "https://a_b.com/", "https://a%2eb/", "https://a,b/", "http://a/ b", "http://a/\r\nX: 1", "http://a/\u{e9}", "http://a/#x", "http://a/\\", "http://a/\u{7f}"] {
+        assert is_refused(ask(url))
+    }
+}
+
+test "only the usual methods" {
+    for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] { assert !is_refused(Request { method: m.clone(), url: "http://a/" }) }
+    for m in ["", "get", "HEAD", "CONNECT", "TRACE", "GET /x HTTP/1.1\r\nX: 1"] { assert is_refused(Request { method: m.clone(), url: "http://a/" }) }
+}
+
+test "a header can't end early, add another or change where the request goes" {
+    assert !is_refused(with_header("X-Key", "a: b;\tc")) && !is_refused(with_header("x_key", "")) && !is_refused(with_header("X-High", [0x80u8, 0xff]))
+    for name in ["", "X Y", "X:", "X\r\nY", "Host", "HOST", "Content-Length", "transfer-encoding", "Connection", "TE", "Expect", "Proxy-Authorization", "@/etc/passwd"] {
+        assert is_refused(with_header(name, "x"))
+    }
+    for value in ["a\r\nX: 1", "a\nb", "a\u{0}b", "\u{7f}"] { assert is_refused(with_header("X-Key", value)) }
+    let long: Vec<u8> = Vec.filled(65531, 'x')
+    assert !is_refused(with_header("X-Key", long))
+    long.push('x')
+    assert is_refused(with_header("X-Key", long))
+}
+
+test "a pin is a whole SHA-256" {
+    for n in [0u64, 31, 33] { assert is_refused(Request { method: "GET", url: "https://a/", pin: .Some(Vec.filled(n, 0u8)) }) }
+}
+
+test "an answer's headers keep their order and repeats" {
+    let all = fields("HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Path=/\r\nX-Empty:\r\nnot a header\r\nSET-COOKIE:  b=\"x: y\" \t\r\n\r\n")
+    assert [h.name.clone() for h in all] == ["set-cookie", "x-empty", "set-cookie"]
+    assert all[0].value == b"a=1; Path=/".to_vec() && all[1].value.is_empty() && all[2].value == b"b=\"x: y\"".to_vec()
+    assert fields("").is_empty() && fields("HTTP/1.1 200 OK").is_empty()
+}
+
+/// Answers one connection with `answer` and gives back what it was sent.
+priv fn serve(listener: std.os.Fd, answer: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(got).contains("made-up body") {
+        if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { break }
+    }
+    std.sys.Net.send(fd, answer)?
+    std.text.from_utf8_lossy(got)
+}
+
+test "a request arrives exactly as given, and the answer comes back" {
+    provide { Raw, std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let r = Request {
+            method: "POST"
+            url: "http://127.0.0.1:$port/a/../b//c?q=[1-3]{a}%0d"
+            headers: [Header { name: "X-Key", value: b"made-up; secret".to_vec() }, Header { name: "X-Empty", value: [] }]
+            body: b"made-up body".to_vec()
+        }
+        let (a, got) = scope {
+            let site = fork { serve(listener, "HTTP/1.1 418 No\r\nX-A: 1\r\nContent-Length: 4\r\n\r\nfine")? }
+            let a = try fetch(r)
+            let got = site.join()
+            (move a, move got)
+        }
+        assert got? == "POST /a/../b//c?q=[1-3]{a}%0d HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\nX-Key: made-up; secret\r\nX-Empty:\r\nUser-Agent: vault-approval\r\nContent-Length: 12\r\n\r\nmade-up body"
+        let a = (move a)?
+        assert a.code == 418 && a.body == b"fine".to_vec() && a.headers[0].name == "x-a"
+    }
+}
+
+test "cancelling lets go of a site that never answers" {
+    provide { Raw, std.sys.Host, std.tasks.PoolTasks } {
+        // Nobody accepts, so the connection is made and nothing comes back.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let r = ask("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/")
+        let from = std.sys.Clock.now()
+        let stopped = try { with_timeout(std.time.millis(200)) { fetch(r)? }; false } catch {
+            std.tasks.Timeout { .. } => true
+            Failed { why, .. } => why == .SendFailed
+        }
+        assert stopped && std.sys.Clock.now() - from < 4_000_000_000
+    }
+}
+
+test "a request ends soon after it's no longer wanted" {
+    provide { Raw, std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let r = ask("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/")
+        let from = std.sys.Clock.now()
+        let ended = try fetch_while(r, { => std.sys.Clock.now() - from < 1_000_000_000 })
+        let took = std.sys.Clock.now() - from
+        assert ended is .Err(Failed { why: .SendFailed, .. }) && took > 1_000_000_000 && took < 4_000_000_000
+    }
+}
+
+priv fn is_fine(url: str) -> bool needs { Raw, std.sys.Poll } {
+    (try fetch(Request { method: "GET", url: url.clone(), total_ms: 10000 })) is .Ok(_)
+}
+
+/// Answers nobody until all `n` have asked. An answer that comes before the question ends that connection too soon.
+priv fn serve_together(listener: std.os.Fd, n: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let callers = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move callers) { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..n { callers.push_linear(std.sys.Net.accept(listener)?) }
+    for i in 0..n {
+        let got = std.bytes.Bytes.new()
+        while !got.view_of().ends_with("\r\n\r\n") { if std.sys.Net.recv_upto(callers[i], mut got, 4096)? == 0 { break } }
+    }
+    for i in 0..n { std.sys.Net.send(callers[i], "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")? }
+}
+
+test "a waiting request doesn't hold up other tasks" {
+    provide { Raw, std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        let n = std.tasks.Tasks.width() * 3
+        let good = std.sync.Atomic.new(0u64)
+        scope {
+            let site = fork { serve_together(listener, n)? }
+            let callers = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for _ in 0..n { callers.push_linear(fork { good.fetch_add(if is_fine(url) { 1 } else { 0 }, .SeqCst) }) }
+            Vec.drain_with(move callers) { move c => let _ = std.tasks.Task.join(move c) }
+            let _ = site.join()
+        }
+        assert good.load(.SeqCst) == n
+    }
+}

@@ -1,0 +1,131 @@
+/// The command line.
+namespace app
+
+/// Use logins from the owner's 1Password after a yes on their phone, without seeing them.
+@derive(cli.Command)
+@cli.Command(name: "vault-approval")
+pub enum Command {
+    @cli.Command(help: "check the host without touching 1Password")
+    Status
+    @cli.Command(help: "show the titles in the vault; no approval needed, no secrets shown")
+    List {
+        @cli.Command(positional: true, value_name: "WORD", help: "only titles or websites containing every word")
+        words: Vec<str>
+    }
+    @cli.Command(help: "print a login's username; no approval needed")
+    Username {
+        @cli.Command(last_wins: true, help: "exact item title")
+        title: str
+    }
+    @cli.Command(help: "ask for a harmless approval, to see if the phone rings")
+    Test
+    @cli.Command(help: "end every 15-minute window now; on a machine, only its own")
+    Revoke
+    @cli.Command(help: "save a new login; password on standard input")
+    Create(CreateArgs)
+    @cli.Command(help: "put a secret into a command or the clipboard\n\nGive one field to a command's standard input, several to its environment, or one to the clipboard. The value is never printed.")
+    Give(GiveArgs)
+    @cli.Command(help: "send a request with a login filled in by the host\n\nWrite {{username}}, {{password}}, {{credential}}, {{otp}} or {{basic}} in a header or the body. The host fills them in and sends the request only to a website saved on that login.")
+    Use(UseArgs)
+    @cli.Command(help: "print the instructions for agents")
+    Skill {
+        @cli.Command(help: "instead, write a short skill file for the agents on this computer that says to run this")
+        install: bool
+    }
+    @cli.Command(help: "make this computer a machine of a host, with the command that 'invite' printed there")
+    Join {
+        @cli.Command(positional: true, value_name: "ADDRESS", help: "the host's https:// address")
+        address: str
+        @cli.Command(last_wins: true, help: "the code from 'invite'; without it you are asked for it")
+        code: Option<str>
+    }
+    @cli.Command(help: "undo 'join': tell the host, and delete this computer's key")
+    Leave
+    @cli.Command(help: "on the host: let another computer join, within 10 minutes")
+    Invite {
+        @cli.Command(positional: true, value_name: "NAME", help: "what to call it, such as \"Linux box\"")
+        name: str
+    }
+    @cli.Command(help: "on the host: show which computers have joined")
+    Machines
+    @cli.Command(help: "on the host: stop a computer from asking")
+    Remove {
+        @cli.Command(positional: true, value_name: "NAME", help: "its name, as 'machines' shows it")
+        name: str
+    }
+    @cli.Command(help: "on the host: let a phone approve; shows a code to type on it (needs sudo)")
+    Enroll {
+        @cli.Command(help: "for a lost phone: the new one takes the place of every phone that can approve now")
+        replace: bool
+    }
+    @cli.Command(help: "on the host: connect a 1Password vault, or another one; service account token on standard input (needs sudo)")
+    Pair
+    @cli.Command(help: "make this Mac the host, change, update or remove it")
+    Host(HostCommand)
+}
+
+@derive(cli.Command)
+pub enum HostCommand {
+    @cli.Command(help: "make this Mac the host, or carry on, check, repair, change or update it (needs sudo)\n\nRun it again whenever something is odd: it does what is missing and leaves alone what is fine.")
+    Setup {
+        @cli.Command(last_wins: true, value_name: "FILE", help: "take the settings in this JSON file: origin, name, port, pins or notify; null removes one")
+        change: Option<str>
+    }
+    @cli.Command(help: "return to the version before the last update (needs sudo)")
+    GoBack
+    @cli.Command(help: "remove the service, its user and all it stored (needs sudo)")
+    Uninstall
+    @cli.Command(help: "run the service; this is what launchd starts")
+    Serve
+    @cli.Command(help: "say whether the service's files can be opened; run it as the service's user")
+    Check
+}
+
+@derive(cli.Command)
+pub struct CreateArgs {
+    @cli.Command(last_wins: true)
+    title: str
+    @cli.Command(last_wins: true)
+    website: str
+    @cli.Command(last_wins: true)
+    username: str
+}
+
+@derive(cli.Command)
+pub struct GiveArgs {
+    @cli.Command(last_wins: true, help: "exact item title")
+    title: str
+    @cli.Command(last_wins: true, long: "for", value_name: "WHY", help: "what it's for, shown to the owner")
+    purpose: str
+    @cli.Command(last_wins: true, help: "username, password, credential, otp or a field's label (default: password)")
+    field: Option<str>
+    @cli.Command(value_name: "NAME=FIELD", help: "put FIELD in the command's environment as NAME; can be repeated")
+    env: Vec<str>
+    @cli.Command(help: "for pasting into a browser or app; cleared after 60 seconds")
+    clipboard: bool
+    @cli.Command(positional: true, value_name: "-- COMMAND", help: "the command to run; without --env the value arrives on its standard input")
+    command: Vec<cli.RawOperand>
+}
+
+@derive(cli.Command)
+pub struct UseArgs {
+    @cli.Command(last_wins: true, help: "exact item title")
+    title: str
+    @cli.Command(last_wins: true)
+    url: str
+    @cli.Command(last_wins: true, short: "X", help: "default: GET, or POST with a body")
+    method: Option<str>
+    @cli.Command(short: "H", value_name: "NAME: VALUE", help: "can be repeated")
+    header: Vec<str>
+    @cli.Command(last_wins: true, short: "d", help: "request body, or @file")
+    data: Option<str>
+    @cli.Command(last_wins: true, short: "o", help: "write the reply to a file")
+    output: Option<str>
+    @cli.Command(short: "i", help: "print the status and headers to standard error")
+    include: bool
+}
+
+/// An option given as nothing, such as `--field ""`, counts as not given.
+priv fn filled(option: Option<str>) -> Option<str> {
+    if option is .Some(text) && !text.is_empty() { .Some(text.clone()) } else { .None }
+}

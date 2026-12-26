@@ -1,0 +1,86 @@
+/// vectors/files holds files that another program wrote with Apple's own libraries, with made-up values. Run these from the
+/// workspace root.
+namespace core
+
+priv const FILES: str = "pkg/core/vectors/files"
+priv const GOOD: str = r#"{"uid": 501, "origin": "https://mini.example.ts.net:17790", "port": 7790, "pins": {"router.home:443": "cc0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"}, "later": 1}"#
+
+priv fn is_config(s: str) -> bool { (try Config.read(std.bytes.of_str(s))) is .Ok(_) }
+
+test "config.json, also with settings that this version doesn't know" {
+    let c = Config.read(std.bytes.of_str(GOOD))?
+    assert c.uid == 501 && c.port == 7790 && c.site.site() == "mini.example.ts.net:17790"
+    let .Some(pinned) = Origin.read("https://router.home/x") else { assert false; return }
+    let .Some(plain_site) = Origin.read("http://router.home/x") else { assert false; return }
+    assert c.pin(pinned) is .Some(h) && h.len() == 32 && h[0] == 0xcc && c.pin(plain_site) is .None
+    // What the host is called came later, so a file without it is as good as before.
+    assert c.name == "Mac" && Config.read(std.bytes.of_str(GOOD.replace("\"later\": 1", "\"name\": \"Ann’s Mac\"")))?.name == "Ann’s Mac"
+    for name in ["", " x", "...", "a\\nb", std.text.repeat("x", 31)] { assert !is_config(GOOD.replace("\"later\": 1", "\"name\": \"$name\"")) }
+    assert is_config(GOOD.replace("https://mini.example.ts.net:17790", "http://localhost:8080"))
+    for (from, to) in [("501", "500"), ("501", "-1"), ("https://mini", "http://mini"), (":17790", ":17790/"), ("mini.example", "Mini.example"), ("7790,", "80,"), ("7790,", "70000,"), ("cc0123", "CC0123"), ("cc0123", "0123"), ("router.home:443", "router.home"), ("router.home:443", "https://router.home:443"), ("\"pins\"", "\"pin\""), ("}, ", ", ")] {
+        assert GOOD.contains(from) && !is_config(GOOD.replace(from, to))
+    }
+}
+
+test "an account that another program sealed opens, and every changed byte is refused" {
+    provide { std.sys.Host, sodium.Raw } {
+        let raw = std.sys.Fs.read("$FILES/wrapping.key")?
+        let key = sodium.Secret.take(mut raw)
+        defer sodium.Secret.close(move key)
+        let file = std.sys.Fs.read("$FILES/account.sealed")?
+        let a = Account.open(file, key)?
+        defer Account.close(move a)
+        assert a.vault == "ffffffffffffffffffffffffff" && a.token.view() == std.sys.Fs.read("$FILES/token.txt")?.view_of()
+        for i in 0..file.len() {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ 1
+            assert refused(bad, key) is .Some(.Unavailable)
+        }
+        assert refused([], key) is .Some(.Unavailable)
+        // Sealed by us, it is the same kind of file.
+        let ours = Account.seal("abcdefghijklmnopqrstuvwxy9", "ops_${std.text.repeat("x", 60)}", key)?
+        let b = Account.open(ours, key)?
+        defer Account.close(move b)
+        assert b.vault == "abcdefghijklmnopqrstuvwxy9" && b.token.view().len() == 64
+        assert ours.len() == 12 + 16 + std.text.repeat("x", 120).len() - 120 + r#"{"id":"abcdefghijklmnopqrstuvwxy9","token":""}"#.len() + 64
+        // The right key, but not what belongs inside.
+        for inside in ["", "[]", "{\"id\":\"abcdefghijklmnopqrstuvwxy9\"}", "{\"id\":\"short\",\"token\":\"ops_${std.text.repeat("x", 60)}\"}", "{\"id\":\"abcdefghijklmnopqrstuvwxy9\",\"token\":\"ops_x\"}"] {
+            assert refused(sodium.lock(inside, "", key)?, key) is .Some(.Unavailable)
+        }
+        let short: Vec<u8> = Vec.filled(31, 1u8)
+        let bad_key = sodium.Secret.take(mut short)
+        defer sodium.Secret.close(move bad_key)
+        assert (try Account.seal("abcdefghijklmnopqrstuvwxy9", "x", bad_key)) is .Err(.Unavailable)
+    }
+}
+priv fn refused(file: Vec<u8>, key: sodium.Secret) -> Option<Failure> needs { sodium.Raw } {
+    match move (try Account.open(file, key)) { .Ok(a) => { Account.close(move a); .None }, .Err(f) => .Some(f) }
+}
+
+test "what a token looks like" {
+    let x = std.text.repeat("x", 60)
+    assert is_token("ops_$x") && is_token("ops_${x}_.-9A") && is_token("ops_${std.text.repeat("x", 16000)}")
+    for bad in ["", "ops_", "ops_${x[1..]}", "opsx$x", "ops_$x ", "ops_$x\n", "ops_${std.text.repeat("x", 16001)}"] { assert !is_token(bad) }
+}
+
+test "passkeys that another program saved open, and come back the same" {
+    provide { std.sys.Host, p256.Raw } {
+        let file = std.sys.Fs.read_text("$FILES/passkeys.json")?
+        let all = read_passkeys(file)?
+        assert all.len() == 3 && all[0].id == "id-_0" && all[2].added == 1766000002 && all[1].key.len() == 64
+        let ours = write_passkeys(all)
+        // That program didn't keep the names in one order, so only the first entry can be compared as it is.
+        assert ours.starts_with(std.text.split(file, "},")[0]) && ours.contains("\\/") && !ours.replace("\\/", "").contains("/")
+        assert write_passkeys(read_passkeys(ours)?) == ours
+        assert read_passkeys("[]")?.is_empty() && write_passkeys([]) == "[]"
+    }
+}
+
+test "damaged passkeys are unavailable, never none" {
+    provide { std.sys.Host, p256.Raw } {
+        let file = std.sys.Fs.read_text("$FILES/passkeys.json")?
+        for bad in ["", "{}", "null", "[{}]", file[..file.len() - 1].clone(), "$file]", file.replace("BMfq", "BMfr"), file.replace("BMfq", "AMfq"), file.replace("\"id-_0\"", "\"\""), file.replace("\"id-_0\"", "0"), file.replace("b6w=", "b6w"), file.replace("1766000000", "\"x\"")] {
+            assert (try read_passkeys(bad)) is .Err(.Unavailable)
+        }
+    }
+}

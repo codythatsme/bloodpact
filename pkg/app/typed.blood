@@ -1,0 +1,124 @@
+/// Secrets that a person types or pipes in.
+namespace app
+
+/// A secret typed without showing it, or everything on standard input without its last line end. It may be empty.
+priv fn read_hidden(prompt: str, longest: u64) -> std.bytes.Bytes needs { std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let bytes = try {
+        if std.sys.Stdio.is_tty(0) {
+            // Puts the terminal back even if a signal ends us while it isn't echoing.
+            let _ = try std.os.ExitCleanup.register(2, "", 0, 0)
+            defer { let _ = std.os.ExitCleanup.clear() }
+            std.sys.Tty.prompt_no_echo(prompt, longest)?
+        } else { std.sys.Stdio.read_all_bytes(longest + 2)? }
+    } catch {
+        std.sys.IoError { kind, path } => match kind {
+            .Other { code } if code == std.os.EINTR => fail Refused { message: "Cancelled." },
+            .UnexpectedEof => fail Refused { message: "Cancelled." },
+            .Invalid => fail Refused { message: "That's longer than $longest bytes. Nothing was saved." },
+            _ => fail std.sys.io(kind, path),
+        },
+    }
+    errdefer bytes.zeroize()
+    if bytes.view_of().ends_with("\n") { bytes.truncate_zeroize(bytes.len() - 1) }
+    if bytes.view_of().ends_with("\r") { bytes.truncate_zeroize(bytes.len() - 1) }
+    if bytes.len() > longest { fail Refused { message: "That's longer than $longest bytes. Nothing was saved." } }
+    bytes
+}
+
+priv fn read_secret(prompt: str, longest: u64) -> std.bytes.Bytes needs { std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let bytes = read_hidden(prompt, longest)?
+    if bytes.is_empty() { fail Refused { message: "Nothing was typed or piped in, so nothing was saved." } }
+    bytes
+}
+
+@derive(std.Json)
+priv struct CreateRequest { action: str = "create", title: str, website: str, username: str, password: str }
+
+pub fn create(h: Here, new: CreateArgs) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let typed = read_secret("Password: ", 2048)?
+    defer typed.zeroize()
+    let password = typed.to_str() ?? { fail Refused { message: "That password isn't ordinary text (UTF-8). Nothing was saved." } }
+    // The prompt takes Ctrl-U and arrow keys as part of the password, which nobody means.
+    for c in password.chars() {
+        if c < ' ' || (c >= 0x7f && c < 0xa0) {
+            fail Refused { message: "That password has a control character in it, such as an arrow key, Ctrl-U or a line break. Nothing was saved." }
+        }
+    }
+    std.sys.Stdio.eprintln(WAITING)
+    report(ask(h, std.json.encode(CreateRequest { title: new.title.clone(), website: new.website.clone(), username: new.username.clone(), password }))?)?
+}
+
+@derive(std.Json)
+priv struct PairRequest { action: str = "pair", token: str }
+
+/// Where 1Password lets people make a service account, and where it lists them.
+priv const MAKE_ACCOUNT: str = "https://start.1password.com/developer-tools/infrastructure-secrets/serviceaccount/"
+priv const ACCOUNTS: str = "https://start.1password.com/developer-tools/active"
+
+priv const TOKEN_STEPS: str = "1. On 1password.com, make a vault and call it Agents, unless you have it already.
+2. Open this page and make a service account, which is a key to that vault only:
+
+       $MAKE_ACCOUNT
+
+       Name            Vault Approval
+       Create vaults   no
+       Vaults          only Agents. Click the gear beside it, and allow reading.
+                       Allow writing too, if agents may save new logins.
+                       This can't be changed later.
+       Environments    none
+
+   If the page has moved: Developer > Directory > Other > Create a Service Account.
+3. Quit your agents, then copy the token. Whoever gets it can read that whole vault without your phone. If you keep it in
+   1Password, never put it in Agents.
+"
+
+/// Gives the host the token it reads the vault with. The host saves it only if it opens exactly one vault, and only then
+/// forgets the one it had. A person who pasted the wrong thing is asked again, because 1Password shows a token only once.
+pub fn pair(h: Here) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    // The host checks this again. Here it saves fetching a token for nothing.
+    if std.os.current_euid() != .Some(h.settings.root_uid) { fail Refused { message: "needs_root\nRun it again with sudo." } }
+    let had_one = !(ask(h, plain("status"))?.status == "unpaired")
+    let person = std.sys.Stdio.is_tty(0)
+    if person { std.sys.Stdio.eprintln(TOKEN_STEPS) }
+    loop {
+        let (code, wrong) = pair_once(h)?
+        if wrong.is_empty() {
+            if code == 0 && person { empty_clipboard(h) }
+            if code == 0 && had_one { std.sys.Stdio.eprintln("Now revoke the service account that was here before: $ACCOUNTS") }
+            return code
+        }
+        std.sys.Stdio.eprintln("$wrong Nothing was saved.")
+        if !person { return 1 }
+        std.sys.Stdio.eprintln("")
+    }
+}
+
+/// Every program of the person's can read the clipboard, and the token opens the vault without the phone.
+priv fn empty_clipboard(h: Here) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let done = try {
+        let run = std.sys.command(system(h.mac.path, "sudo"))
+        for w in as_person(std.num.parse_u64(std.sys.Env.var("SUDO_UID") ?? "") ?? 0, system(h.mac.path, "pbcopy"), []) { std.sys.arg(mut run, w) }
+        std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?.wait()?
+    }
+    std.sys.Stdio.eprintln(if done is .Ok(.Code { code: 0 }) { "Your clipboard is empty again. If a program keeps a clipboard history, delete the token there." } else { "The token may still be on your clipboard, so copy something else now." })
+}
+
+/// One token: the exit status, and what was wrong with the token, if something was.
+priv fn pair_once(h: Here) -> (u8, str) needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let typed = read_hidden("Paste the token here. It stays hidden: ", 16_384)?
+    defer typed.zeroize()
+    if typed.is_empty() { return (1, "Nothing was typed or piped in.") }
+    let token = (typed.to_str() ?? "").trim()
+    if !token.starts_with("ops_") { return (1, "That isn't the token of a service account, which starts with ops_.") }
+    let answer = ask(h, std.json.encode(PairRequest { token }))?
+    match answer.status {
+        "paired" => {
+            let code = report(answer)?
+            std.sys.Stdio.eprintln("The token opens the vault ${quoted(answer.vault)} and nothing else.")
+            (code, "")
+        },
+        "wrong_scope" => (1, "${if answer.vaults.is_empty() { "That token opens no vault. Either none was chosen, or the vault doesn't let service accounts in." } else { "That token opens ${std.text.join(answer.vaults, " and ")}, and it has to be exactly one vault." }}\nA service account can't be changed, so delete this one and make another."),
+        "vault_error" | "invalid" => (1, "1Password didn't accept that token, or can't be reached. Copy all of it once more."),
+        _ => (report(answer)?, ""),
+    }
+}

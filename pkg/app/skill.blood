@@ -1,0 +1,73 @@
+/// `vault-approval skill`: what agents are told. The text itself is skill/secrets/SKILL.md.
+namespace app
+
+/// An agent program, its folder in the user's home, and the file there with what it should always remember.
+priv struct Agent { name: str, folder: str, notes: str }
+
+priv fn agents() -> Vec<Agent> { [Agent { name: "Claude Code", folder: ".claude", notes: "CLAUDE.md" }, Agent { name: "Codex", folder: ".codex", notes: "AGENTS.md" }] }
+
+/// By this we know our own file again.
+priv const MARK: str = "<!-- Written by: vault-approval skill --install -->"
+priv const NOTE: str = "For any password, API key, token or sign-in, use the `secrets` skill first. Send a secret straight to where it is used, and never read, print or screenshot it."
+
+priv const TELL_THEM: str = "Tell your agents to run: vault-approval skill"
+
+/// The name and description of the whole text, and then only where to find it. So it can't get old.
+priv fn short_skill() -> str {
+    let head = SKILL[..std.bytes.find(SKILL, 4, SKILL.len(), "---\n") + 4].clone()
+    "$head\n$MARK\n\nRun `vault-approval skill` and follow all of what it prints before you ask for anything.\n"
+}
+
+/// Writes the short text for each agent program that is used here, and says what to add to its notes. Those are the
+/// owner's, so we don't touch them.
+priv fn install_skill(h: Here) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if !std.path.is_abs(h.home) { fail Refused { message: "HOME isn't set, so the agents' folders can't be found." } }
+    let used: u64 = 0
+    let notes: Vec<str> = []
+    for a in agents() {
+        let folder = std.path.join(h.home, a.folder)
+        if kind_of(folder)? is .None { continue }
+        used += 1
+        try {
+            install_in(folder)?
+            std.sys.Stdio.eprintln("${a.name} has it: $folder/skills/secrets/SKILL.md")
+            notes.push("$folder/${a.notes}")
+        } catch {
+            LeftAlone { why } => std.sys.Stdio.eprintln("${a.name}: $why, so it was left alone. $TELL_THEM")
+            std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("${a.name}: can't write to $path. $TELL_THEM")
+        }
+    }
+    if used == 0 { fail Refused { message: "There's no ~/.claude or ~/.codex here. $TELL_THEM" } }
+    if notes.is_empty() { return 1 }
+    std.sys.Stdio.eprintln("\nSo that they think of it, add this line to ${std.text.join(notes, " and ")}:\n")
+    std.sys.Stdio.write_out("$NOTE\n")?
+    0
+}
+
+priv struct LeftAlone { why: str }
+
+/// Fails rather than follow a link or replace what somebody else wrote.
+priv fn install_in(folder: str) needs { std.sys.Fs } fails { LeftAlone, std.sys.IoError } {
+    let at = folder.clone()
+    for name in ["", "/skills", "/secrets"] {
+        at.push(name)
+        match kind_of(at)? {
+            .Some(.Dir) => ()
+            .Some(kind) => fail LeftAlone { why: "$at ${if kind is .Symlink { "is a link" } else { "isn't a folder" }}" }
+            .None => std.sys.Fs.create_dir_mode(at, 0o755)?
+        }
+    }
+    let file = "$at/SKILL.md"
+    match kind_of(file)? {
+        .None => ()
+        .Some(.File) => if !std.text.from_utf8_lossy(std.sys.Fs.read(file)?).contains(MARK) { fail LeftAlone { why: "$file isn't from this program" } }
+        .Some(_) => fail LeftAlone { why: "$file isn't an ordinary file" }
+    }
+    // Takes the place of what is there at once, and so can't write through a link either.
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(short_skill()))?
+}
+
+/// What is at `path` itself. A link isn't followed.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.stat(path)?.kind) } catch { e => if e.kind is .NotFound { .None } else { fail e } }
+}

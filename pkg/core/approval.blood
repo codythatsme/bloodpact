@@ -1,0 +1,144 @@
+/// One request in front of the owner: what the phone is told, what the page shows, and what Face ID signs.
+namespace core
+
+/// How much of a long request body the page shows.
+priv const BODY_SHOWN: u64 = 1200
+
+pub struct Challenge {
+    pub id: str
+    priv nonce: str
+    /// When it runs out, on the clock that counts sleep.
+    pub ends: u64
+    /// The same in seconds since 1970, for the phone's countdown.
+    priv expires: u64
+    pub action: Action
+    /// Who asks. For a join, the machine that wants in.
+    pub machine: Machine
+    /// 1Password's id of the login, if it is about one that is there already.
+    pub item: str
+}
+
+/// `now` is the clock that counts sleep and `wall` is seconds since 1970.
+pub fn Challenge.new(a: Action, from: Machine, item: str, now: u64, wall: u64, lifetime: u64) -> Challenge needs { sodium.Raw } {
+    Challenge { id: code(16), nonce: code(32), ends: now + lifetime, expires: wall + lifetime / SECOND, action: a.shown(), machine: from.clone(), item: item.clone() }
+}
+
+/// `n` random bytes as text that fits in an address.
+priv fn code(n: u64) -> str needs { sodium.Raw } { std.enc.hex_str_in(sodium.random(n), .Upper) }
+
+/// The part of the id that the log has.
+pub fn Challenge.tag(c: Challenge) -> str { c.id[..6].clone() }
+
+/// How long an approval may last, in minutes. 0 is just once.
+pub fn Challenge.choices(c: Challenge) -> Vec<u64> { if c.action.kind is .Use | .Give { [0, 15] } else { [0] } }
+
+/// What Face ID signs: everything the page shows, and for how long. Only this program makes it or checks it.
+pub fn Challenge.digest(c: Challenge, minutes: u64) -> Vec<u8> needs { sodium.Raw } {
+    let a = c.action
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("v", 3)
+    w.field_str("id", c.id)
+    w.field_str("nonce", c.nonce)
+    w.field_str("machine", c.machine.name)
+    w.field_str("key", c.machine.key)
+    w.field_str("kind", a.kind.text())
+    w.field_str("item", c.item)
+    w.field_str("title", a.title)
+    w.field_str("url", a.url)
+    w.field_str("method", a.method)
+    w.field_str("body", a.body)
+    w.field_str("website", a.website)
+    w.field_str("username", a.username)
+    w.field_str("purpose", a.purpose)
+    w.key("headers")
+    w.begin_array()
+    for h in a.headers {
+        w.str(h.name)
+        w.str(h.value)
+    }
+    w.end_array()
+    w.key("fields")
+    w.begin_array()
+    for f in a.fields { w.str(f) }
+    w.end_array()
+    w.field_u64("minutes", minutes)
+    w.end_object()
+    sodium.sha256(w.finish_bytes())
+}
+
+pub fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
+
+/// What the page shows besides the request itself. `Board.around` makes it.
+pub struct Around {
+    /// What the host is called.
+    pub host: str
+    /// Other machines that wait for the same login now.
+    pub others: Vec<str>
+    /// For a join: a different computer had this name, or one like it, and was removed.
+    pub reused: bool
+}
+
+/// What the page needs. `site` is the name whose passkey may sign and `keys` are the ones it can choose from.
+pub fn Challenge.page(c: Challenge, site: str, keys: Vec<Passkey>, around: Around) -> std.bytes.Bytes needs { sodium.Raw } {
+    let a = c.action
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("rp", site)
+    w.key("keys")
+    w.begin_array()
+    for k in keys { w.str(k.id) }
+    w.end_array()
+    w.field_str("host", around.host)
+    w.field_str("machine", c.machine.name)
+    w.key("others")
+    w.begin_array()
+    for o in around.others { w.str(o) }
+    w.end_array()
+    w.field_str("id", c.id)
+    w.field_str("kind", a.kind.text())
+    w.field_str("title", a.title)
+    w.field_u64("expires", c.expires)
+    w.field_str("once", url64(c.digest(0)))
+    if c.choices().contains(15) {
+        w.field_str("window", url64(c.digest(15)))
+        w.field_u64("minutes", 15)
+    }
+    match a.kind {
+        .Test => ()
+        .Join => {
+            w.field_str("check", c.machine.check())
+            w.field_bool("reused", around.reused)
+        }
+        .Create => {
+            w.field_str("site", a.website)
+            w.field_str("username", a.username)
+        }
+        .Give => {
+            w.key("fields")
+            w.begin_array()
+            for f in a.fields { w.str(f) }
+            w.end_array()
+            w.field_str("purpose", a.purpose)
+        }
+        .Use => {
+            w.field_str("site", a.site())
+            w.field_str("request", "${a.method} ${a.target()}")
+            w.key("fills")
+            w.begin_array()
+            for f in a.fills() ?? [] { w.str(f) }
+            w.end_array()
+            let (body, cut) = first(a.body, BODY_SHOWN)
+            w.field_str("body", body)
+            // How many characters of the body the page leaves out, which it says next to the buttons.
+            w.field_u64("cut", cut)
+            w.key("headers")
+            w.begin_array()
+            for h in a.headers { w.str("${h.name}: ${h.value}") }
+            w.end_array()
+            w.field_bool("plain", if a.origin is .Some(o) { !o.secure } else { true })
+        }
+    }
+    w.end_object()
+    w.finish_bytes()
+}

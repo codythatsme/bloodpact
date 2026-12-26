@@ -1,0 +1,101 @@
+namespace core
+
+/// Something of everything: quotes, slashes, percent and plus signs, accents, and a `{{name}}` that must stay text.
+priv const PASSWORD: str = "Ab/c\"d\\e &+=%é<{{otp}}>"
+
+priv fn filled() -> Secrets {
+    let s = Secrets.new()
+    s.set("username", "someone")
+    s.set("password", PASSWORD)
+    s.set("otp", "123456")
+    s.set("basic", "c29tZW9uZTp4")
+    s
+}
+
+priv fn shown(move b: Vec<u8>) -> str { std.text.from_utf8_lossy(b) }
+
+test "a value is written the way the place needs it" {
+    let s = filled()
+    defer Secrets.close(move s)
+    assert shown(s.fill("{\"u\":\"{{username}}\",\"p\":\"{{password}}\"}", .Json)?) == "{\"u\":\"someone\",\"p\":\"Ab/c\\\"d\\\\e &+=%é<{{otp}}>\"}"
+    assert shown(s.fill("u={{username}}&p={{password}}", .Web)?) == "u=someone&p=Ab%2Fc%22d%5Ce%20%26%2B%3D%25%C3%A9%3C%7B%7Botp%7D%7D%3E"
+    assert shown(s.fill("{{password}}|{{otp}}", .Text)?) == "$PASSWORD|123456"
+    assert shown(s.fill("Basic {{basic}}", .Header)?) == "Basic c29tZW9uZTp4"
+    assert shown(s.fill("no holes {{", .Text)?) == "no holes {{" && s.fill("", .Text)?.is_empty()
+    let control = Secrets.new()
+    defer Secrets.close(move control)
+    control.set("password", "\u{8}\u{c}\n\r\t\u{1}\u{7f}")
+    assert shown(control.fill("{{password}}", .Json)?) == "\\b\\f\\n\\r\\t\\u0001\u{7f}"
+}
+
+test "a value that isn't there, or can't go in a header, stops the request" {
+    let s = filled()
+    defer Secrets.close(move s)
+    assert (try s.fill("{{credential}}", .Text)) is .Err(.NoField)
+    assert (try s.fill("{{password}}", .Header)) is .Err(.NoField)
+}
+
+priv fn hides(echo: str) -> bool {
+    let s = filled()
+    defer Secrets.close(move s)
+    shown(s.hide(std.bytes.of_str("before $echo after"))) == "before [hidden by vault-approval] after"
+}
+
+test "hidden: the value itself" { assert hides(PASSWORD) && hides("123456") && hides("c29tZW9uZTp4") }
+test "hidden: in JSON" { assert hides("Ab/c\\\"d\\\\e &+=%é<{{otp}}>") }
+test "hidden: in JSON with escaped slashes" { assert hides("Ab\\/c\\\"d\\\\e &+=%é<{{otp}}>") }
+test "hidden: percent-encoded" { assert hides("Ab%2Fc%22d%5Ce%20%26%2B%3D%25%C3%A9%3C%7B%7Botp%7D%7D%3E") }
+test "hidden: percent-encoded with small hex digits" { assert hides("Ab%2fc%22d%5ce%20%26%2b%3d%25%c3%a9%3c%7b%7botp%7d%7d%3e") }
+test "hidden: percent-encoded and all in lower case" { assert hides("ab%2fc%22d%5ce%20%26%2b%3d%25%c3%a9%3c%7b%7botp%7d%7d%3e") }
+test "hidden: percent-encoded with plus signs for spaces" { assert hides("Ab%2Fc%22d%5Ce+%26%2B%3D%25%C3%A9%3C%7B%7Botp%7D%7D%3E") && hides("Ab%2fc%22d%5ce+%26%2b%3d%25%c3%a9%3c%7b%7botp%7d%7d%3e") }
+test "hidden: in HTML" { assert hides("Ab/c&quot;d\\e &amp;+=%é&lt;{{otp}}&gt;") }
+test "hidden: base64" { assert hides(std.enc.base64_str(PASSWORD, .Standard)) }
+test "hidden: base64url" { assert hides(std.enc.base64_str(PASSWORD, .UrlNoPad)) }
+test "hidden: hex" { assert hides(std.enc.hex_str_in(PASSWORD, .Lower)) }
+test "hidden: hex in capitals" { assert hides(std.enc.hex_str_in(PASSWORD, .Upper)) }
+
+test "hidden: base64 of something longer that has the value inside" {
+    let s = filled()
+    defer Secrets.close(move s)
+    for alphabet in [std.enc.Base64.Standard, std.enc.Base64.Url] {
+        for before in ["", "a", "ab", "someone:", "user:"] {
+            for after in ["", "x", "yz"] {
+                let whole = std.enc.base64_str("$before$PASSWORD$after", alphabet)
+                let out = shown(s.hide(std.bytes.of_str(whole)))
+                assert out.contains("[hidden by vault-approval]") && !out.contains(whole[8..whole.len() - 8])
+                // At most the characters it shares with its neighbours are left.
+                assert out.len() <= 26 + (before.len() + after.len() + 5) / 3 * 4 + 8
+            }
+        }
+    }
+}
+
+test "hidden wherever it is, also where copies touch or overlap" {
+    let s = Secrets.new()
+    defer Secrets.close(move s)
+    s.set("password", "abab")
+    s.set("username", "someone")
+    assert shown(s.hide(b"xababy ababab ababababz")) == "x[hidden by vault-approval]y [hidden by vault-approval] [hidden by vault-approval]z"
+    assert shown(s.hide(b"someone")) == "someone" && s.hide("").is_empty()
+    assert s.hide(b"\x00\xffabab\xfe") == b"\x00\xff[hidden by vault-approval]\xfe".to_vec()
+}
+
+priv fn sent(kind: str, body: str) -> str fails { Failure } {
+    let s = filled()
+    defer Secrets.close(move s)
+    let a = Action { kind: .Use, body: body.clone(), headers: [Header { name: "X-Code", value: "{{otp}}" }] }
+    if !kind.is_empty() { a.headers.push(Header { name: "content-TYPE", value: kind.clone() }) }
+    let r = s.request(a)?
+    let out = ""
+    for h in r.headers { out.push("${h.name}: ${std.text.from_utf8_lossy(h.value)}\n") }
+    out.push(std.text.from_utf8_lossy(r.body))
+    out
+}
+
+test "the body is filled in the way its type needs, and gets a type if it has none" {
+    assert sent("", "{\"p\":\"{{password}}\"}")? == "Content-Type: application/json\nX-Code: 123456\n{\"p\":\"Ab/c\\\"d\\\\e &+=%é<{{otp}}>\"}"
+    assert sent("", "p={{password}}")? == "Content-Type: application/x-www-form-urlencoded\nX-Code: 123456\np=Ab%2Fc%22d%5Ce%20%26%2B%3D%25%C3%A9%3C%7B%7Botp%7D%7D%3E"
+    assert sent("Text/Plain", "{{password}}")? == "X-Code: 123456\ncontent-TYPE: Text/Plain\n$PASSWORD"
+    assert sent("application/vnd.api+JSON", "{{password}}")?.contains("\\\\e")
+    assert sent("", "")? == "X-Code: 123456\n"
+}

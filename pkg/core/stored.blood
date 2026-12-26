@@ -1,0 +1,118 @@
+/// The host's files. An older version must be able to read them again, so that going back works.
+namespace core
+
+// ---- config.json, written by the installer
+
+@derive(std.Json)
+priv struct Written { uid: u32, origin: str, port: u16, pins: Map<str, str>, name: str = "Mac", notify: std.json.Value = .Null }
+
+pub struct Pin { pub site: str, pub hash: Vec<u8> }
+
+pub struct Config {
+    /// The only user, besides root, whose programs may ask.
+    pub uid: u32
+    /// Where notifications go. Without it nothing rings, and the owner looks at the page.
+    pub notify: Option<Doorbell>
+    /// The address the phone opens.
+    pub site: Origin
+    pub port: u16
+    pub pins: Vec<Pin>
+    /// What this host is called, on the phone and among its machines. Files from before there were machines don't say.
+    pub name: str
+}
+
+pub fn Config.read(file: [u8]) -> Config fails { Failure } {
+    let c: Written = std.json.decode_bytes<Written>(file) catch { _ => fail .Invalid }
+    let .Some(site) = Origin.read(c.origin) else { fail .Invalid }
+    if c.uid < 501 || c.port < 1024 { fail .Invalid }
+    if !is_name(c.name) { fail .Invalid }
+    if site.text() != c.origin || !site.can_be_home() { fail .Invalid }
+    let pins: Vec<Pin> = []
+    for name in c.pins.keys_view() {
+        let hash: str = c.pins.get(name) catch { _ => fail .Invalid }
+        let colon = std.bytes.find_byte(name, 0, name.len(), ':')
+        let port = if colon < name.len() { name[colon + 1..].clone() } else { "" }
+        if colon == 0 || !is_low(std.bytes.of_str(name)[..colon], ".-") || !is_digits(port) || port.len() > 5 { fail .Invalid }
+        if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail .Invalid }
+        pins.push(Pin { site: name.clone(), hash: std.enc.hex_decode_vec(hash) catch { _ => fail .Invalid } })
+    }
+    Config { uid: c.uid, notify: if c.notify is .Null { .None } else { .Some(read_doorbell(c.notify)?) }, site, port: c.port, pins, name: c.name.clone() }
+}
+
+/// The certificate that a site must show, if it is pinned to one.
+pub fn Config.pin(c: Config, site: Origin) -> Option<Vec<u8>> {
+    let key = site.key()
+    for p in c.pins { if p.site == key { return .Some(p.hash.clone()) } }
+    .None
+}
+
+// ---- account.sealed
+
+/// The 1Password token and the vault it opens. On disk it is nonce (12), ciphertext, tag (16): ChaCha20-Poly1305 with
+/// no extra data, under the 32 bytes of `wrapping.key`.
+pub linear struct Account { pub vault: str, pub token: sodium.Secret }
+
+pub fn Account.close(move a: Account) needs { sodium.Raw } {
+    let Account { token, .. } = move a
+    sodium.Secret.close(move token)
+}
+
+pub fn is_token(s: [u8]) -> bool { s.len() >= 64 && s.len() <= 16004 && s.starts_with("ops_") && is_made_of(s, "_.-") }
+
+/// Every way that it can be damaged is the same to us: it can't be used.
+pub fn Account.open(file: [u8], key: sodium.Secret) -> Account needs { sodium.Raw } fails { Failure } {
+    let text = sodium.unlock(file, "", key) catch { _ => fail .Unavailable }
+    defer sodium.Secret.close(move text)
+    try {
+        let c = whole(text.view())?
+        let vault = c.field("id")?.as_str()?
+        let copy = c.field("token")?.as_str()?
+        let token = std.bytes.of_str(copy)
+        std.text.zeroize(mut copy)
+        if !is_id(vault) || !is_token(token) { fail Failure.Unavailable }
+        Account { vault, token: sodium.Secret.take(mut token) }
+    } catch {
+        std.json.Bad { .. } => fail .Unavailable
+        _ => ?
+    }
+}
+
+pub fn Account.seal(vault: str, token: str, key: sodium.Secret) -> Vec<u8> needs { sodium.Raw } fails { Failure } {
+    let w = std.json.Writer.with_capacity(token.len() + 128)
+    w.begin_object()
+    w.field_str("id", vault)
+    w.field_str("token", token)
+    w.end_object()
+    let text = w.finish_bytes()
+    defer text.zeroize()
+    try { sodium.lock(text, "", key)? } catch { sodium.Refused.Forged => fail .Unavailable }
+}
+
+// ---- passkeys.json
+
+/// `id` is base64url. `key` is ordinary base64 of 65 bytes: 4, then x and y.
+@derive(std.Json)
+priv struct Line { id: str, key: str, added: u64 }
+
+/// Fails if any entry is damaged: a broken file must not look like "no phone yet".
+pub fn read_passkeys(file: [u8]) -> Vec<Passkey> needs { p256.Raw } fails { Failure } {
+    let lines: Vec<Line> = std.json.decode_bytes<Vec<Line>>(file) catch { _ => fail .Unavailable }
+    let out: Vec<Passkey> = []
+    for l in lines {
+        let point: Vec<u8> = std.enc.base64_decode_vec(l.key, .Standard) catch { _ => fail .Unavailable }
+        if l.id.is_empty() || point.len() != 65 || point[0] != 4 || !p256.valid_key(point.view_of()[1..]) { fail .Unavailable }
+        out.push(Passkey { id: l.id.clone(), key: point.view_of()[1..].to_vec(), added: l.added })
+    }
+    out
+}
+
+pub fn write_passkeys(all: Vec<Passkey>) -> str {
+    let lines: Vec<Line> = []
+    for k in all {
+        let point: Vec<u8> = [4u8]
+        point.push_bytes(k.key)
+        lines.push(Line { id: k.id.clone(), key: std.enc.base64_str(point, .Standard), added: k.added })
+    }
+    // As versions before 0.2.0 wrote a slash. Only the keys have any.
+    std.json.encode(lines).replace("/", "\\/")
+}

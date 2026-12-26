@@ -1,0 +1,62 @@
+/// One JSON object whose names and values are all text. That is every request from the socket and every answer
+/// from the phone's page.
+namespace core
+
+pub struct Ask { priv names: Vec<str>, priv values: Vec<str> }
+
+/// More names than any request has.
+priv const NAMES_MOST: u64 = 12
+
+pub fn Ask.read(from: [u8]) -> Ask fails { Failure } {
+    try { parsed(from)? } catch {
+        std.json.Bad { .. } => fail .Error
+        _ => ?
+    }
+}
+
+priv fn parsed(from: [u8]) -> Ask fails { Failure, std.json.Bad } {
+    // Room for all at once: short text lives inside the list, so growing would leave a copy behind.
+    let a = Ask { names: [], values: Vec.with_capacity(NAMES_MOST) }
+    errdefer Ask.wipe(mut a)
+    let p = std.json.Pull.with_surrogates(from, .Reject)
+    p.enter_object()?
+    loop {
+        let name = match p.next_field_key()? { .Some(raw) => std.json.key_str(raw)?, .None => break }
+        // The same name twice could mean one thing to us and another to whoever wrote it.
+        if a.names.contains(name) || a.names.len() == NAMES_MOST { fail Failure.Invalid }
+        a.values.push(p.read_str()?)
+        a.names.push(move name)
+    }
+    if !p.at_end() { fail Failure.Error }
+    a
+}
+
+/// The value called `name`, or nothing at all if there is none.
+pub fn Ask.text(a: Ask, name: str) -> view str {
+    for i in 0..a.names.len() { if a.names[i] == name { return a.values[i] } }
+    ""
+}
+
+pub fn Ask.has(a: Ask, name: str) -> bool { a.names.contains(name) }
+pub fn Ask.len(a: Ask) -> u64 { a.names.len() }
+
+/// A request can hold a new password, or a token.
+pub fn Ask.wipe(mut a: Ask) { for v in mut a.values { std.text.zeroize(mut v) } }
+
+/// What is inside a machine's question: a request, and what shows that it was made just now for the host as it runs now.
+pub struct Dated {
+    /// Milliseconds since 1970.
+    pub at: u64
+    /// The id that the host made when it started.
+    pub start: str
+    pub ask: Ask
+}
+
+/// `{"at": 1766700000000, "start": "...", "ask": {...}}`. Wipe `ask` after use. Fails with `NotKnown`, as everything
+/// does that is wrong with a question before its time is looked at.
+pub fn Dated.read(from: [u8]) -> Dated fails { Failure } {
+    try {
+        let c = whole(from)?
+        Dated { at: c.field("at")?.as_u64()?, start: c.field("start")?.as_str()?, ask: Ask.read(c.field("ask")?.raw()?)? }
+    } catch { _ => fail Failure.NotKnown }
+}

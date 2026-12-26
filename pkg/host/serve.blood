@@ -1,0 +1,145 @@
+/// `host serve`, which launchd runs, and `host check`.
+namespace host
+
+pub bundle System = { std.sys.Host, std.tasks.Tasks, native.Raw, native.Peers, native.curl.Raw, sodium.Raw, p256.Raw }
+
+/// What launchd sees: the wrong user, something wrong at the start, and something wrong later.
+priv const WRONG_USER: u8 = 77
+priv const NO_START: u8 = 78
+priv const STOPPED: u8 = 70
+
+/// Runs the host until the computer or launchd stops it. The answer is the program's exit status.
+pub fn serve(s: core.Settings) -> u8 needs { System } {
+    if !is_service(s) { return WRONG_USER }
+    sodium.start()
+    let _ = native.umask(0o077)
+    std.sys.Process.ignore_sigpipe()
+    let config = read_config(s) catch { f => {
+        log("start - config.json ${f.status()}")
+        return NO_START
+    } }
+    if config.notify is .None { log("start - nothing rings the phone, because config.json has no notify") }
+    let h = Host { settings: s.clone(), config }
+    let door = open_door(s.state) catch { std.sys.IoError { path, kind } => {
+        log("start - $path $kind")
+        return NO_START
+    } }
+    defer std.sys.Net.close_quiet(move door)
+    let (server, handle) = http.BoundServer.bind(web_settings(h.config.port)) catch { std.sys.IoError { kind, .. } => {
+        log("start - port ${h.config.port} $kind")
+        return STOPPED
+    } }
+    handle.release()
+    try { run(h, door, move server)? } catch {
+        std.sys.IoError { kind, .. } => log("stopped - $kind")
+        _ => log("stopped - two routes conflict")
+    }
+    STOPPED
+}
+
+priv fn is_service(s: core.Settings) -> bool { s.service_uid > 0 && std.os.current_euid() == Option<u32>.Some(s.service_uid) }
+
+/// One request on each connection, and ten seconds to make it. At most half of the connections can be questions that are
+/// still coming in and 68 wait for an answer, so the phone's page always finds one. If all are taken, the next has to
+/// wait for a few seconds. install.sh lets the host have as many files open as this needs. The tick is for heartbeats:
+/// without it the server sleeps until something happens.
+priv fn web_settings(port: u16) -> http.ServerConfig {
+    http.ServerConfig { port, max_conns: 512, tick_ms: .Some(1000), config: http.Config { max_body: core.wire.QUESTION_MOST, idle_ms: 10_000, read_progress_ms: 3000, max_requests: 1, linger_ms: 1000, queue_at_cap: true } }
+}
+
+/// The folders and the socket. Anyone on this computer may connect, but only the owner's programs are answered.
+priv fn open_door(state: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    make_folders(state)?
+    let path = "$state/run/request.sock"
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let door = std.sys.Unix.listen_with_mode(path, 32, 0o666)?
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true)?
+    door
+}
+
+/// Both doors, until the web server ends.
+priv fn run(h: Host, door: std.os.Fd, move server: http.BoundServer) needs { System } fails { std.sys.IoError, http.RouteConflict } {
+    let s = h.settings.clone()
+    let (ears, mouth, machines) = open_machines(s)
+    provide {
+        Desk.Memory(h.config.name.clone(), machines, s.gap_ms * 1_000_000), Bell.Live, Roll.File(s.state), Keys.Held(move ears, move mouth), Lines.Live(server.handle()), Op.Cli(s.op, s.state)
+        http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.None
+    } {
+        scope {
+            let local = fork { serve_local(h, door) }
+            defer local.join_ok()
+            let others = fork { answer_questions(h) }
+            defer others.join_ok()
+            let news = fork { pass_on_news(h) }
+            defer news.join_ok()
+            defer std.tasks.scope_token().cancel()
+            provide { Web(h.config.site.clone(), h.config.name, s) } { server.run()? }
+        }
+    }
+}
+
+/// The host's keys, twice, and the machines that know them. If either file is damaged, there are no keys, and no
+/// machine is answered. The host's own agents don't need any of it.
+priv fn open_machines(s: core.Settings) -> (Option<core.wire.HostKeys>, Option<core.wire.HostKeys>, core.Machines) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
+    let all: core.Machines = match (try read_machines(s.state)) {
+        .Ok(all) => all
+        .Err(f) => {
+            log("start - machines.json ${f.status()}, so no other machine is answered")
+            return (.None, .None, core.Machines.new())
+        }
+    }
+    try {
+        if !has_host_keys(s.state)? {
+            let made = new_host_keys(s)?
+            // None of them could recognise this host any more.
+            if all.forget() {
+                save_machines(s.state, all)?
+                log("start - host.sealed is gone, so every other machine has to join again")
+            }
+            save_host_keys(s.state, made)?
+            log("start - made new host keys")
+        }
+        let ears = read_host_keys(s)?
+        let mouth = match move (try read_host_keys(s)) {
+            .Ok(k) => move k
+            .Err(f) => {
+                core.wire.HostKeys.close(move ears)
+                fail f
+            }
+        }
+        (.Some(move ears), .Some(move mouth), all)
+    } catch { f => {
+        log("start - host.sealed ${f.status()}, so no other machine is answered")
+        (.None, .None, core.Machines.new())
+    } }
+}
+
+/// Opens the files that are there and changes nothing. Prints "ok", or each one that can't be used.
+pub fn check(s: core.Settings) -> u8 needs { System } {
+    if !is_service(s) {
+        std.sys.Stdio.eprintln("Run this as the service user.")
+        return WRONG_USER
+    }
+    sodium.start()
+    let bad: Vec<str> = []
+    if (try read_config(s)) is .Err(f) { bad.push(if f is .BadNotify { "notify in config.json" } else { "config.json" }) }
+    match move (try read_key(s)) {
+        .Err(_) => bad.push("wrapping.key")
+        .Ok(key) => {
+            sodium.Secret.close(move key)
+            // Not there before a vault is paired, which is fine.
+            if (try is_paired(s)) != Result<bool, core.Failure>.Ok(false) {
+                match move (try read_account(s)) { .Ok(a) => core.Account.close(move a), .Err(_) => bad.push("account.sealed") }
+            }
+        }
+    }
+    if (try read_passkeys(s.state)) is .Err(_) { bad.push("passkeys.json") }
+    // Also not there yet, before the first start of a version that knows other machines.
+    if (try has_host_keys(s.state)) != Result<bool, core.Failure>.Ok(false) {
+        match move (try read_host_keys(s)) { .Ok(k) => core.wire.HostKeys.close(move k), .Err(_) => bad.push("host.sealed") }
+    }
+    if (try read_machines(s.state)) is .Err(_) { bad.push("machines.json") }
+    let said = if bad.is_empty() { "ok" } else { "failed: ${std.text.join(bad, ", ")}" }
+    if (try std.sys.Stdio.write_out("$said\n")) is .Ok(_) && bad.is_empty() { 0 } else { 1 }
+}

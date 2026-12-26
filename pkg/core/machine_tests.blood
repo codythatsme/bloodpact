@@ -1,0 +1,106 @@
+namespace core
+
+test "names are ordinary text, and two that a person could mix up are the same" {
+    for good in ["Linux box", "x", "Ann's MacBook Pro", "Büro-PC", "Ann’s Mac (2), old", "PC 2", std.text.repeat("é", 30)] { assert is_name(good) }
+    for bad in ["", " ", "-", "...", " Linux box", "Linux box ", "a\nb", "a\u{202e}b", "a\u{200b}b", "🖥", "中文", "Linux×2", "a|b", "a\"b", std.text.repeat("x", 31), "x${std.text.repeat("\u{301}", 100)}"] { assert !is_name(bad) }
+    for other in ["linux box", "Linux-Box", "linuxbox", "L.i.n.u.x BOX!", "Linux\u{a0}box"] { assert same_name("Linux box", other) }
+    for other in ["Linux box 2", "Linux", "Linus box"] { assert !same_name("Linux box", other) }
+    for (one, other) in [("ÄRGER", "ärger"), ("Arger", "Ärger"), ("Olive’s Mac mini", "OIive's Mac mini"), ("Olive’s Mac mini", "O1ivé's Mac rnini"), ("Studio", "Stud\u{131}0"), ("Workshop", "VVorkshop")] { assert same_name(one, other) }
+}
+
+test "a name has no letter that only looks like a Latin one, or that nobody can see" {
+    // Cyrillic, Greek, full-width, mathematical and script letters, fillers, and an accent on its own.
+    for c in ["\u{456}", "\u{43e}", "\u{3bf}", "\u{ff53}", "\u{1d5cc}", "\u{261}", "\u{115f}", "\u{1160}", "\u{3164}", "\u{ffa0}", "\u{17b4}", "\u{17b5}", "\u{301}", "\u{2800}", "\u{2013}"] { assert !is_name(c) && !is_name("Studio$c") }
+    // Every letter that is allowed counts for something, so two names can't differ in a way that is ignored.
+    let allowed: u64 = 0
+    for c in 0..0x110000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        let s = std.text.from_scalar(c.to_u32())
+        if is_name(s) { allowed += 1; assert !same_name("x", "x$s") }
+    }
+    assert allowed == 26 + 26 + 10 + 192 - 2
+}
+
+test "machines come and go, and are found by name or key" {
+    let m = two_machines()?
+    assert m.with_key(key_of(2)) == Option<Machine>.Some(named_machine("Laptop", 2)) && m.with_key(key_of(3)) is .None && m.with_key("") is .None && m.with_key(HOST_KEY) is .None
+    for (who, why) in [(named_machine("LINUX-box", 3), Failure.NameTaken), (named_machine("", 3), .BadName), (named_machine("New", 2), .Error), (Machine { name: "New", key: "x" }, .Error), (Machine { name: "New", key: HOST_KEY }, .Error)] { assert (try m.add(who, 0)) is .Err(f) && f == why }
+    for i in 2..16 { m.add(named_machine("Machine $i", 10 + i.to_u8()), i)? }
+    assert m.all.len() == 16 && (try m.add(named_machine("One more", 99), 0)) is .Err(.TooMany) && (try m.has_room("Laptop")) is .Err(.NameTaken)
+    for nobody in ["", "!", "Nobody"] { assert (try m.remove(nobody)) is .Err(.NoMachine) }
+    assert m.remove("laptop")? == named_machine("Laptop", 2) && (try m.remove("laptop")) is .Err(.NoMachine) && m.with_key(key_of(2)) is .None
+    assert m.leave(key_of(1))? == named_machine("Linux box", 1) && (try m.leave(key_of(1))) is .Err(.NoMachine) && m.all.len() == 14
+    // The same key may have its old name back. For another one it is worth saying.
+    assert !m.is_reused(named_machine("Laptop", 2)) && m.is_reused(named_machine("LAPTOP", 3)) && !m.is_reused(named_machine("Tablet", 3))
+    m.add(named_machine("Laptop", 3), 5)?
+}
+
+test "the last fifty that were removed are remembered, each once" {
+    let m = Machines.new()
+    for i in 0..60 {
+        m.add(named_machine("Machine $i", i.to_u8()), 0)?
+        let _ = m.remove("Machine $i")?
+    }
+    assert m.removed.len() == 50 && !m.is_reused(named_machine("Machine 9", 100)) && m.is_reused(named_machine("Machine 10", 100))
+    m.add(named_machine("Machine 59", 59), 0)?
+    let _ = m.remove("Machine 59")?
+    assert m.removed.len() == 50 && m.is_reused(named_machine("Machine 10", 100))
+    // With the longest names there are, the file stays far below what the host reads.
+    let full = Machines.new()
+    for i in 0..50 {
+        full.add(Machine { name: "${std.text.repeat("é", 26)}a$i", key: key_of(i.to_u8()) }, std.u64.MAX)?
+        let _ = full.leave(key_of(i.to_u8()))?
+    }
+    for i in 0..16 { full.add(Machine { name: "${std.text.repeat("é", 26)}b$i", key: key_of(100 + i.to_u8()) }, std.u64.MAX)? }
+    assert full.write().len() < 32_768 && Machines.read(std.bytes.of_str(full.write()))?.all == full.all
+}
+
+test "when a machine was last used is only worth saving now and then" {
+    let m = two_machines()?
+    assert m.touch(key_of(1), 5000) && !m.touch(key_of(1), 5001) && !m.touch(key_of(1), 5599) && m.touch(key_of(1), 5600)
+    assert m.all[0].used == 5600 && m.all[1].used == 0 && !m.touch(key_of(3), 9999)
+    // A clock that was set back.
+    assert !m.touch(key_of(1), 100) && m.all[0].used == 5600
+}
+
+priv const TWO: str = r#"{"v":1,"machines":[{"name":"Linux box","key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","added":1000,"used":0},{"name":"Laptop","key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI","added":1001,"used":0}],"removed":[]}"#
+
+test "machines.json comes back as it was written, and a damaged one is never none" {
+    let m = two_machines()?
+    assert m.write() == TWO && Machines.read(std.bytes.of_str(TWO))?.write() == TWO
+    let _ = m.remove("Laptop")?
+    let again = Machines.read(std.bytes.of_str(m.write()))?
+    assert again.write() == m.write() && again.is_reused(named_machine("laptop", 3)) && again.all.len() == 1
+    assert again.forget() && again.all.is_empty() && again.is_reused(named_machine("laptop", 3)) && !again.forget()
+    assert Machines.new().write() == "{\"v\":1,\"machines\":[],\"removed\":[]}"
+    for bad in ["", "{}", "[]", "null", TWO[..TWO.len() - 1].clone(), "$TWO]", TWO.replace("\"v\":1", "\"v\":2"), TWO.replace(",\"removed\":[]", ""), TWO.replace("Laptop", "linux BOX"), TWO.replace("Laptop", ""), TWO.replace("Laptop", "a\\nb"), TWO.replace("AgI\"", "AgJ\""), TWO.replace("AgI\"", "AgI=\""), TWO.replace("AgI\"", "\""), TWO.replace("1001", "-1"), TWO.replace("1001", "\"x\""), TWO.replace("\"removed\":[]", "\"removed\":[{\"name\":\"x\",\"key\":\"y\"}]")] {
+        assert bad != TWO && (try Machines.read(std.bytes.of_str(bad))) is .Err(.Unavailable)
+    }
+    // Two entries with the same key.
+    let twice = TWO.replace("AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE")
+    assert (try Machines.read(std.bytes.of_str(twice))) is .Err(.Unavailable)
+}
+
+test "who may ask for what" {
+    let table: [(str, str, str, str, str)] = [
+        // action, then what root, the owner's programs, a machine and a newcomer are told
+        ("status", "yes", "yes", "yes", "not_known"), ("list", "yes", "yes", "yes", "not_known"), ("username", "yes", "yes", "yes", "not_known"), ("revoke", "yes", "yes", "yes", "not_known")
+        ("test", "yes", "yes", "yes", "not_known"), ("create", "yes", "yes", "yes", "not_known"), ("use", "yes", "yes", "yes", "not_known"), ("give", "yes", "yes", "yes", "not_known")
+        ("invite", "yes", "yes", "host_only", "not_known"), ("machines", "yes", "yes", "host_only", "not_known"), ("remove", "yes", "yes", "host_only", "not_known")
+        ("enroll", "yes", "needs_root", "host_only", "not_known"), ("pair", "yes", "needs_root", "host_only", "not_known")
+        ("join", "machine_only", "machine_only", "yes", "yes"), ("leave", "machine_only", "machine_only", "yes", "not_known")
+        ("", "invalid", "invalid", "invalid", "invalid"), ("read", "invalid", "invalid", "invalid", "invalid"), ("Give", "invalid", "invalid", "invalid", "invalid")
+    ]
+    for row in table {
+        for (rank, want) in [(Rank.Root, row.1.clone()), (.Owner, row.2.clone()), (.Machine, row.3.clone()), (.Newcomer, row.4.clone())] {
+            let s = Sender { machine: named_machine("x", 1), rank }
+            let said = match (try s.may(row.0)) { .Ok(_) => "yes", .Err(f) => f.status() }
+            assert said == want
+        }
+    }
+}
+
+test "which side is behind" {
+    for (machine, host, want) in [("0.2.0", "0.2.0", Option<Side>.None), ("0.2.0", "0.3.0", .Some(.Machine)), ("0.10.0", "0.9.9", .Some(.Host)), ("1.0.0", "0.9.9", .Some(.Host)), ("0.2.0", "0.2.1", .Some(.Machine)), ("0.2.0", "", .Some(.Host)), ("0.2.0", "x.y.99999999999999999999", .Some(.Host)), ("0.2", "0.2.0", .None), ("0.2.0", "0.2.0.1", .None)] { assert older(machine, host) == want }
+    assert older_side(VERSION) is .None
+}

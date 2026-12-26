@@ -1,0 +1,252 @@
+namespace sodium
+
+priv fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((std.enc.hex_nibble(s.byte(i)) ?? 0) * 16 + (std.enc.hex_nibble(s.byte(i + 1)) ?? 0))
+        i += 2
+    }
+    out
+}
+
+priv fn bytes_of(t: std.json.Cursor, name: str) -> Vec<u8> fails { std.json.Bad } { hex(t.field(name)?.as_str()?) }
+
+test "SHA-256: FIPS 180-4 examples" {
+    provide { Raw } {
+        start()
+        assert sha256([]) == hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        assert sha256(std.bytes.of_str("abc")) == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert sha256(std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+        let many: Vec<u8> = Vec.filled(1_000_000, 97u8)
+        assert sha256(many) == hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    }
+}
+
+test "Ed25519: RFC 8032 7.1 test 3 signs and verifies" {
+    provide { Raw } {
+        let k = SigningKey.from_seed(hex("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"))?
+        defer SigningKey.close(move k)
+        assert k.public == hex("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")
+        let sig = k.sign(hex("af82"))
+        assert sig == hex("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")
+        assert signed_by(k.public, hex("af82"), sig)
+        assert !signed_by(k.public, hex("af83"), sig)
+        for i in 0..64 {
+            let bad = sig.clone()
+            bad[i] = bad[i] ^ 1
+            assert !signed_by(k.public, hex("af82"), bad)
+        }
+    }
+}
+
+test "Ed25519: Wycheproof" {
+    provide { Raw, std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/sodium/vectors/ed25519_test.json")?
+        let groups = std.json.Cursor.new(std.bytes.of_str(text)).field("testGroups")?
+        let ran: u64 = 0
+        let good: u64 = 0
+        while groups.next_elem()? is .Some(g) {
+            let public = bytes_of(g.field("publicKey")?, "pk")?
+            let tests = g.field("tests")?
+            while tests.next_elem()? is .Some(t) {
+                let ok = signed_by(public, bytes_of(t, "msg")?, bytes_of(t, "sig")?)
+                let want = t.field("result")?.as_str()?
+                if want == "valid" { assert ok }
+                if want == "invalid" { assert !ok }
+                ran += 1
+                if ok { good += 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("ed25519: $ran vectors, $good accepted")
+        assert ran == 210
+    }
+}
+
+test "ChaCha20-Poly1305: RFC 8439 2.8.2" {
+    provide { Raw } {
+        let key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+        let nonce = hex("070000004041424344454647")
+        let about = hex("50515253c0c1c2c3c4c5c6c7")
+        let text = std.bytes.of_str("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+        let want = hex("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
+        assert lock_with(text, about, nonce, key)? == want
+        let s = unlock_with(want, about, nonce, key)?
+        defer Secret.close(move s)
+        assert s.view() == text.view_of()
+    }
+}
+
+test "ChaCha20-Poly1305: Wycheproof, sealing and opening" {
+    provide { Raw, std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/sodium/vectors/chacha20_poly1305_test.json")?
+        let groups = std.json.Cursor.new(std.bytes.of_str(text)).field("testGroups")?
+        let ran: u64 = 0
+        let refused: u64 = 0
+        while groups.next_elem()? is .Some(g) {
+            let tests = g.field("tests")?
+            while tests.next_elem()? is .Some(t) {
+                let nonce = bytes_of(t, "iv")?
+                let key = bytes_of(t, "key")?
+                let about = bytes_of(t, "aad")?
+                let msg = bytes_of(t, "msg")?
+                let body = bytes_of(t, "ct")?
+                body.push_bytes(bytes_of(t, "tag")?)
+                // The bad ones include nonces of every wrong length.
+                let good = t.field("result")?.as_str()? == "valid"
+                if good { assert lock_with(msg, about, nonce, key)? == body }
+                match move (try unlock_with(body, about, nonce, key)) {
+                    .Ok(s) => { assert good && s.view() == msg.view_of(); Secret.close(move s) }
+                    .Err(_) => { assert !good; refused += 1 }
+                }
+                ran += 1
+            }
+        }
+        std.sys.Stdio.eprintln("chacha20poly1305: $ran vectors, $refused refused")
+        assert ran == 325 && refused == 69
+    }
+}
+
+/// True if opening fails; closes the secret if it didn't.
+priv fn fails_open(k: BoxKey, sealed: [u8]) -> bool needs { Raw } {
+    match move (try k.open(sealed)) { .Ok(s) => { Secret.close(move s); false }, .Err(_) => true }
+}
+
+// 40 boxes sealed by noble, a separate JavaScript library, with throwaway keys.
+test "sealed box: a box made by another implementation opens; every changed byte is refused" {
+    provide { Raw, std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/sodium/vectors/sealedbox_noble.json")?
+        let boxes = std.json.Cursor.new(std.bytes.of_str(text))
+        let ran: u64 = 0
+        while boxes.next_elem()? is .Some(t) {
+            let k = BoxKey.from_secret(bytes_of(t, "secret")?)?
+            defer BoxKey.close(move k)
+            assert k.public == bytes_of(t, "public")?
+            let sealed = bytes_of(t, "sealed")?
+            let s = k.open(sealed)?
+            defer Secret.close(move s)
+            assert s.view() == bytes_of(t, "msg")?.view_of()
+            for i in 0..sealed.len() {
+                let bad = sealed.clone()
+                bad[i] = bad[i] ^ 0x80
+                assert fails_open(k, bad)
+            }
+            assert fails_open(k, sealed[0..sealed.len() - 1])
+            assert fails_open(k, [])
+            ran += 1
+        }
+        std.sys.Stdio.eprintln("sealed box: $ran boxes from noble opened")
+        assert ran == 40
+    }
+}
+
+test "sealed box: the wrong key can't open it" {
+    provide { Raw } {
+        start()
+        let a = BoxKey.fresh()
+        defer BoxKey.close(move a)
+        let b = BoxKey.fresh()
+        defer BoxKey.close(move b)
+        let sealed = seal(std.bytes.of_str("made-up secret"), a.public)?
+        assert sealed.len() == 14 + 48
+        assert fails_open(b, sealed) && !fails_open(a, sealed)
+        assert sealed != seal(std.bytes.of_str("made-up secret"), a.public)?
+    }
+}
+
+/// True if this stored file is refused; closes the secret if it wasn't.
+priv fn fails_unlock(locked: [u8], about: [u8], key: Secret) -> bool needs { Raw } {
+    match move (try unlock(locked, about, key)) { .Ok(s) => { Secret.close(move s); false }, .Err(_) => true }
+}
+
+test "storage: opens only with the same key, purpose and bytes" {
+    provide { Raw } {
+        start()
+        let key = Secret.random(32)
+        defer Secret.close(move key)
+        let about = std.bytes.of_str("account v1")
+        let locked = lock(std.bytes.of_str("ops_made_up"), about, key)?
+        let s = unlock(locked, about, key)?
+        defer Secret.close(move s)
+        assert s.view() == std.bytes.of_str("ops_made_up").view_of()
+        for i in 0..locked.len() {
+            let bad = locked.clone()
+            bad[i] = bad[i] ^ 1
+            assert fails_unlock(bad, about, key)
+            assert fails_unlock(locked.view_of()[..i], about, key)
+        }
+        let other = Secret.random(32)
+        defer Secret.close(move other)
+        assert fails_unlock(locked, about, other) && fails_unlock(locked, std.bytes.of_str("passkeys v1"), key)
+        assert locked != lock(std.bytes.of_str("ops_made_up"), about, key)?
+    }
+}
+
+test "storage: a key file of the wrong length is refused, not a crash" {
+    provide { Raw } {
+        for n in [0u64, 31, 33, 64] {
+            let key = Secret.random(n)
+            defer Secret.close(move key)
+            let file: Vec<u8> = Vec.filled(64, 0u8)
+            assert fails_unlock(file, [], key)
+            assert (try lock([], [], key)) is .Err(_)
+            assert (try seal([], key.view())) is .Err(_)
+            match move (try SigningKey.from_seed(key.view())) { .Ok(k) => { SigningKey.close(move k); assert false }, .Err(_) => () }
+            match move (try BoxKey.from_secret(key.view())) { .Ok(k) => { BoxKey.close(move k); assert false }, .Err(_) => () }
+        }
+    }
+}
+
+// Made by CryptoKit's ChaChaPoly.seal(..).combined:
+// key 0 to 31, nonce 100 to 111, no extra data.
+priv const FROM_CRYPTOKIT: str = "6465666768696a6b6c6d6e6f4f33d2aeba9f54349db8731994efbef516a0f452f9368dcba05990d49c54aa95ac9b9ec2db552116f1cdf0cf87d39b97a9baeb78401e46cb23bea30df379f555cebfa5336644fb3e3c"
+
+test "storage: byte for byte what CryptoKit writes" {
+    provide { Raw } {
+        let raw: Vec<u8> = [i.to_u8() for i in 0..32]
+        let file = hex(FROM_CRYPTOKIT)
+        let text = std.bytes.of_str(r#"{"id":"ffffffffffffffffffffffffff","token":"ops_made_up"}"#)
+        assert file.view_of()[12..] == lock_with(text, [], file.view_of()[..12], raw)?.view_of()
+        let key = Secret.take(mut raw)
+        defer Secret.close(move key)
+        let s = unlock(file, [], key)?
+        defer Secret.close(move s)
+        assert s.view() == text.view_of()
+    }
+}
+
+test "many tasks can use it at once" {
+    provide { Raw, std.tasks.PoolTasks } {
+        start()
+        let turns: Vec<u64> = [i for i in 0..64u64]
+        let right = std.tasks.par_map(turns, { i => (try rounds(i)) is .Ok(200) })
+        assert std.tasks.Tasks.width() > 1 && right.len() == 64 && !right.contains(false)
+    }
+}
+
+/// Seals, opens, hashes and signs, over and over. Answers how many rounds came out right.
+priv fn rounds(turn: u64) -> u64 needs { Raw } fails { Refused } {
+    let right: u64 = 0
+    for i in 0..200u64 {
+        let text = std.bytes.of_str("made-up secret $turn $i")
+        let k = BoxKey.fresh()
+        defer BoxKey.close(move k)
+        let s = SigningKey.from_seed(sha256(text))?
+        defer SigningKey.close(move s)
+        let got = k.open(seal(text, k.public)?)?
+        defer Secret.close(move got)
+        if got.view() == text.view_of() && signed_by(s.public, text, s.sign(text)) { right += 1 }
+    }
+    right
+}
+
+test "take wipes the buffer it was given; same compares" {
+    provide { Raw } {
+        let from = std.bytes.of_str("made-up secret")
+        let s = Secret.take(mut from)
+        defer Secret.close(move s)
+        assert from == Vec.filled(14, 0u8)
+        assert same(s.view(), std.bytes.of_str("made-up secret")) && !same(s.view(), std.bytes.of_str("made-up secreT")) && !same(s.view(), [])
+        assert random(32) != random(32)
+    }
+}

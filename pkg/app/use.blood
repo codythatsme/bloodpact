@@ -1,0 +1,52 @@
+/// `vault-approval use`: the host sends the request, and we show what the website answered.
+namespace app
+
+@derive(std.Json)
+priv struct UseRequest { action: str = "use", title: str, url: str, method: str, headers: str, body: str }
+
+pub fn run_use(h: Here, u: UseArgs) -> u8 needs { Asking, std.sys.Fs, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
+    let body = u.data.clone() ?? ""
+    if body.starts_with("@") {
+        let file = body[1..].clone()
+        body = std.sys.Fs.read_text(file) catch { _ => fail Refused { message: "Can't read ${quoted(file)} as text, so nothing was asked for." } }
+    }
+    let headers: Vec<Vec<str>> = []
+    for line in u.header {
+        let std.text.Pair { before, after } = std.text.split_once(line, ":") ?? { fail Usage { message: "Headers look like 'Name: value'." } }
+        headers.push([before.trim(), after.trim()])
+    }
+    let output = filled(u.output)
+    if output is .Some(file) { check_can_write(file)? }
+    let method = std.text.upper(filled(u.method) ?? if body.is_empty() { "GET" } else { "POST" })
+    std.sys.Stdio.eprintln(WAITING)
+    let answer = ask(h, std.json.encode(UseRequest { title: u.title.clone(), url: u.url.clone(), method, headers: std.json.encode(headers), body }))?
+    if answer.status != "sent" { return report(answer)? }
+
+    let code = answer.code ?? { fail unavailable() }
+    if u.include {
+        std.sys.Stdio.eprintln("HTTP $code")
+        for pair in answer.headers { std.sys.Stdio.eprintln(std.text.join(pair, ": ")) }
+    }
+    let reply = std.enc.base64_decode_vec(std.bytes.of_str(answer.body ?? { fail unavailable() }), .Standard) catch { _ => fail unavailable() }
+    if output is .Some(file) {
+        let fd = std.sys.Fs.open(file, .Truncate)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, reply)?
+    } else { std.sys.Stdio.write_out(reply)? }
+    if code < 400 { return 0 }
+    std.sys.Stdio.eprintln("The site answered $code.")
+    22
+}
+
+/// The request may only work once, so find out before sending it that there's somewhere to keep the reply.
+priv fn check_can_write(file: str) needs { std.sys.Fs } fails { Refused } {
+    let opened = try {
+        // An existing file is left as it is until there's a reply. A device or pipe is left alone altogether.
+        let new = !std.sys.Fs.exists(file)?
+        if new || std.sys.Fs.stat(file)?.kind is .File | .Dir {
+            std.sys.Fs.close(move std.sys.Fs.open(file, .Append)?)?
+            if new { std.sys.Fs.remove(file)? }
+        }
+    }
+    if opened is .Err(_) { fail Refused { message: "Can't write to ${quoted(file)}, so nothing was asked for." } }
+}

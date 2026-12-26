@@ -1,0 +1,229 @@
+/// What the 1Password program answers, and what a login lets agents do.
+namespace core
+
+/// One entry of the vault's list. It holds nothing secret.
+pub struct Listed { pub id: str, pub title: str, pub category: str, pub sites: Vec<Origin> }
+
+/// Every item in the vault.
+pub fn listed(answer: [u8]) -> Vec<Listed> fails { Failure } {
+    try {
+        let all = whole(answer)?
+        let out: Vec<Listed> = []
+        while all.next_elem()? is .Some(i) { out.push(Listed { id: named(i, "id")?, title: named(i, "title")?, category: named(i, "category")?, sites: sites(i)? }) }
+        out
+    } catch { std.json.Bad { .. } => fail .VaultError }
+}
+
+/// The id of the one item with exactly this title.
+pub fn find(all: Vec<Listed>, title: str) -> str fails { Failure } {
+    let same = [i.id.clone() for i in all if i.title == title]
+    if same.len() != 1 || !is_id(same[0]) { fail .Unknown }
+    same[0].clone()
+}
+
+pub fn is_taken(all: Vec<Listed>, title: str) -> bool {
+    let low = std.text.lower(title)
+    all.any { i => std.text.lower(i.title) == low }
+}
+
+/// 1Password's own names for items and vaults.
+pub fn is_id(s: str) -> bool { s.len() == 26 && is_low(s, "") }
+
+/// Whether an agent can ask for it by name: not a document, nor a title that a request would refuse.
+pub fn Listed.is_usable(i: Listed) -> bool { plain(i.title, 100) && i.category != "DOCUMENT" }
+
+pub struct Vault { pub id: str, pub name: str }
+
+/// The vaults a token opens.
+pub fn vaults(answer: [u8]) -> Vec<Vault> fails { Failure } {
+    try {
+        let all = whole(answer)?
+        let out: Vec<Vault> = []
+        while all.next_elem()? is .Some(v) { out.push(Vault { id: named(v, "id")?, name: named(v, "name")? }) }
+        out
+    } catch { std.json.Bad { .. } => fail .VaultError }
+}
+
+/// What to call it on a screen. Anyone who shares a vault can name it, so an odd name isn't printed.
+pub fn Vault.title(v: Vault) -> str { if plain(v.name, 100) { v.name.clone() } else { v.id.clone() } }
+
+priv struct Field { id: str, label: Option<str>, kind: str, value: str, code: str }
+
+/// One login in full. Read with `--reveal` it holds secrets, so close it on every path.
+pub linear struct Item { pub id: str, pub sites: Vec<Origin>, priv fields: Vec<Field> }
+
+/// Refuses an answer about any other vault or title than the one that was asked for.
+pub fn Item.read(answer: [u8], vault: str, title: str) -> Item fails { Failure } {
+    try { item(answer, vault, title)? } catch {
+        std.json.Bad { .. } => fail .VaultError
+        _ => ?
+    }
+}
+
+priv fn item(answer: [u8], vault: str, title: str) -> Item fails { Failure, std.json.Bad } {
+    let i = whole(answer)?
+    let from = match i.opt_field("vault")? { .Some(v) => named(v, "id")?, .None => "" }
+    if from != vault || named(i, "title")? != title || named(i, "category")? == "DOCUMENT" { fail Failure.Unexpected }
+    // Enough for almost any login at once: short text lives inside the list, so growing would leave a copy behind.
+    let out = Item { id: named(i, "id")?, sites: sites(i)?, fields: Vec.with_capacity(64) }
+    errdefer Item.close(move out)
+    if i.opt_field("fields")? is .Some(fields) {
+        let rest = fields
+        while rest.next_elem()? is .Some(f) {
+            out.fields.push(Field { id: named(f, "id")?, label: text(f, "label")?, kind: named(f, "type")?, value: named(f, "value")?, code: named(f, "totp")? })
+        }
+    }
+    out
+}
+
+pub fn Item.close(move i: Item) {
+    let Item { fields, .. } = move i
+    for f in mut fields {
+        std.text.zeroize(mut f.value)
+        std.text.zeroize(mut f.code)
+    }
+}
+
+/// A field by its id or its label.
+priv fn Item.field(i: Item, name: str) -> Option<view Field> {
+    if name == "otp" {
+        for f in i.fields { if f.kind == "OTP" { return .Some(f) } }
+        return .None
+    }
+    for f in i.fields { if f.kind != "OTP" && f.id == name { return .Some(f) } }
+    let low = std.text.lower(name)
+    let found: Option<u64> = .None
+    for n in 0..i.fields.len() {
+        let f = i.fields[n]
+        if f.kind != "OTP" && f.label is .Some(label) && std.text.lower(label) == low {
+            if found is .Some(_) { return .None }
+            found = .Some(n)
+        }
+    }
+    if found is .Some(n) { .Some(i.fields[n]) } else { .None }
+}
+
+pub fn Item.has(i: Item, name: str) -> bool { i.field(name) is .Some(_) }
+
+/// What an agent may be given under this name. For "otp" that is the current code, never what makes the codes.
+pub fn Item.value(i: Item, name: str) -> view str fails { Failure } {
+    let .Some(f) = i.field(name) else { fail .NoField }
+    let v = if name == "otp" { f.code } else { f.value }
+    if v.is_empty() || v.len() > 65536 { fail .NoField }
+    v
+}
+
+/// What the fields are called, for an agent that asked for one that isn't there.
+pub fn Item.names(i: Item) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in i.fields {
+        let name = if f.kind == "OTP" { "otp" } else if f.label is .Some(label) { label.clone() } else { f.id.clone() }
+        if !name.is_empty() && name != "notesPlain" { out.push(name) }
+    }
+    out
+}
+
+/// The built-in username, the only value given out without approval. It goes by the field's fixed id and plain-text
+/// type, never its label, so a concealed field that someone named "username" still needs Face ID.
+pub fn Item.username(i: Item) -> view str fails { Failure } {
+    let found: Option<u64> = .None
+    for n in 0..i.fields.len() {
+        if i.fields[n].id == "username" {
+            if found is .Some(_) { fail .NoField }
+            found = .Some(n)
+        }
+    }
+    let .Some(n) = found else { fail .NoField }
+    if i.fields[n].kind != "STRING" || !plain(i.fields[n].value, 300) { fail .NoField }
+    i.fields[n].value
+}
+
+/// Refuses any destination that isn't saved on the login.
+pub fn Item.allow(i: Item, to: Origin) fails { Failure } {
+    if i.sites.is_empty() { fail .NoSite }
+    if !i.sites.contains(to) { fail .WrongSite }
+}
+
+/// The values a web request can be filled with.
+pub fn Item.secrets(i: Item) -> Secrets {
+    let out = Secrets.new()
+    for f in i.fields {
+        if (f.id == "username" || f.id == "password" || f.id == "credential") && !f.value.is_empty() { out.set(f.id, f.value) }
+        if f.kind == "OTP" && !f.code.is_empty() { out.set("otp", f.code) }
+    }
+    if out.get("username") is .Some(user) && out.get("password") is .Some(password) {
+        let both = "$user:$password"
+        let basic = std.enc.base64_str(both, .Standard)
+        out.set("basic", basic)
+        std.text.zeroize(mut both)
+        std.text.zeroize(mut basic)
+    }
+    out
+}
+
+/// What the 1Password program needs to save a new login.
+pub fn new_item(a: Action) -> std.bytes.Bytes {
+    let w = std.json.Writer.with_capacity(4096 + a.password.len() * 6)
+    w.begin_object()
+    w.field_str("category", "LOGIN")
+    w.field_str("title", a.title)
+    w.key("urls")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("href", a.website)
+    w.field_bool("primary", true)
+    w.end_object()
+    w.end_array()
+    w.key("fields")
+    w.begin_array()
+    push_field(mut w, "username", "STRING", a.username)
+    push_field(mut w, "password", "CONCEALED", a.password)
+    w.end_array()
+    w.end_object()
+    w.finish_bytes()
+}
+
+priv fn push_field(mut w: std.json.Writer, id: str, kind: str, value: str) {
+    w.begin_object()
+    w.field_str("id", id)
+    w.field_str("type", kind)
+    w.field_str("purpose", std.text.ascii_upper_str(id))
+    w.field_str("label", id)
+    w.field_str("value", value)
+    w.end_object()
+}
+
+/// All of `from`, which must be one JSON value and nothing else.
+priv fn whole(from: [u8]) -> std.json.Cursor fails { std.json.Bad } {
+    let at: u64 = 0
+    std.json.skip_value(from, mut at)?
+    let end = std.json.skip_ws(from, at)
+    if end != from.len() { fail std.json.Bad { at: end, expected: "the end", found: std.json.lex(from, mut end) } }
+    std.json.Cursor.new(from)
+}
+
+/// The text under `key` of an object. None if it isn't there or isn't text.
+priv fn text(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return .None }
+    if v.kind()? is .Str { .Some(v.as_str()?) } else { .None }
+}
+
+priv fn named(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { text(c, key)? ?? "" }
+
+/// The websites saved on an item: its addresses, and the host name some kinds of item have as a field.
+priv fn sites(i: std.json.Cursor) -> Vec<Origin> fails { std.json.Bad } {
+    let raw: Vec<str> = []
+    if i.opt_field("urls")? is .Some(urls) {
+        let rest = urls
+        while rest.next_elem()? is .Some(u) { if text(u, "href")? is .Some(href) { raw.push(href) } }
+    }
+    if i.opt_field("fields")? is .Some(fields) {
+        let rest = fields
+        while rest.next_elem()? is .Some(f) {
+            if text(f, "id")? == Option<str>.Some("hostname") && text(f, "value")? is .Some(host) { raw.push(host) }
+        }
+    }
+    let out: Vec<Origin> = []
+    for r in raw { if Origin.read(r) is .Some(o) && !out.contains(o) { out.push(o) } }
+    out
+}

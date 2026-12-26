@@ -1,0 +1,315 @@
+/// What agents may ask, here and on other machines, and what happens then.
+namespace host
+
+pub struct Host { pub settings: core.Settings, pub config: core.Config }
+
+pub bundle Work = { Vault, Desk, Bell, Roll, Keys, Waits, native.curl.Raw, p256.Raw, std.sys.Clock, std.sys.Stdio }
+
+priv fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.time.Timestamp { ns: (wall() * core.SECOND).to_i64() })} $line")
+}
+
+/// Who asked, for the log. Nothing if it was one of the host's own agents.
+priv fn by(m: core.Machine) -> str { if m.key == core.HOST_KEY { "" } else { " | ${m.name}" } }
+
+/// Milliseconds since 1970.
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
+
+/// Seconds since 1970.
+priv fn wall() -> u64 needs { std.sys.Clock } { wall_ms() / 1000 }
+
+/// The answer to a line from the socket. `caller` is the connection it came on, and `uid` whose program sent it.
+priv fn answer_line(h: Host, caller: std.os.BorrowedFd, uid: u32, line: [u8]) -> std.bytes.Bytes needs { Work } {
+    let ask: core.Ask = match move (try core.Ask.read(line)) { .Ok(ask) => move ask, .Err(f) => return core.said(f.status()) }
+    defer ask.wipe()
+    answer(h, caller, core.Sender { machine: core.Machine { name: h.config.name.clone(), key: core.HOST_KEY }, rank: if uid == h.settings.root_uid { .Root } else { .Owner } }, ask)
+}
+
+/// The answer to one request, whichever door it came through. `caller` can be read from once whoever asked has left.
+priv fn answer(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } {
+    try { handle(h, caller, from, ask)? } catch { f => core.said(f.status()) }
+}
+
+priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let s = h.settings
+    let me = from.machine
+    from.may(ask.text("action"))?
+    match ask.text("action") {
+        // Machines are also told the version, so that they can say which side to update.
+        "status" => {
+            let more: Vec<(str, str)> = []
+            if from.rank is .Machine { more.push(("version", core.VERSION)) } else if Keys.card() is .None { more.push(("others", "unavailable")) }
+            if h.config.notify is .None {
+                more.push(("rings", "no"))
+                more.push(("address", h.config.site.text()))
+            }
+            core.with_pairs(status(s)?, more)
+        }
+        "revoke" => {
+            Desk.revoke(me.key)
+            log(if me.key == core.HOST_KEY { "revoke - all windows ended" } else { "revoke - its windows ended${by(me)}" })
+            core.said("revoked")
+        }
+        "list" => {
+            if ask.len() != 1 { fail .Invalid }
+            if !is_paired(s)? { fail .Unpaired }
+            Desk.count(me.key, .List)?
+            let all = list_items(caller, s) catch { f => {
+                log("list - ${f.status()}${by(me)}")
+                fail f
+            } }
+            log("list - names only${by(me)}")
+            core.with_items(all)
+        }
+        "username" => {
+            let title = ask.text("title")
+            if ask.len() != 2 || !core.plain(title, 100) { fail .Invalid }
+            if !is_paired(s)? { fail .Unpaired }
+            Desk.count(me.key, .Username)?
+            let r = username(caller, s, title) catch { f => {
+                log("username - ${f.status()}${by(me)} | $title")
+                fail f
+            } }
+            log("username - shown${by(me)} | $title")
+            r
+        }
+        "enroll" => enroll(h, caller, ask)?
+        "pair" => pair(caller, s, ask)?
+        "invite" => invite(h, ask)?
+        "machines" => {
+            let _ = card()?
+            core.with_machines(Desk.machines())
+        }
+        "remove" => remove(ask)?
+        "leave" => {
+            let gone = Roll.leave(me.key)?
+            tell_removed("leave", gone)
+            core.said("left")
+        }
+        // The answer to its first one may have been lost, so it can ask again. It's the same machine as before.
+        "join" if from.rank is .Machine => joined(h, me)
+        _ => request(h, caller, me, ask)?
+    }
+}
+
+/// "ready" is only said when both files really open.
+priv fn status(s: core.Settings) -> str needs { std.sys.Fs, sodium.Raw, p256.Raw } fails { core.Failure } {
+    if !is_paired(s)? { return "unpaired" }
+    core.Account.close(read_account(s)?)
+    if read_passkeys(s.state)?.is_empty() { "no_passkey" } else { "ready" }
+}
+
+priv fn username(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> std.bytes.Bytes needs { Vault } fails { core.Failure } {
+    let i = find_item(caller, s, title)?
+    defer core.Item.close(move i)
+    core.with_text("username", "username", i.username()?)
+}
+
+/// Phone setup. Without a code it opens one, which only root's terminal sees: whoever types it first can approve from then
+/// on. With that code it waits for the phone, for a minute at a time.
+priv fn enroll(h: Host, caller: std.os.BorrowedFd, ask: core.Ask) -> std.bytes.Bytes needs { Desk, Waits, std.sys.Fs, std.sys.Clock, std.sys.Stdio, p256.Raw } fails { core.Failure } {
+    let code = ask.text("code").to_owned()
+    if code.is_empty() {
+        let alone = ask.text("replace") == "yes"
+        if ask.len() != (if alone { 2 } else { 1 }) { fail .Invalid }
+        // Here, and not only once the phone has made a passkey for nothing.
+        if !alone && read_passkeys(h.settings.state)?.len() >= PHONES_MOST { fail .TooManyPhones }
+        let new = Desk.open_setup(alone)
+        log("enroll - opened")
+        return core.with_pairs("open", [("address", "${h.config.site.text()}/enroll"), ("setup", new)])
+    }
+    if ask.len() != 2 { fail .Invalid }
+    let ends = native.ticks() + 60 * core.SECOND
+    loop {
+        if (Desk.is_set_up(code) ?? { fail .Expired }) { return core.with_text("enrolled", "phones", "${read_passkeys(h.settings.state)?.len()}") }
+        if native.ticks() >= ends { return core.said("open") }
+        if has_left(caller, 300_000_000) {
+            Desk.close_setup(code)
+            fail .Cancelled
+        }
+    }
+}
+
+/// Stores a 1Password token, if it opens one vault and nothing else. The one from before stays until then, so a wrong paste
+/// costs nothing.
+priv fn pair(caller: std.os.BorrowedFd, s: core.Settings, ask: core.Ask) -> std.bytes.Bytes needs { Vault } fails { core.Failure } {
+    let token = ask.text("token")
+    if ask.len() != 2 || !core.is_token(token) { fail .Invalid }
+    let copy = std.bytes.of_str(token)
+    let secret = sodium.Secret.take(mut copy)
+    defer sodium.Secret.close(move secret)
+    let found = core.vaults(Op.run(caller, ["vault", "list"], "", secret)?)?
+    if found.len() != 1 || !core.is_id(found[0].id) {
+        return core.with_texts("wrong_scope", "vaults", [v.title() for v in found])
+    }
+    save_account(s, found[0].id, token)?
+    core.with_text("paired", "vault", found[0].title())
+}
+
+/// Everything that a person has to approve.
+priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let a = if ask.text("action") == "join" { core.Action { kind: .Join } } else { core.Action.read(ask)? }
+    defer a.wipe()
+    let s = h.settings
+    if a.kind is .Create | .Use | .Give && !is_paired(s)? { fail .Unpaired }
+    let what = a.kind.text()
+    let line = "${by(from)}${if a.kind is .Join { " | ${from.check()}" } else { a.line() }}"
+    let key = ""
+    let item = ""
+    if a.kind is .Use | .Give {
+        // Look before the phone rings, and again after: a wrong site or field never gets as far as a prompt.
+        Desk.count(from.key, .Look)?
+        let look = first_look(caller, s, a) catch { f => {
+            log("$what - ${f.status()}$line")
+            fail f
+        } }
+        match look {
+            .Refused { why, reply } => {
+                log("$what - ${why.status()}$line")
+                return reply
+            }
+            .Window { name, id } => { key = name; item = id }
+        }
+        let since = native.ticks()
+        if Desk.covers(from.key, key) {
+            Desk.count(from.key, .Covered)?
+            return release(h, caller, a, item, key, "window", line, .Window { machine: from.key.clone(), since }) catch { f => {
+                // A secret may have gone out all the same.
+                log("$what window ${f.status()}$line")
+                fail f
+            } }
+        }
+    }
+    if read_passkeys(s.state)?.is_empty() { fail .NoPasskey }
+    let lifetime = s.lifetime_ms * 1_000_000
+    let c = core.Challenge.new(a, from, item, native.ticks(), wall(), lifetime)
+    Desk.post(c) catch { f => {
+        // The vault was read for it.
+        if !item.is_empty() { log("$what - ${f.status()}$line") }
+        fail f
+    } }
+    defer Desk.close(c.id)
+    let tag = c.tag()
+    log("$what $tag waiting$line")
+    try {
+        // It stops ringing for a request that was answered, or whose caller left. If it can't ring, that only matters when
+        // the owner doesn't have the page open.
+        let rang = try ring(h, c.notice(), { => Desk.open(c.id) is .Some(_) && !has_left(caller, 0) })
+        if rang is .Err(f) && Desk.settled(c.id)? is .None && !Desk.is_watched(c.id) { fail f }
+        let (minutes, answered) = wait(caller, c)?
+        still(caller, c.ends)?
+        if !Desk.holds(c.id) { fail .Removed }
+        match a.kind {
+            .Test => {
+                log("test $tag approved$line")
+                core.said("approved")
+            }
+            .Create => {
+                save_item(s, a, caller, c)?
+                log("create $tag created$line")
+                core.said("created")
+            }
+            .Join => {
+                Roll.add(from, c.id)?
+                log("join $tag joined$line")
+                joined(h, from)
+            }
+            .Use | .Give => {
+                let r = release(h, caller, a, item, key, tag, line, .Answer { id: c.id.clone(), ends: c.ends })?
+                if Desk.allow(from.key, key, minutes, answered) { log("window $tag $minutes minutes$line") }
+                r
+            }
+        }
+    } catch { f => {
+        // Another invite took its place, so there was nothing yet to be removed from.
+        let why: core.Failure = if a.kind is .Join && f is .Removed { .NoInvite } else { f }
+        log("$what $tag ${why.status()}$line")
+        fail why
+    } }
+}
+
+priv enum Look { Refused { why: core.Failure, reply: std.bytes.Bytes }, Window { name: str, id: str } }
+
+/// Whether this login may be used this way at all, and if so its id and what a window for it would be called.
+priv fn first_look(caller: std.os.BorrowedFd, s: core.Settings, a: core.Action) -> Look needs { Vault } fails { core.Failure } {
+    let i = find_item(caller, s, a.title)?
+    defer core.Item.close(move i)
+    if a.origin is .Some(to) {
+        if (try i.allow(to)) is .Err(f) { return .Refused { why: f, reply: core.with_texts(f.status(), "saved", [o.text() for o in i.sites]) } }
+        return .Window { name: core.site_key(i.id, to), id: i.id.clone() }
+    }
+    for f in a.fields {
+        if !i.has(f) { return .Refused { why: .NoField, reply: core.with_texts(core.Failure.NoField.status(), "fields", i.names()) } }
+    }
+    .Window { name: core.fields_key(i.id, a.fields), id: i.id.clone() }
+}
+
+/// Waits for the phone. The answer is for how many minutes, and when it came.
+priv fn wait(caller: std.os.BorrowedFd, c: core.Challenge) -> (u64, u64) needs { Desk, Waits } fails { core.Failure } {
+    loop {
+        // This is also the pause: someone who hangs up is noticed at once, and an answer soon enough.
+        if has_left(caller, 150_000_000) { fail .Cancelled }
+        if native.ticks() >= c.ends { fail .Expired }
+        if Desk.settled(c.id)? is .Some(s) {
+            match s.answer { .Allow { minutes } => return (minutes, s.at), .Deny => fail .Denied }
+        }
+    }
+}
+
+/// Nothing is released to someone who left, or after the time is up.
+priv fn still(caller: std.os.BorrowedFd, ends: u64) needs { Waits } fails { core.Failure } {
+    if has_left(caller, 0) { fail .Cancelled }
+    if native.ticks() >= ends { fail .Expired }
+}
+
+/// Why a request may be released: the phone said yes to `id`, which counts until `ends`, or a window of `machine`
+/// covered it at `since`.
+priv enum Leave { Answer { id: str, ends: u64 }, Window { machine: str, since: u64 } }
+
+/// The last look before something is released. Reading the vault takes a while, and `revoke` or `remove` may have come
+/// in between.
+priv fn still_may(caller: std.os.BorrowedFd, key: str, leave: Leave) needs { Desk, Waits } fails { core.Failure } {
+    match leave {
+        .Answer { id, ends } => {
+            still(caller, ends)?
+            if !Desk.holds(id) { fail .Removed }
+        }
+        .Window { machine, .. } => {
+            still(caller, std.u64.MAX)?
+            if !Desk.covers(machine, key) { fail .Cancelled }
+        }
+    }
+}
+
+/// Whether to go on with a request that is being sent. A site can take two minutes to answer, and gets less if the caller
+/// leaves, `revoke` ends the window or `remove` the machine. If we can't tell whether the caller left, the next look will.
+priv fn is_wanted(caller: std.os.BorrowedFd, leave: Leave) -> bool needs { Desk, Waits } {
+    if is_ready(caller, .Readable, 0) ?? false { return false }
+    match leave {
+        .Answer { id, .. } => Desk.holds(id)
+        .Window { machine, since } => !Desk.were_ended(machine, since)
+    }
+}
+
+/// Reads the login again, now with its secrets, and puts them where they were approved to go. It must still be the
+/// same login: `item` is the id of the one that was shown, and `key` was made from it. `line` is the rest of the log's.
+priv fn release(h: Host, caller: std.os.BorrowedFd, a: core.Action, item: str, key: str, tag: str, line: str, leave: Leave) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let i = reveal_item(caller, h.settings, item, a.title)?
+    defer core.Item.close(move i)
+    if a.origin is .Some(to) {
+        if core.site_key(i.id, to) != key { fail .Unexpected }
+        i.allow(to)?
+        let secrets = i.secrets()
+        defer core.Secrets.close(move secrets)
+        still_may(caller, key, leave)?
+        let (code, reply) = send(h.config, a, to, secrets, { => is_wanted(caller, leave) })?
+        log("use $tag sent $code$line")
+        return reply
+    }
+    if core.fields_key(i.id, a.fields) != key { fail .Unexpected }
+    let reply = core.with_values(i, a.fields)?
+    errdefer reply.zeroize()
+    still_may(caller, key, leave)?
+    log("give $tag released$line")
+    reply
+}

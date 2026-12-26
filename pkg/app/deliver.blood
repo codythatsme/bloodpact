@@ -1,0 +1,174 @@
+/// Runs a command with a secret, copying what it prints through [[Mask]].
+namespace app
+
+/// How the command gets the secret.
+pub enum Handover {
+    Stdin { secret: Vec<u8> }
+    Env { values: Vec<(str, str)> }
+}
+
+/// How long to wait for one stream before looking at the other, at signals and at stdin.
+priv const TURN: u64 = 20_000_000
+
+/// How much fits whenever macOS says that a pipe can be written to, so that no write has to wait. Linux has room for more.
+priv const PIECE: u64 = 512
+
+/// Runs `command` and answers the exit status this program should end with: the command's own,
+/// or 128 plus the signal that ended it.
+pub fn deliver(command: Vec<str>, give: Handover, hidden: Vec<Vec<u8>>) -> u8
+    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError }
+{
+    let run = std.sys.command(command[0])
+    for word in command.view_of()[1..] { std.sys.arg(mut run, word) }
+    let secret = std.bytes.Bytes.new()
+    let stdin = match give {
+        .Stdin { secret: bytes } => { secret.push_bytes(bytes); std.sys.StdinMode.Pipe },
+        .Env { values } => { run.env = .Some(child_env(values)); std.sys.StdinMode.Inherit },
+    }
+    defer secret.zeroize()
+
+    // A reader of ours that goes away is an error to handle, not the end of us. The child gets the default back.
+    std.sys.Process.ignore_sigpipe()
+    // Opened first, so that a signal in the middle of the start isn't lost. The child doesn't inherit it.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
+    defer { let _ = try signals.close() }
+    // The same process group as this one, so that the command can read the terminal and gets its Ctrl-C.
+    let child = std.sys.spawn_io(run, std.sys.SpawnOptions {
+        stdin, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+    })?
+    defer child.abort()
+    let exit = copy(mut child, secret, hidden, signals)?
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + std.num.min(number, 127),
+        .Unknown => 1,
+    }
+}
+
+/// This program's environment with `values` in place of anything of the same name.
+priv fn child_env(values: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = std.text.from_utf8_lossy(entry.key)
+        if !values.any({ v => v.0 == name }) {
+            out.push("$name=${std.text.from_utf8_lossy(entry.value)}")
+        }
+    }
+    for v in values { out.push("${v.0}=${v.1}") }
+    out
+}
+
+/// One of the child's output streams on its way to ours.
+priv struct Pipe {
+    mask: Mask
+    err: bool
+    open: bool = true
+    /// False once nobody reads our side any more, or we have to stop while nobody does. The rest is then read and dropped.
+    heard: bool = true
+}
+
+/// Feeds and drains the child until it has ended and nothing can write to its streams any more.
+priv fn copy(mut child: std.sys.IoChild, secret: std.bytes.Bytes, hidden: Vec<Vec<u8>>, signals: std.sys.SignalWatcher) -> std.sys.Exit
+    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let out = Pipe { mask: Mask.new(hidden), err: false }
+    let err = Pipe { mask: Mask.new(hidden), err: true }
+    let sent: u64 = 0
+    let feeding = true
+    loop {
+        if feeding {
+            // A child that never reads must not stop us from copying what it prints.
+            let gone = false
+            sent += try { child.write_some(secret.view_range(sent, secret.len()))? } catch {
+                std.sys.IoError { kind, path } => match kind {
+                    .WouldBlock => 0,
+                    .BrokenPipe => { gone = true; 0 },
+                    _ => fail std.sys.io(kind, path),
+                },
+            }
+            if gone || sent == secret.len() { child.close_stdin(); feeding = false }
+        }
+        let turn = if feeding { TURN / 20 } else { TURN }
+        if out.open {
+            out.pass(mut child, turn, signals)?
+            if err.open { err.pass(mut child, 0, signals)? }
+        } else if err.open {
+            err.pass(mut child, turn, signals)?
+        } else if child.wait_within(turn)? is .Some(exit) {
+            break exit
+        }
+        while std.sys.Signals.try_recv(signals)? is .Some(signal) {
+            // Something it left running may still hold the streams, but we were asked to stop.
+            if child.try_wait()? is .Some(exit) { return exit }
+            pass_on(signal, child.pid())
+        }
+    }
+}
+
+/// Copies what one stream has ready, waiting at most `wait` for it.
+priv fn Pipe.pass(mut p: Pipe, mut child: std.sys.IoChild, wait: u64, signals: std.sys.SignalWatcher)
+    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let raw = std.bytes.Bytes.new()
+    defer raw.zeroize()
+    let n = try {
+        if p.err { child.read_stderr_within(mut raw, wait)? } else { child.read_stdout_within(mut raw, wait)? }
+    } catch {
+        std.sys.IoError { kind, path } => if kind is .TimedOut { return } else { fail std.sys.io(kind, path) },
+    }
+    let safe = std.bytes.Bytes.new()
+    if n == 0 {
+        p.open = false
+        p.mask.finish(mut safe)
+    } else {
+        p.mask.feed(raw, mut safe)
+    }
+    if !p.heard {
+        // It is still printing, so it ignored the signal it got and could go on for ever.
+        if n > 0 { send(child.pid(), std.os.SIGTERM) }
+        return
+    }
+    try {
+        p.heard = write(safe, p.err, signals)?
+    } catch {
+        std.sys.IoError { kind, path } => if kind is .BrokenPipe {
+            // What the command would have got if it were writing to our reader itself.
+            p.heard = false
+            send(child.pid(), std.sys.SIGPIPE)
+        } else { fail std.sys.io(kind, path) },
+    }
+}
+
+/// Writes to our own standard output or error. False if it stopped because a signal came while nobody was reading. `copy`
+/// then passes the signal on.
+priv fn write(bytes: [u8], err: bool, signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    // What can't be watched, such as a file on Linux, doesn't keep anyone waiting either.
+    let watched = (try std.sys.Poll.register(mut poller, if err { 2 } else { 1 }, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Writable))) is .Ok(_)
+    if std.sys.Signals.poll_fd(signals) is .Some(came) {
+        std.sys.Poll.register_fd(mut poller, came, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        if watched {
+            while std.sys.Poll.wait(mut poller, mut events, .None)? == 0 { }
+            if !events.any({ e => e.token.raw == 0 }) { return false }
+        }
+        let end = std.num.min(at + PIECE, bytes.len())
+        if err { std.sys.Stdio.write_err_bytes(bytes[at..end])? } else { std.sys.Stdio.write_out(bytes[at..end])? }
+        at = end
+    }
+    true
+}
+
+/// A terminal sends Ctrl-C to the command as well as to us. From anywhere else, only we got it.
+priv fn pass_on(signal: std.sys.Signal, pid: u32) needs { std.sys.Process, std.sys.Stdio } {
+    let typed = (signal is .Int | .Quit) && [0i32, 1, 2].any({ fd => std.sys.Stdio.is_tty(fd) })
+    if !typed { send(pid, signal.number()) }
+}
+
+priv fn send(pid: u32, signal: i32) needs { std.sys.Process } {
+    if pid > 0 { let _ = try std.sys.Process.kill(pid.to_u64(), signal) }
+}
