@@ -139,11 +139,11 @@ group('a new computer joins, from the invite to its first question', async () =>
   // The computer itself shows the characters before anyone is asked to say yes, and they are those of the key that it really used.
   const characters = messages.check(h.way.seen.at(-1).body.subarray(0, 32)); await until('the eight characters on the new computer', () => p.text().includes(characters), 2000);
   const page = await h.page(r), text = page.text(), [one, two] = characters.split('-');
-  assert(text.includes('Let Linux box join?'), text); assert.match(text, RegExp(`\\b${one}\\W+${two}\\b`));
-  assert(text.includes('They must match the screen of the new computer itself. If an agent told you them, look yourself.'), text);
-  assert.match(text, /names/); assert.match(text, /usernames/); assert.match(text, /any login/); assert(!text.includes('This name was used before'), 'it warns about a name that is new');
+  assert.deepEqual(text.split('\n').slice(1, 2), ['Linux box'], text); assert(text.includes('Type\nNew computer'), text); assert.match(text, RegExp(`\\b${one}\\W+${two}\\b`));
+  assert(text.includes('Must match the new computer\'s own screen'), text);
+  assert.match(text, /names/); assert.match(text, /usernames/); assert.match(text, /Any login/); assert(!text.includes('Name used before'), 'it warns about a name that is new');
   assert(!/Test approval/.test(text), text); assert(!text.includes(code.slice(1, 23)), 'the page shows the code');
-  await page.tap('Face ID'); const done = await p; page.close(); assert.equal(done.code, 0, done.out + done.err);
+  await page.tap('Approve'); const done = await p; page.close(); assert.equal(done.code, 0, done.out + done.err);
 
   const files = await m.files(), saved = JSON.parse(await m.read(m.folder + '/host.json')); assert(files.length <= 2, 'left behind: ' + J(files));
   for (const f of files) assert.equal(f.mode, 0o600, `${f.file} can be read by others`);
@@ -247,7 +247,7 @@ nodeOnly('names are ordinary text, no two alike, and the phone says if a differe
   for (const bad of ['', '   ', '...', '-', 'a'.repeat(31), 'two\nlines', 'a\tb', 'a\u202eb', 'Studio', 'STU-DIO', 'Studіo', 'Ｓtudio', 'Studioㅤ', 'ㅤ', 'Stud1o', 'Lіnux box', 'Línux b0x', 'Linux box', 'linux BOX', 'Linux-box', 'linuxbox.']) assert.notEqual(await invite(bad), 0, `${J(bad)} was accepted as a name`);
   for (const good of ['a'.repeat(30), 'Büro 2', "Ada's laptop", 'Linux box 2']) assert.equal(await invite(good), 0, `${J(good)} was refused as a name`);
   assert.match((await h.cli('invite', 'linux box')).err, /vault-approval remove/, 'it doesn\'t say what to do if it is the same computer');
-  const warns = async (m, who) => { const p = m.join(await h.invite(who)), r = await h.ring('Let a new computer join?'), page = await h.page(r), text = page.text(); page.close(); assert(text.includes(messages.check(m.key).slice(0, 4)), text); await h.yes(r); assert.equal((await p).status, 'joined'); return text.includes("This name was used before. If you didn't start this yourself just now, choose Deny."); };
+  const warns = async (m, who) => { const p = m.join(await h.invite(who)), r = await h.ring('Let a new computer join?'), page = await h.page(r), text = page.text(); page.close(); assert(text.includes(messages.check(m.key).slice(0, 4)), text); await h.yes(r); assert.equal((await p).status, 'joined'); return text.includes("Name used before. Deny if you didn't just start this yourself."); };
   await h.removed('LINUX-BOX'); refused(await a.ask(status)); h.later(301);
   assert.equal(await warns(new NodeMachine(h.way), 'linux box'), true, 'another computer took the name and the phone doesn\'t say so'); await h.removed('linux box');
   const c = new NodeMachine(h.way); assert.equal(await warns(c, 'Laptop'), false); await h.removed('Laptop');
@@ -304,18 +304,18 @@ group('every command gives the same on a machine as on the host', async () => {
   return `${results.length} commands`;
 });
 
-nodeOnly('the phone names the machine in the notification, the title and the button of every request', async () => {
+nodeOnly('the phone names the machine and the type in every request', async () => {
   const h = await newHost(), box = await h.joined('Linux box'), asked = [giving(), use(), create('New One'), test];
   for (const who of [box, h]) for (const o of asked) {
-    const p = who.ask(o), r = await h.ring(who.called), page = await h.page(r), text = page.text(), title = text.split('\n').find(l => l.endsWith('?') || /test/i.test(l)) ?? '', where = `${o.action} from ${who.called}: `;
-    assert(r.title.includes(who.called), where + r.title); assert(title.includes(who.called), `${where}the page's title doesn't name it:\n${text}`);
-    assert(page.buttons().some(b => b.includes(who.called) && b.includes('Face ID')), `${where}no button names it: ${page.buttons()}`);
-    if (o.action === 'give') { assert.equal(title, `Release Demo to ${who.called}?`); assert(page.buttons().includes(`Release to ${who.called} with Face ID`), page.buttons().join()); }
-    if (o.action === 'use') assert(text.includes('Studio') && text.includes(who.called) && /only/.test(text), `${where}it doesn't say who sends it and who sees the reply:\n${text}`);
+    const p = who.ask(o), r = await h.ring(who.called), page = await h.page(r), text = page.text(), lines = text.split('\n'), row = name => lines[lines.indexOf(name) + 1], where = `${o.action} from ${who.called}: `;
+    assert(r.title.includes(who.called), where + r.title); assert.equal(lines[1], o.title ?? 'Approval test', where + text);
+    assert.equal(row('Type'), {give: 'Release', use: 'Web request', create: 'New login', test: 'Test'}[o.action], where + text); assert.equal(row(o.action === 'give' ? 'Goes to' : 'From'), who.called, where + text);
+    assert.deepEqual(page.buttons(), ['give', 'use'].includes(o.action) ? ['Approve', 'Approve for 15 minutes', 'Deny'] : ['Approve', 'Deny']);
+    if (o.action === 'use') assert.equal(row('Goes to'), new URL(o.url).origin, where + text);
     assert(o.action === 'give' || !/can no longer|before/.test(text), text); page.close(); await h.no(r); assert.equal((await p).status, 'denied');
   }
   // Without a name in config.json the host is what it always was.
-  const old = await newHost({name: null}), p = old.ask(giving()), page = await old.page(await old.ring('Demo')); assert(page.text().includes('Release Demo to Mac?'), page.text()); page.close(); p.leave();
+  const old = await newHost({name: null}), p = old.ask(giving()), page = await old.page(await old.ring('Demo')); assert(page.text().includes('Goes to\nMac\n'), page.text()); page.close(); p.leave();
 });
 
 group('the host\'s own agents and two machines wait at the same time, and each gets its own answer', async () => {
@@ -403,8 +403,8 @@ group('"remove" ends a machine\'s waiting request and 15 minutes at once, and te
   assert.equal((await others).values['Alarm PIN'], pin2, 'removing one machine disturbed another');
   // It can clean up after itself and join again as a new computer, which the phone says.
   await m.run('leave'); assert.equal(await m.read(m.folder + '/host.json'), null, '"leave" on a machine that was removed left its file there, so it can\'t join again');
-  const again = m.join(h, await h.invite()), page = await h.page(await h.ring('Let a new computer join?')); assert(page.text().includes("This name was used before. If you didn't start this yourself just now, choose Deny."), page.text());
-  await page.tap('Face ID'); page.close(); assert.equal((await again).code, 0); assert.equal((await m.run('status')).out, 'ready\n');
+  const again = m.join(h, await h.invite()), page = await h.page(await h.ring('Let a new computer join?')); assert(page.text().includes("Name used before. Deny if you didn't just start this yourself."), page.text());
+  await page.tap('Approve'); page.close(); assert.equal((await again).code, 0); assert.equal((await m.run('status')).out, 'ready\n');
 });
 
 nodeOnly('"remove" while the vault is being read still releases nothing', async () => {

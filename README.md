@@ -94,7 +94,7 @@ The host's own address, without anything after it, shows what is waiting for you
    For a Mac, use the file from [Set it up](#set-it-up), and `sudo mkdir -p /usr/local/bin` before the last command.
 2. On the host: `vault-approval invite "Linux box"`. It prints one command, which works for 10 minutes and for one computer. A name has Latin letters, digits, spaces and a few signs, and no two may look alike.
 3. Run that command on the new computer, in a terminal of your own. It shows eight characters.
-4. Your phone asks **Let Linux box join?** Compare the eight characters with the new computer's own screen, not with what an agent tells you. If an agent ran the command, `vault-approval status` there shows them too. Then approve.
+4. Your phone shows **Linux box**, with the type **New computer**. Compare the eight characters with the new computer's own screen, not with what an agent tells you. If an agent ran the command, `vault-approval status` there shows them too. Then approve.
 5. On the new computer: `vault-approval skill --install`.
 
 If the connection breaks during step 3 or 4, run the same command again within the 10 minutes. It doesn't ask again if you had approved already.
@@ -102,7 +102,7 @@ If the connection breaks during step 3 or 4, run the same command again within t
 ### What it can do then
 
 - **Without asking you:** see the titles, types and websites in the vault, and look up usernames, one at a time.
-- **With your approval:** `give`, `use` and `create`, with any login in the vault. The notification, the page and its buttons name the computer.
+- **With your approval:** `give`, `use` and `create`, with any login in the vault. The notification and the page name the computer.
 - **Never:** let in or remove another computer, or change the vault, the notifications or the phone. Those only work on the host.
 
 With `give`, the secret goes to the computer that asked. With `use`, the host sends the web request, so `localhost` in an address means the host, and the computer that asked only gets the reply.
