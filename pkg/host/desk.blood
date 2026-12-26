@@ -34,6 +34,8 @@ pub shareable service Desk {
     /// The first answer counts.
     fn settle(id: str, answer: core.Answer) -> bool
     fn settled(id: str) -> Option<core.Settled> fails { core.Failure }
+    /// "approved", "denied" or "gone".
+    fn ended(id: str) -> str
     fn count(machine: str, what: core.Lookup) fails { core.Failure }
     fn covers(machine: str, window: str) -> bool
     /// Whether every window of this machine was ended at `since` or later.
@@ -78,6 +80,7 @@ pub layer Desk.Memory(name: str, machines: core.Machines, gap: u64): Desk needs 
     fn around(c: core.Challenge) -> core.Around { std.sync.Shared.with_mutex(board) { mut b => b.around(c, native.ticks()) } }
     fn settle(id: str, answer: core.Answer) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.settle(id, answer, native.ticks()) } }
     fn settled(id: str) -> Option<core.Settled> fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.settled(id)? } }
+    fn ended(id: str) -> str { std.sync.Shared.with_mutex(board) { mut b => b.ended(id) } }
     fn count(machine: str, what: core.Lookup) fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.count(machine, what, native.ticks())? } }
     fn covers(machine: str, window: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.covers(machine, window, native.ticks()) } }
     fn were_ended(machine: str, since: u64) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.were_ended(machine, since) } }

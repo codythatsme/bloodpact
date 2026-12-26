@@ -89,6 +89,10 @@ priv struct Seen { id: Vec<u8>, until: u64 }
 /// How many milliseconds a question's time may be off.
 priv const LATE: u64 = 120_000
 
+/// How a request was answered, for a page that comes to it later.
+priv struct Answered { id: str, how: str }
+priv const ANSWERED_MOST: u64 = 50
+
 pub struct Board {
     /// What the host is called.
     pub host: str
@@ -100,6 +104,8 @@ pub struct Board {
     priv invite: Option<Invite>
     priv setup: Option<Setup>
     priv news: Vec<News>
+    /// The latest comes first.
+    priv answered: Vec<Answered>
     /// When the page last asked what is waiting.
     priv looked: Option<u64>
     /// Which start of the host this is, and what both clocks said then. The one that anybody can set isn't looked at again.
@@ -113,7 +119,7 @@ pub struct Board {
 /// `now` is the clock that counts sleep and `wall` is milliseconds since 1970.
 pub fn Board.new(host: str, machines: Machines, gap: u64, now: u64, wall: u64) -> Board needs { sodium.Raw } {
     let own = Place.new(HOST_KEY, gap, 0)
-    let b = Board { host: host.clone(), gap, machines: Machines.new(), places: [own, Place.new(JOINING, gap, 0)], invite: .None, setup: .None, news: [], looked: .None, start: code(16), wall, began: now, seen: [], strangers: Tally.new() }
+    let b = Board { host: host.clone(), gap, machines: Machines.new(), places: [own, Place.new(JOINING, gap, 0)], invite: .None, setup: .None, news: [], answered: [], looked: .None, start: code(16), wall, began: now, seen: [], strangers: Tally.new() }
     b.set_machines(machines, now)
     b
 }
@@ -293,8 +299,18 @@ pub fn Board.settle(mut b: Board, id: str, answer: Answer, now: u64) -> bool {
     let .Some(c) = b.open(id, now) else { return false }
     let .Some(n) = b.find(id) else { return false }
     if c.action.kind is .Join && answer is .Deny { b.invite = .None }
+    let all = [Answered { id: id.clone(), how: if answer is .Deny { "denied" } else { "approved" } }].to_vec()
+    for a in b.answered { if all.len() < ANSWERED_MOST { all.push(a.clone()) } }
+    b.answered = all
     b.places[n].waiting = .Some(Waiting { challenge: move c, settled: .Some(Settled { answer, at: now }) })
     true
+}
+
+/// What a page says about a request that can't be answered any more: "approved", "denied", or "gone" if nobody answered it
+/// in time or that was long ago.
+pub fn Board.ended(b: Board, id: str) -> str {
+    for a in b.answered { if a.id == id { return a.how.clone() } }
+    "gone"
 }
 
 /// The answer, if there is one yet. `Removed` if the request is gone, so that nobody waits for it any longer.

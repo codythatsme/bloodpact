@@ -27,7 +27,7 @@ test "one request of a machine waits at a time, and its first answer counts" {
             assert (try b.post(two, t + 60 * SECOND)) is .Err(.Busy)
             assert b.open(one.id, t) is .Some(c) && c.digest(0) == one.digest(0)
             assert b.open(two.id, t) is .None && !b.settle(two.id, .Deny, t) && b.settled(one.id)? is .None
-            assert b.settle(one.id, .Allow { minutes: 15 }, t + SECOND)
+            assert b.ended(one.id) == "gone" && b.settle(one.id, .Allow { minutes: 15 }, t + SECOND) && b.ended(one.id) == "approved"
             assert !b.settle(one.id, .Deny, t + SECOND) && b.settled(one.id)? == Option<Settled>.Some(Settled { answer: .Allow { minutes: 15 }, at: t + SECOND })
             // Answered, so there is nothing left to show or to answer, but it is there until it is released.
             assert b.open(one.id, t + SECOND) is .None && b.holds(one.id) && !b.holds(two.id) && (try b.settled(two.id)) is .Err(.Removed)
@@ -35,7 +35,7 @@ test "one request of a machine waits at a time, and its first answer counts" {
             assert (try b.post(two, t + 60 * SECOND)) is .Err(.Busy)
             b.close(one.id)
             // Being told "busy" didn't use up a prompt, and prompts are 8 seconds apart.
-            assert !b.holds(one.id) && (try b.post(two, t + 7 * SECOND)) is .Err(.RateLimited)
+            assert !b.holds(one.id) && b.ended(one.id) == "approved" && (try b.post(two, t + 7 * SECOND)) is .Err(.RateLimited)
             b.post(two, t + 8 * SECOND)?
         }
     }
@@ -51,6 +51,7 @@ test "machines don't wait for each other, and each request has its own answer" {
             all.push(c)
         }
         assert b.settle(all[2].id, .Deny, 1) && b.settle(all[0].id, .Allow { minutes: 0 }, 2)
+        assert b.ended(all[2].id) == "denied" && b.ended(all[0].id) == "approved" && b.ended(all[1].id) == "gone"
         assert b.settled(all[2].id)? is .Some(x) && x.answer is .Deny && b.settled(all[1].id)? is .None && b.open(all[1].id, 3) is .Some(c) && c.machine.name == "Linux box"
         assert b.settled(all[0].id)? is .Some(y) && y.answer is .Allow { minutes } && minutes == 0
     }

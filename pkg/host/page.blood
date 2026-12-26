@@ -36,45 +36,45 @@ function facts(rows){$("facts").replaceChildren(...rows.filter(r=>r[1]).map(([k,
 function buttons(list){$("actions").replaceChildren(...list.map(([label,go,run])=>{const b=document.createElement("button");b.textContent=label;if(go)b.className="go";b.onclick=run;return b}))}
 function check(code){$("check").replaceChildren(...code.split("-").filter(Boolean).map(t=>{const s=document.createElement("span");s.textContent=t;return s}))}
 function busy(on){for(const b of $("actions").children)b.disabled=on}
-function finish(title,lead){clearInterval(clock);facts([]);$("ask").hidden=true;$("more").hidden=true;$("cut").textContent="";check("");buttons([["See what is waiting",false,()=>{location.href="/"}]]);show(title,lead)}
+function finish(title,lead){clearInterval(clock);facts([]);$("ask").hidden=true;$("more").hidden=true;$("cut").textContent="";check("");buttons([["Requests",false,()=>{location.href="/"}]]);show(title,lead)}
 async function post(path,body){const r=await fetch(path,{method:"POST",body:JSON.stringify(body)});return[r.ok,await r.json().catch(()=>({}))]}
 // Some apps open links in a browser of their own, where Face ID never works for this page.
 function failed(e,what){say((e.name==="NotAllowedError"?"Cancelled.":"Couldn't "+what+": "+e.message+".")+" If it keeps failing, use Safari or Chrome.",true)}
-const gone=()=>finish("This request has ended");
+const ends={approved:"Already approved",denied:"Already denied",gone:"Request closed"},closed=how=>finish(ends[how]||ends.gone);
 async function approve(o,challenge){
   busy(true);say("");
   try{
     const c=await navigator.credentials.get({publicKey:{rpId:o.rp,challenge:bytes(challenge),userVerification:"required",timeout:120000,allowCredentials:o.keys.map(k=>({type:"public-key",id:bytes(k),transports:["internal"]}))}});
     const[ok,r]=await post("/api/decide/"+id,{decision:"allow",id:text(c.rawId),client:text(c.response.clientDataJSON),auth:text(c.response.authenticatorData),signature:text(c.response.signature)});
     if(ok)return finish("Approved");
-    if(r.error==="gone")return gone();
-    say(r.error?"The host didn't accept that. Try again.":"The host doesn't answer. Try again.",true);
+    if(ends[r.error])return closed(r.error);
+    say(r.error?"Not accepted. Try again.":"No connection. Try again.",true);
   }catch(e){failed(e,"approve")}
   busy(false);
 }
 async function request(){
-  const r=await fetch("/api/request/"+id);if(!r.ok)return gone();
+  const r=await fetch("/api/request/"+id);if(!r.ok)return closed((await r.json().catch(()=>({}))).error);
   const o=await r.json(),m=o.machine,warn=[],type={use:"Web request",give:"Release",create:"New login",join:"New computer",test:"Test"}[o.kind];
   const names={username:"username",password:"password",credential:"API key",otp:"one-time code",basic:"username and password"},list=f=>f.map(x=>names[x]||x).join(", ");
   $("host").textContent=o.host;
   // Never offer to sign what this page can't describe.
-  if(!type)return finish("Can't show this request","Update Vault Approval on "+o.host+", then ask again.");
+  if(!type)return finish("Unknown request","Update Vault Approval on "+o.host+", then ask again.");
   // An agent can choose a title, so the type is always there to say what the request really is.
   const card=(...rows)=>facts([["Type",type],...rows]);
   if(o.kind==="use"){
     show(o.title);
     card(["From",m],["Goes to",o.site],["Sends",list(Object.keys(names).filter(f=>o.fills.includes(f)))],["Request",o.request]);
     $("raw").textContent=[...o.headers,"",o.body].join("\n").trim();$("more").hidden=!$("raw").textContent;
-    if(o.plain)warn.push("This site's connection isn't encrypted.");
-    if(o.cut)warn.push(o.cut===1?"The last character isn't shown.":"The last "+o.cut.toLocaleString("en")+" characters aren't shown.");
+    if(o.plain)warn.push("Connection not encrypted");
+    if(o.cut)warn.push(o.cut===1?"Last character not shown":"Last "+o.cut.toLocaleString("en")+" characters not shown");
   }else if(o.kind==="give"){show(o.title);card(["Goes to",m],["Sends",list(o.fields)],["Agent's reason",o.purpose])}
   else if(o.kind==="create"){show(o.title);card(["From",m],["Website",o.site],["Username",o.username])}
   else if(o.kind==="join"){
     check(o.check);show(m,"Must match the new computer's own screen");
     card(["Can see without asking","Login names and usernames"],["Can ask for","Any login in this vault"]);
-    if(o.reused)warn.push("This name was used before. If you didn't start this yourself just now, choose Deny.");
+    if(o.reused)warn.push("Name used before. Deny if you didn't just start this yourself.");
   }else{show("Approval test");card(["From",m])}
-  if(o.others.length)warn.push(o.others.join(" and ")+(o.others.length>1?" are":" is")+" waiting for this login too.");
+  if(o.others.length)warn.push("Also requested by "+o.others.join(" and "));
   $("cut").textContent=warn.join("\n");
   const choices=[["Approve",true,()=>approve(o,o.once)]];
   if(o.window)choices.push(["Approve for "+o.minutes+" minutes",false,()=>approve(o,o.window)]);
@@ -83,12 +83,12 @@ async function request(){
     try{
       const[ok,r]=await post("/api/decide/"+id,{decision:"deny"});
       if(ok)return finish("Denied");
-      if(r.error==="gone")return finish("Too late to deny","If it was approved somewhere else, it went through.");
+      if(ends[r.error])return closed(r.error);
     }catch{}
-    busy(false);say("Your no didn't reach "+o.host+". Try again.",true);
+    busy(false);say("Not sent. Try again.",true);
   }]);
   buttons(choices);
-  const tick=()=>{const left=o.expires-Math.floor(Date.now()/1000);if(left<=0)return gone();document.title=left+"s left · Vault Approval"};
+  const tick=()=>{const left=o.expires-Math.floor(Date.now()/1000);if(left<=0)return closed();document.title=left+"s left · Vault Approval"};
   clock=setInterval(tick,1000);tick();
 }
 // What is waiting. It never asks for Face ID: that always means yes to the one request on the screen.
@@ -100,26 +100,26 @@ async function home(){
       if(!r.ok&&r.status!==403)throw 0;
       const text=await r.text();
       if(r.status===403&&text!==drawn){
-        drawn=text;finish("Can't show what is waiting","Approve a request in this browser first.");
+        drawn=text;finish("No access yet","Approve a request in this browser first.");
         buttons([["Set up this phone",false,()=>{location.href="/enroll"}]]);
       }else if(text!==drawn){
         const o=JSON.parse(text);drawn=text;$("host").textContent=o.host;
-        show(o.waiting.length?"Waiting for you":"Nothing is waiting");
+        show(o.waiting.length?"Requests":"No requests");
         facts(o.news.map(n=>[new Date(n.at*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),n.title]));
         buttons(o.waiting.map(w=>[w.title,false,()=>{location.href="/a/"+w.id}]));
       }
     }
-  }catch{drawn="";say("The host doesn't answer. Trying again…",true)}
+  }catch{drawn="";say("No connection. Retrying…",true)}
   setTimeout(home,3000);
 }
-const NOT_YOU="If that wasn't yours, run on the host: sudo vault-approval enroll --replace";
+const NOT_YOU="Not used by you? Run on the host: sudo vault-approval enroll --replace";
 function enroll(){
-  show("Set up this phone","If the host shows no code, run this there: sudo vault-approval enroll");
+  show("Set up this phone","No code? Run on the host: sudo vault-approval enroll");
   $("ask").hidden=false;
   buttons([["Continue",true,async()=>{
     const t=$("code").value.toUpperCase().replace(/[^A-Z0-9]/g,""),code=t.slice(0,4)+"-"+t.slice(4);
     busy(true);const r=await fetch("/api/enroll/"+code).catch(()=>({}));busy(false);
-    if(!r.ok)return say(r.status===404?"That code is wrong, its 10 minutes are over, or a phone has used it. "+NOT_YOU:"The host doesn't answer. Try again.",true);
+    if(!r.ok)return say(r.status===404?"Code wrong, expired or used. "+NOT_YOU:"No connection. Try again.",true);
     register(code,await r.json());
   }]]);
   $("code").onkeydown=e=>{if(e.key==="Enter")$("actions").firstChild.click()};
@@ -134,11 +134,11 @@ function register(code,o){
     try{
       const c=await navigator.credentials.create({publicKey:{rp:{id:o.rp,name:"Vault Approval"},user:{id:bytes(o.user),name:o.host+" approvals",displayName:o.host+" approvals"},challenge:bytes(o.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],authenticatorSelection:{authenticatorAttachment:"platform",residentKey:"required",userVerification:"required"},attestation:"none",timeout:300000}});
       const[ok,e]=await post("/api/enroll/"+code,{client:text(c.response.clientDataJSON),auth:text(c.response.getAuthenticatorData())});
-      if(ok){finish("You're set up","Add the next page to your Home Screen.");return buttons([["See what is waiting",true,()=>{location.href="/"}]])}
-      if(e.error==="gone"){enroll();return say("That code's 10 minutes are over, or another phone has used it. "+NOT_YOU,true)}
-      say(e.error==="manager"?"That was saved in 1Password. Delete it there, then try again and choose "+keeper+".":e.error==="full"?"Three phones can approve already.":e.error==="unavailable"?o.host+" can't read its saved passkeys, so it didn't add this one.":o.host+" couldn't verify that passkey.",true);
+      if(ok){finish("Phone added","Add the next page to your Home Screen.");return buttons([["Requests",true,()=>{location.href="/"}]])}
+      if(e.error==="gone"){enroll();return say("Code expired or used. "+NOT_YOU,true)}
+      say(e.error==="manager"?"Saved in 1Password. Delete it there, then choose "+keeper+".":e.error==="full"?"Limit of 3 phones reached.":e.error==="unavailable"?"Not added. "+o.host+" can't read its passkeys.":"Passkey not verified. Try again.",true);
     }catch(e){failed(e,"create the passkey")}
     busy(false);
   }]]);
 }
-if(kind==="a"&&id)request().catch(gone);else if(kind==="enroll")enroll();else home();"#
+if(kind==="a"&&id)request().catch(()=>closed());else if(kind==="enroll")enroll();else home();"#
