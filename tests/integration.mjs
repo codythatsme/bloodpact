@@ -477,7 +477,7 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   const visit = async (url, who = me) => openPage(url, who), next = async () => `${origin}/a/${await ring(++n)}`, shows = (page, ...all) => { for (const x of all) assert(page.text().includes(x), `the page doesn't show ${J(x)}:\n${page.text()}`); };
   const command = client('enroll'); let said = '', r; command.child.stderr.on('data', d => said += d); await until('the code', () => said.includes('Waiting for the phone')); assert.equal(rings.length, 0);
   const [, link, code] = /^ {4}(http\S+)\n {4}(\S+)$/m.exec(said); let page = await visit(link, phone('bada5566a7aa401fbd9645619a55120d'));
-  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('That code is wrong'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up with Face ID'); await page.until('1Password'); page.close(); assert.equal(await status(), 'no_passkey');
+  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('That code is wrong'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up with Face ID'); await page.until('saved in 1Password'); page.close(); assert.equal(await status(), 'no_passkey');
   page = await visit(link); page.type(` ${code.toLowerCase().replace('-', ' ')} `); await page.tap('Continue'); await page.until('Set up approvals'); await page.tap('Set up with Face ID'); await page.until('You\'re set up'); assert.equal(await status(), 'ready');
   await page.tap('See what is waiting'); page.close(); assert.equal(page.went, origin + '/'); r = await command; assert.equal(r.code, 0); assert.equal(r.out, 'enrolled\n'); assert(r.err.includes('The phone that typed the code can approve now, and no other.'), r.err); await ring(++n);
   for (let i = 0; i < 2; i++) { page = await visit(origin + '/'); shows(page, 'Nothing is waiting', 'A phone was added that can approve. If you don\'t know it, run this on Mac mini: sudo vault-approval enroll --replace'); page.close(); await restart(); }   // a restart doesn't hide it
@@ -485,7 +485,7 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   page = await openPage(`${link}#${await setup()}`, phone(), 'Mozilla/5.0 (Linux; Android 16)'); await page.until('Google Password Manager'); assert.deepEqual(page.buttons(), ['Set up with your screen lock']); page.close();
 
   let p = client('test'); page = await visit(await next()); assert.deepEqual(page.buttons(), ['Approve test from Mac mini with Face ID', 'Deny']);
-  await page.tap('with Face ID'); await page.until('Approving works.'); page.close(); r = await p; assert.equal(r.out, 'approved\n'); assert.equal(r.code, 0);
+  await page.tap('with Face ID'); await page.until('Approved'); page.close(); r = await p; assert.equal(r.out, 'approved\n'); assert.equal(r.code, 0);
 
   p = client('give', '--title', 'Demo', '--for', 'the reason', '--', 'cat'); page = await visit(await next()); shows(page, 'Demo', 'password', 'the reason (cat)');
   await page.tap('15 minutes'); await page.until('Approved'); page.close(); assert.equal((await p).out, '[hidden]');
@@ -502,7 +502,7 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
 await group('the page lists what is waiting, for a phone that has approved something, and never asks for Face ID by itself', {phones: [me, other]}, async () => {
   const stranger = phone(), home = origin + '/', list = async (cookie = me.cookie) => (await fetch(origin + '/api/waiting', {headers: cookie ? {cookie} : {}})).status; delete me.cookie;
   // Without the cookie it shows nothing at all. It comes with the first approval.
-  let page = await openPage(home, me); const early = page; assert(page.text().includes('once you have approved a request in it'), page.text()); assert.deepEqual(page.buttons(), ['Set up a new phone']); assert.equal(await list(), 403);
+  let page = await openPage(home, me); const early = page; assert(page.text().includes('once you have approved a request in it'), page.text()); assert.deepEqual(page.buttons(), ['Set up this phone']); assert.equal(await list(), 403);
   let p = ask(test); page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('with Face ID'); page.close(); assert.equal((await p).status, 'approved'); assert(me.cookie); assert.equal(await list(), 200); await early.until('Nothing is waiting'); early.close();   // the page that was left open notices
   p = ask(test); await ring(++n); await post('/api/decide/' + rings.at(-1).link.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');   // a "no" that anyone could send brings none
   page = await openPage(home, me); assert(page.text().includes('Nothing is waiting'), page.text()); assert.deepEqual(page.buttons(), []);
@@ -520,8 +520,8 @@ await group('the page lists what is waiting, for a phone that has approved somet
 });
 
 await group('the notification is one small event that never has an agent\'s own words', {root_uid: uid}, async () => {
-  for (const [o, title, message] of [[use(), 'Use Demo for Mac mini', 'An agent on Mac mini wants to sign in to 127.0.0.1. It won\'t see the password. Tap to review.'], [giving({purpose: 'the reason'}), 'Release Demo to Mac mini', 'An agent on Mac mini wants to use this. Tap to see what for.'],
-    [{action: 'create', title: 'New One', website: 'https://example.org/in', username: 'demo', password: 'agent-made'}, 'Save a new login from Mac mini', 'An agent on Mac mini wants to save a login. Tap to see which.'], [test, 'Approval test from Mac mini', 'Nothing will be released. Tap to review.']]) {
+  for (const [o, title, message] of [[use(), 'Use Demo for Mac mini', 'An agent on Mac mini wants to sign in to 127.0.0.1.'], [giving({purpose: 'the reason'}), 'Release Demo to Mac mini', 'An agent on Mac mini wants to use this.'],
+    [{action: 'create', title: 'New One', website: 'https://example.org/in', username: 'demo', password: 'agent-made'}, 'Save a new login from Mac mini', 'An agent on Mac mini wants to save a login.'], [test, 'Approval test from Mac mini', 'Nothing will be released.']]) {
     const p = ask(o); await ring(n + 1); const id = rings.at(-1).link.split('/').pop(); assert.match(id, /^[A-F0-9]{32}$/);
     assert.deepEqual(rings.at(-1), {v: 1, event: 'request', title, message, link: `${origin}/a/${id}`}); await deny(p);
   }
@@ -537,7 +537,7 @@ await group('a notification that fails ends the request, the owner can shape it,
   assert.equal(stolen.length, 0, 'the notification followed a redirect'); assert(!log.includes('/ring') && !log.includes('t'.repeat(20)), 'the log has the address or the key of the notifier');
   // The owner's own body, as Home Assistant and others want it.
   await stop(); config({notify: {...notify, body: {title: '{{title}}', message: '{{message}}', data: {url: '{{link}}', push: {'interruption-level': 'time-sensitive'}}}}}); await start();
-  p = ask(test); await until('the ring', () => rings.length > n); const {data, ...rest} = rings.at(-1); assert.deepEqual(rest, {title: 'Approval test from Mac mini', message: 'Nothing will be released. Tap to review.'}); assert.deepEqual(data.push, {'interruption-level': 'time-sensitive'});
+  p = ask(test); await until('the ring', () => rings.length > n); const {data, ...rest} = rings.at(-1); assert.deepEqual(rest, {title: 'Approval test from Mac mini', message: 'Nothing will be released.'}); assert.deepEqual(data.push, {'interruption-level': 'time-sensitive'});
   await post('/api/decide/' + data.url.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');
   // Without one, nothing rings, the command says so, and a request is answered from the page.
   await stop(); config({notify: undefined}); await start(); const before = bell.calls.length, r = await client('status'); assert.equal(r.code, 0); assert.equal(r.out, 'ready\n'); assert(r.err.includes('Nothing rings'), r.err);

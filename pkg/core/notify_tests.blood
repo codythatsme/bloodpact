@@ -51,13 +51,13 @@ test "the notification says who wants what, and links to the page" {
     provide { sodium.Raw } {
         let c = asked_for(give_action())
         let g = c.notice()
-        assert g.event == "request" && g.title == "Release Demo to Linux box" && g.message == "An agent on Linux box wants to use this. Tap to see what for." && g.path == "/a/${c.id}"
+        assert g.event == "request" && g.title == "Release Demo to Linux box" && g.message == "An agent on Linux box wants to use this." && g.path == "/a/${c.id}"
         let u = asked_for(use_action("https://a.com:8443/x", "")).notice()
-        assert u.title == "Use Démo for Linux box" && u.message == "An agent on Linux box wants to sign in to a.com. It won't see the password. Tap to review."
+        assert u.title == "Use Démo for Linux box" && u.message == "An agent on Linux box wants to sign in to a.com."
         let n = asked_for(Action { kind: .Create, title: "New", website: "https://example.org" }).notice()
-        assert n.title == "Save a new login from Linux box" && n.message == "An agent on Linux box wants to save a login. Tap to see which."
+        assert n.title == "Save a new login from Linux box" && n.message == "An agent on Linux box wants to save a login."
         let t = Challenge.new(Action { kind: .Test }, mini(), "", 0, 0, 0).notice()
-        assert t.event == "request" && t.title == "Approval test from Mac mini" && t.message == "Nothing will be released. Tap to review."
+        assert t.event == "request" && t.title == "Approval test from Mac mini" && t.message == "Nothing will be released."
         let j = asked_for(Action { kind: .Join })
         assert j.notice().event == "join" && j.notice().title == "Let a new computer join?" && j.notice().path == "/a/${j.id}"
     }

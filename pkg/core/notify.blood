@@ -57,12 +57,12 @@ pub fn Challenge.notice(c: Challenge) -> Notice {
     let a = c.action
     let name = c.machine.name
     let (title, message) = match a.kind {
-        .Test => ("Approval test from $name", "Nothing will be released. Tap to review.")
+        .Test => ("Approval test from $name", "Nothing will be released.")
         // Nobody has approved its name yet, and an agent may have chosen it.
-        .Join => ("Let a new computer join?", "Only if you started this yourself just now. Tap to compare the characters.")
-        .Use => ("Use ${a.title} for $name", "An agent on $name wants to sign in to ${if a.origin is .Some(o) { o.host.clone() } else { "" }}. It won't see the password. Tap to review.")
-        .Give => ("Release ${a.title} to $name", "An agent on $name wants to use this. Tap to see what for.")
-        .Create => ("Save a new login from $name", "An agent on $name wants to save a login. Tap to see which.")
+        .Join => ("Let a new computer join?", "Only if you started this yourself just now.")
+        .Use => ("Use ${a.title} for $name", "An agent on $name wants to sign in to ${if a.origin is .Some(o) { o.host.clone() } else { "" }}.")
+        .Give => ("Release ${a.title} to $name", "An agent on $name wants to use this.")
+        .Create => ("Save a new login from $name", "An agent on $name wants to save a login.")
     }
     Notice { event: if a.kind is .Join { "join" } else { "request" }, title, message, path: "/a/${c.id}" }
 }

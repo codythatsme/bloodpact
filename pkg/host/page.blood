@@ -3,7 +3,7 @@ namespace host
 
 priv const HTML: str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Vault Approval</title><link rel="stylesheet" href="/app.css"></head>
 <body><main><p class="eyebrow" id="host">Vault Approval</p><h1 id="title">Checking…</h1><p id="check"></p><p id="lead"></p><dl id="facts"></dl><details id="more" hidden><summary>Full request</summary><pre id="raw"></pre></details></main>
-<footer><p id="cut"></p><input id="code" hidden maxlength="12" placeholder="ABCD-2345" aria-label="Setup code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"><p id="note" role="status"></p><div id="actions"></div></footer><script src="/app.js"></script></body></html>"#
+<footer><p id="cut"></p><label id="ask" hidden>Setup code<input id="code" maxlength="12" placeholder="ABCD-2345" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label><p id="note" role="status"></p><div id="actions"></div></footer><script src="/app.js"></script></body></html>"#
 
 priv const STYLE: str = r#":root{--bg:#f4f5f3;--card:#fff;--ink:#17201d;--soft:#5c6863;--line:#dfe4e0;--go:#0f6b55;--goink:#fff;--bad:#a4262c}
 @media(prefers-color-scheme:dark){:root{--bg:#111513;--card:#1b211e;--ink:#eef2ef;--soft:#a3b0aa;--line:#2d3632;--go:#4cc3a1;--goink:#06231b;--bad:#ff8a8a}}
@@ -11,7 +11,7 @@ priv const STYLE: str = r#":root{--bg:#f4f5f3;--card:#fff;--ink:#17201d;--soft:#
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif}
 main{flex:1;width:100%;max-width:520px;margin:0 auto;padding:max(28px,env(safe-area-inset-top)) 20px 12px}
 .eyebrow{margin:0 0 6px;color:var(--soft);font-size:15px}h1{margin:0 0 10px;font-size:30px;line-height:1.15;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}h1.long{font-size:22px;line-height:1.2;letter-spacing:-.01em}
-#lead{margin:0 0 22px;color:var(--soft)}#check{display:flex;flex-wrap:wrap;gap:4px 22px;margin:18px 0 14px;font:700 40px/1.2 ui-monospace,monospace;letter-spacing:.08em}#check:empty{display:none}
+#lead{margin:0 0 22px;color:var(--soft);text-wrap:balance}#check{display:flex;flex-wrap:wrap;gap:4px 22px;margin:18px 0 14px;font:700 40px/1.2 ui-monospace,monospace;letter-spacing:.08em}#check:empty{display:none}
 dl{margin:0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px 16px}dl:empty{display:none}
 dl div{padding:12px 0;border-bottom:1px solid var(--line)}dl div:last-child{border:0}dt{font-size:14px;color:var(--soft)}dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere;overflow:hidden}
 details{margin:14px 0 0;color:var(--soft);font-size:15px}summary{min-height:44px;display:flex;align-items:center;cursor:pointer}summary::after{content:"›";margin-left:8px;transition:transform .15s}[open] summary::after{transform:rotate(90deg)}pre{margin:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monospace}
@@ -19,7 +19,7 @@ details{margin:14px 0 0;color:var(--soft);font-size:15px}summary{min-height:44px
 footer{position:sticky;bottom:0;width:100%;max-width:520px;margin:0 auto;padding:12px 20px max(20px,env(safe-area-inset-bottom));background:var(--bg)}
 footer::before{content:"";position:absolute;inset:-28px 0 100%;background:linear-gradient(transparent,var(--bg));pointer-events:none}
 #actions{display:grid;gap:10px}#cut{margin:0 0 12px;font-size:15px;font-weight:600;color:var(--bad);white-space:pre-line}
-input{width:100%;min-height:60px;margin:0 0 12px;padding:8px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font:700 28px ui-monospace,monospace;letter-spacing:.08em;text-align:center;text-transform:uppercase}input[hidden]{display:none}
+label{display:block;font-size:15px;color:var(--soft)}label[hidden]{display:none}input{width:100%;min-height:60px;margin:6px 0 12px;padding:8px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font:700 28px ui-monospace,monospace;letter-spacing:.08em;text-align:center;text-transform:uppercase}
 button{min-height:52px;padding:8px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font:600 17px -apple-system,system-ui,sans-serif;text-wrap:balance}
 button.go{border-color:var(--go);background:var(--go);color:var(--goink)}button:disabled{opacity:.5}button:focus-visible{outline:3px solid var(--go);outline-offset:2px}"#
 
@@ -28,25 +28,25 @@ const $=id=>document.getElementById(id), [,kind,id]=location.pathname.split("/")
 const bytes=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
 const text=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"");
 // What the phone asks for. Other phones than Apple's take a fingerprint, a face or the code of the screen lock.
-const lock=/Android/.test(navigator.userAgent)?"your screen lock":"Face ID";
+const android=/Android/.test(navigator.userAgent),lock=android?"your screen lock":"Face ID",keeper=android?"Google Password Manager":"Passwords";
 let clock;
-function show(title,lead,note=""){$("title").textContent=title;$("title").className=title.length>50?"long":"";$("lead").textContent=lead;say(note)}
+function show(title,lead=""){$("title").textContent=title;$("title").className=title.length>50?"long":"";$("lead").textContent=lead;say("")}
 function say(note,bad=false){$("note").textContent=note;$("note").className=bad?"bad":""}
 function facts(rows){$("facts").replaceChildren(...rows.filter(r=>r[1]).map(([k,v])=>{const d=document.createElement("div"),t=document.createElement("dt"),e=document.createElement("dd");t.textContent=k;e.textContent=v;d.append(t,e);return d}))}
 function buttons(list){$("actions").replaceChildren(...list.map(([label,go,run])=>{const b=document.createElement("button");b.textContent=label;if(go)b.className="go";b.onclick=run;return b}))}
 function check(code){$("check").replaceChildren(...code.split("-").filter(Boolean).map(t=>{const s=document.createElement("span");s.textContent=t;return s}))}
 function busy(on){for(const b of $("actions").children)b.disabled=on}
-function finish(title,lead){clearInterval(clock);facts([]);$("code").hidden=true;$("more").hidden=true;$("cut").textContent="";check("");buttons([["See what is waiting",false,()=>{location.href="/"}]]);show(title,lead)}
+function finish(title,lead){clearInterval(clock);facts([]);$("ask").hidden=true;$("more").hidden=true;$("cut").textContent="";check("");buttons([["See what is waiting",false,()=>{location.href="/"}]]);show(title,lead)}
 async function post(path,body){const r=await fetch(path,{method:"POST",body:JSON.stringify(body)});return[r.ok,await r.json().catch(()=>({}))]}
 // Some apps open links in a browser of their own, where Face ID never works for this page.
-function failed(e,what){say((e.name==="NotAllowedError"?"That was cancelled. You can try again.":"Couldn't "+what+": "+e.message+".")+" If it never works here, open this page in Safari or Chrome.",true)}
-const gone=()=>finish("This request has ended","It was answered, cancelled or timed out.");
+function failed(e,what){say((e.name==="NotAllowedError"?"That was cancelled.":"Couldn't "+what+": "+e.message+".")+" If it never works here, open this page in Safari or Chrome.",true)}
+const gone=()=>finish("This request has ended");
 async function approve(o,challenge){
   busy(true);say("Waiting for "+lock+"…");
   try{
     const c=await navigator.credentials.get({publicKey:{rpId:o.rp,challenge:bytes(challenge),userVerification:"required",timeout:120000,allowCredentials:o.keys.map(k=>({type:"public-key",id:bytes(k),transports:["internal"]}))}});
     const[ok,r]=await post("/api/decide/"+id,{decision:"allow",id:text(c.rawId),client:text(c.response.clientDataJSON),auth:text(c.response.authenticatorData),signature:text(c.response.signature)});
-    if(ok)return finish("Approved",o.kind==="test"?"Approving works.":(o.kind==="join"?o.machine+" is joining.":o.host+" is finishing the request.")+" You can close this page.");
+    if(ok)return finish("Approved");
     if(r.error==="gone")return gone();
     say(r.error?"The host didn't accept that. Try again.":"The host doesn't answer. Try again.",true);
   }catch(e){failed(e,"use "+lock)}
@@ -58,16 +58,16 @@ async function request(){
   let yes,longer;$("host").textContent=o.host;
   if(o.kind==="use"){
     yes="Use for "+m;longer="Allow "+m+" on this site for ";
-    show("Use "+o.title+" for "+m+"?",o.host+" will send this login straight to the site. The agent only sees the site's reply.");
+    show("Use "+o.title+" for "+m+"?","The agent only sees the site's reply.");
     facts([["Goes to",o.site],["Sends your",Object.keys(names).filter(f=>o.fills.includes(f)).map(f=>names[f]).join(", ")],["Request",o.request]]);
     $("raw").textContent=[...o.headers,"",o.body].join("\n").trim();$("more").hidden=!$("raw").textContent;
     if(o.plain)warn.push("This site's connection isn't encrypted.");
     if(o.cut)warn.push("This request is too long to show in full. "+(o.cut===1?"The last character isn't shown.":"The last "+o.cut.toLocaleString("en")+" characters aren't shown."));
   }else if(o.kind==="give"){
     yes="Release to "+m;longer="Allow "+m+" this login for ";
-    show("Release "+o.title+" to "+m+"?","A program on "+m+" will receive this. The agent is told not to look at it.");
+    show("Release "+o.title+" to "+m+"?","The agent is told not to look at it.");
     facts([["Releases your",o.fields.map(f=>names[f]||f).join(", ")],["The agent says it's for",o.purpose]]);
-  }else if(o.kind==="create"){yes="Save from "+m;show("Save a new login from "+m+"?","It will be added to your 1Password vault.");facts([["Name",o.title],["Website",o.site],["Username",o.username]])}
+  }else if(o.kind==="create"){yes="Save from "+m;show("Save a new login from "+m+"?");facts([["Name",o.title],["Website",o.site],["Username",o.username]])}
   else if(o.kind==="join"){
     yes="Let "+m+" join";check(o.check);
     show("Let "+m+" join?","They must match the screen of the new computer itself. If an agent told you them, look yourself.");
@@ -84,7 +84,7 @@ async function request(){
     busy(true);
     try{
       const[ok,r]=await post("/api/decide/"+id,{decision:"deny"});
-      if(ok)return finish("Denied",o.kind==="join"?m+" can't join.":"Nothing was sent.");
+      if(ok)return finish("Denied");
       if(r.error==="gone")return finish("Too late to deny","This request had ended already. If it was approved, on another phone or in another tab, it went through.");
     }catch{}
     busy(false);say("Your no didn't reach "+o.host+". Try again.",true);
@@ -102,11 +102,11 @@ async function home(){
       if(!r.ok&&r.status!==403)throw 0;
       const text=await r.text();
       if(r.status===403&&text!==drawn){
-        drawn=text;finish("Vault Approval","This browser shows what is waiting once you have approved a request in it. A phone that is set up can approve in any browser. If nothing rings yours, set it up again. On the host, run: sudo vault-approval enroll");
-        buttons([["Set up a new phone",false,()=>{location.href="/enroll"}]]);
+        drawn=text;finish("Can't show what is waiting","This browser shows it once you have approved a request in it.");
+        buttons([["Set up this phone",false,()=>{location.href="/enroll"}]]);
       }else if(text!==drawn){
         const o=JSON.parse(text);drawn=text;$("host").textContent=o.host;
-        show(o.waiting.length?"Waiting for you":"Nothing is waiting","New requests show up here by themselves.");
+        show(o.waiting.length?"Waiting for you":"Nothing is waiting");
         facts(o.news.map(n=>[new Date(n.at*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),n.title]));
         buttons(o.waiting.map(w=>[w.title,false,()=>{location.href="/a/"+w.id}]));
       }
@@ -116,8 +116,8 @@ async function home(){
 }
 const NOT_YOU="If that wasn't yours, run on the host: sudo vault-approval enroll --replace";
 function enroll(){
-  show("Set up this phone","Type the code that the host shows. Its owner gets one with: sudo vault-approval enroll");
-  $("code").hidden=false;
+  show("Set up this phone","If the host shows no code, run this there: sudo vault-approval enroll");
+  $("ask").hidden=false;
   buttons([["Continue",true,async()=>{
     const t=$("code").value.toUpperCase().replace(/[^A-Z0-9]/g,""),code=t.slice(0,4)+"-"+t.slice(4);
     busy(true);const r=await fetch("/api/enroll/"+code).catch(()=>({}));busy(false);
@@ -129,16 +129,16 @@ function enroll(){
   if(location.hash){$("code").value=location.hash.slice(1);history.replaceState(null,"","/enroll");$("actions").firstChild.click()}
 }
 function register(code,o){
-  $("host").textContent=o.host;$("code").hidden=true;
-  show("Set up approvals","This phone will create a passkey that only approves requests on "+o.host+".","When asked where to save it, choose the phone's own password app (Passwords on an iPhone, Google Password Manager on Android), not 1Password.");
+  $("host").textContent=o.host;$("ask").hidden=true;
+  show("Set up approvals","When asked where to save the passkey, choose "+keeper+", not 1Password.");
   buttons([["Set up with "+lock,true,async()=>{
     busy(true);say("Waiting for "+lock+"…");
     try{
       const c=await navigator.credentials.create({publicKey:{rp:{id:o.rp,name:"Vault Approval"},user:{id:bytes(o.user),name:o.host+" approvals",displayName:o.host+" approvals"},challenge:bytes(o.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],authenticatorSelection:{authenticatorAttachment:"platform",residentKey:"required",userVerification:"required"},attestation:"none",timeout:300000}});
       const[ok,e]=await post("/api/enroll/"+code,{client:text(c.response.clientDataJSON),auth:text(c.response.getAuthenticatorData())});
-      if(ok){finish("You're set up","This phone can now approve requests on "+o.host+". Add the next page to your Home Screen to find what is waiting without a notification.");return buttons([["See what is waiting",true,()=>{location.href="/"}]])}
+      if(ok){finish("You're set up","Add the next page to your Home Screen to find what is waiting without a notification.");return buttons([["See what is waiting",true,()=>{location.href="/"}]])}
       if(e.error==="gone"){enroll();return say("That code's 10 minutes are over, or another phone has used it. "+NOT_YOU,true)}
-      say(e.error==="manager"?"That was saved in 1Password. Delete it there, then try again and choose the phone's own password app.":e.error==="full"?"Three phones can approve already.":e.error==="unavailable"?o.host+" can't read its saved passkeys, so it didn't add this one.":o.host+" couldn't verify that passkey.",true);
+      say(e.error==="manager"?"That was saved in 1Password. Delete it there, then try again and choose "+keeper+".":e.error==="full"?"Three phones can approve already.":e.error==="unavailable"?o.host+" can't read its saved passkeys, so it didn't add this one.":o.host+" couldn't verify that passkey.",true);
     }catch(e){failed(e,"create the passkey")}
     busy(false);
   }]]);
