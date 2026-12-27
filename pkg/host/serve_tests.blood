@@ -86,7 +86,7 @@ priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std
     write(passkeys, "[{}]", 0o600)?
     assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"unavailable\"}\n" && ask(s, "{\"action\":\"test\"}")? == "{\"status\":\"unavailable\"}\n"
     std.sys.Fs.write(passkeys, std.sys.Fs.read("pkg/core/vectors/files/passkeys.json")?)?
-    assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}\n"
+    assert ask(s, STATUS)? == ready_reply()
 
     scope {
         let waiting = fork { ask(s, "{\"action\":\"test\"}")? }

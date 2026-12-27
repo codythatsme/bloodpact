@@ -4,28 +4,41 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
-# A focused test run builds its own inputs and never promotes a program for installation.
+# Only the full build can promote a program for installation.
 if [[ $# == 0 ]]; then
-    blood_only=false
+    mode=all
     rm -rf build
-elif [[ $1 == --blood-only ]]; then
-    blood_only=true
+elif [[ $1 == --unit || $1 == --blood-only ]]; then
+    mode=$1
     shift
 else
-    echo "Usage: ./build.sh [--blood-only [blood test options]]" >&2
+    echo "Usage: ./build.sh [--unit|--blood-only [blood test options]]" >&2
     exit 2
 fi
 mkdir -p build/untested build/logs
 export BLOOD_TOOLCHAIN=0.0.22 # nothing newer or older: see docs/design.md
 blood=~/.blood/bin/blood
+# With -w, Blood cannot tell whether the vendored C uses the build clock.
+# Fix that clock so every test package can reuse the same native objects.
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+
+test_blood() {
+    # Some tests read fixtures or run programs. Reuse compiled code but always execute the tests.
+    LIVE_CERTIFICATES=0 BLOOD_NO_VERDICT_CACHE=1 "$blood" test --timeout 60 "$@"
+}
+
+sh pkg/vendor.sh check
+$blood pkg fetch # the others never download anything themselves
+if [[ $mode == --unit ]]; then
+    test_blood pkg/core pkg/p256 pkg/sodium tests/guard "$@"
+    exit 0
+fi
 
 cp pkg/core/build_info.blood build/defaults
 trap 'kill $(jobs -p) 2>/dev/null || true; mv build/defaults pkg/core/build_info.blood' EXIT
 bash tools/stamp.sh
 sh tools/embed.sh
 bash tests/update.sh
-sh pkg/vendor.sh check
-$blood pkg fetch # the others never download anything themselves
 $blood run guard.main
 $blood check
 $blood lint
@@ -34,7 +47,7 @@ $blood lint
 $blood build app.main -o build/untested/vault-approval
 $blood build trial.main -o build/untested/trial
 $blood build fetch.main -o build/untested/fetch # the network tests run this as a child
-if ! "$blood_only"; then
+if [[ $mode == all ]]; then
     codesign --force --sign - --options runtime build/untested/vault-approval
     codesign --verify --strict build/untested/vault-approval
     if tools/linux.sh fetch; then
@@ -45,9 +58,8 @@ if ! "$blood_only"; then
 fi
 
 export REAL=build/untested/vault-approval TRIAL=build/untested/trial FETCH=build/untested/fetch
-# Some Blood tests run these programs. A cached verdict would miss a change to a binary.
-LIVE_CERTIFICATES=0 BLOOD_NO_VERDICT_CACHE=1 $blood test --timeout 60 "$@"
-if "$blood_only"; then exit 0; fi
+test_blood "$@"
+if [[ $mode == --blood-only ]]; then exit 0; fi
 
 # They share nothing but the processor, so they run at the same time. What each one says is shown in one piece. Nothing is built here
 # any more: a compiler would slow them down, and two builds at once can end each other.

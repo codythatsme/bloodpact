@@ -217,24 +217,31 @@ priv fn connect(site: std.os.Fd) -> std.os.Fd needs { std.sys.Net, std.sys.Poll 
     move fd
 }
 
-priv fn too_large(site: std.os.Fd, big: [u8], chunked: bool) -> Told needs { std.sys.Host } fails { std.sys.IoError } {
+@derive(Copy)
+priv enum Oversize { Length, Chunked, Gzip }
+
+priv fn too_large(site: std.os.Fd, big: [u8], kind: Oversize) -> Told needs { std.sys.Host } fails { std.sys.IoError } {
     let child = start(program(), Ask { url: "${address(site)?}/" }, "", [])?
     let fd = connect(site) catch { e => { child.abort(); fail e } }
     // Once the limit is reached the client may hang up on any write.
     try {
-        if chunked {
-            std.sys.Net.send(fd, "${OK}Transfer-Encoding: chunked\r\n\r\n")?
-            for _ in 0..32 {
-                std.sys.Net.send(fd, "100000\r\n")?
-                std.sys.Net.send(fd, big[..1 << 20])?
-                std.sys.Net.send(fd, "\r\n")?
+        match kind {
+            .Length => {
+                std.sys.Net.send(fd, "${OK}Content-Length: ${big.len() + 1}\r\n\r\n")?
+                std.sys.Net.send(fd, big)?
+                std.sys.Net.send(fd, "x")?
             }
-        } else {
-            std.sys.Net.send(fd, "${OK}Content-Length: ${big.len() + 1}\r\n\r\n")?
-            std.sys.Net.send(fd, big)?
-            std.sys.Net.send(fd, "x")?
+            .Chunked => {
+                std.sys.Net.send(fd, "${OK}Transfer-Encoding: chunked\r\n\r\n")?
+                for _ in 0..32 {
+                    std.sys.Net.send(fd, "100000\r\n")?
+                    std.sys.Net.send(fd, big[..1 << 20])?
+                    std.sys.Net.send(fd, "\r\n")?
+                }
+            }
+            .Gzip => std.sys.Net.send(fd, big)?
         }
-    } catch { e => assert e.kind is .BrokenPipe | .Other { .. } }
+    } catch { e => assert e.kind is .BrokenPipe || (e.kind is .Other { code } && code == std.os.ECONNRESET) }
     std.sys.Net.close_quiet(move fd)
     finish(move child)?.told.clone()
 }
@@ -248,41 +255,59 @@ test "24 MB is taken, and not a byte more" {
         data.push_bytes(big)
         let r = get(site, data)?
         assert r.told.ok && r.body == big
-        assert too_large(site, big, false)?.why == "Why.TooLarge"
-        assert too_large(site, big, true)?.why == "Why.TooLarge"
-        assert get(site, compressed(Vec.filled(1 << 20, 0u8), 200)?)?.told.why == "Why.TooLarge"
+        assert too_large(site, big, .Length)?.why == "Why.TooLarge"
+        assert too_large(site, big, .Chunked)?.why == "Why.TooLarge"
+        assert too_large(site, compressed(Vec.filled(1 << 20, 0u8), 200)?, .Gzip)?.why == "Why.TooLarge"
     }
 }
 
-priv fn slow(site: std.os.Fd, n: u64, total: u64) -> (Told, u64) needs { std.sys.Host } fails { std.sys.IoError } {
+@derive(Copy)
+priv enum Slow { Silent, Stalled, Trickle(u64) }
+
+priv fn slow(reply: Slow, total: u64) -> (Told, u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let site = listen()?
+    defer std.sys.Net.close_quiet(move site)
     let from = std.sys.Clock.now()
     let child = start(program(), Ask { url: "${address(site)?}/", idle_ms: 2000, total_ms: total }, "", [])?
     let fd = connect(site) catch { e => { child.abort(); fail e } }
     defer std.sys.Net.close_quiet(move fd)
-    if n > 0 {
-        let _ = try std.sys.Net.send(fd, "${OK}Content-Length: $n\r\n\r\n")
-        if n == 100 { let _ = try std.sys.Net.send(fd, "part") }
-        else {
-            for _ in 0..n {
-                if ready(fd, 700) ?? true { break }
-                if (try std.sys.Net.send(fd, "t")) is .Err(_) { break }
+    try {
+        match reply {
+            .Silent => {}
+            .Stalled => std.sys.Net.send(fd, "${OK}Content-Length: 100\r\n\r\npart")?
+            .Trickle(n) => {
+                std.sys.Net.send(fd, "${OK}Content-Length: $n\r\n\r\n")?
+                for _ in 0..n {
+                    if ready(fd, 700)? { break }
+                    if (try std.sys.Net.send(fd, "t")) is .Err(_) { break }
+                }
             }
         }
-    }
+    } catch { e => { child.abort(); fail e } }
     let r = finish(move child)?
     (r.told, (std.sys.Clock.now() - from) / 1_000_000)
 }
 
-test "no answer, half an answer, a slow answer" {
+priv fn idle_timeout(reply: Slow) needs { std.sys.Host } fails { std.sys.IoError } {
+    let (r, ms) = slow(reply, 8000)?
+    assert r.why == "Why.TimedOut" && r.sent && ms > 1900 && ms < 6000
+}
+
+test "no answer reaches the idle timeout" {
+    provide { std.sys.Host } { idle_timeout(.Silent)? }
+}
+
+test "half an answer reaches the idle timeout" {
+    provide { std.sys.Host } { idle_timeout(.Stalled)? }
+}
+
+test "a slow answer keeps resetting the idle timeout" {
+    provide { std.sys.Host } { assert slow(.Trickle(5), 8000)?.0.ok }
+}
+
+test "a slow answer still reaches the total timeout" {
     provide { std.sys.Host } {
-        let site = listen()?
-        defer std.sys.Net.close_quiet(move site)
-        for n in [0u64, 100] {
-            let (r, ms) = slow(site, n, 8000)?
-            assert r.why == "Why.TimedOut" && r.sent && ms > 1900 && ms < 6000
-        }
-        assert slow(site, 5, 8000)?.0.ok
-        let (r, ms) = slow(site, 60, 4000)?
+        let (r, ms) = slow(.Trickle(60), 4000)?
         assert r.why == "Why.TimedOut" && ms > 3800 && ms < 6000
     }
 }
