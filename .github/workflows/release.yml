@@ -27,6 +27,7 @@ jobs:
           tar -xzf cliff.tar.gz -C "$RUNNER_TEMP" --strip-components=1 git-cliff-2.14.2/git-cliff
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           PATH="$RUNNER_TEMP:$PATH" bash tests/releases.sh
+      - run: bash tests/update.sh
       - id: version
         if: github.event_name == 'push'
         env:
@@ -79,6 +80,7 @@ jobs:
           program=./vault-approval/vault-approval
           [[ $("$program" --version) == "${TAG#v} $GITHUB_SHA" ]]
           "$program" skill | cmp - skill/secrets/SKILL.md
+          bash tests/update.sh "$program"
           if [[ "$RUNNER_OS" == macOS ]]; then
             brew install 1password-cli
             ./tests/real-install.sh "$program"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts the instructions for agents and the installer into the program. build.sh runs this first. A test in pkg/app fails if they differ.
+# Puts the instructions for agents and the installation scripts into the program. build.sh runs this first. A test in pkg/app fails if they differ.
 set -eu
 cd "$(dirname "$0")/.."
 embed() { # NAME FROM TO
@@ -7,3 +7,4 @@ embed() { # NAME FROM TO
 }
 embed SKILL skill/secrets/SKILL.md pkg/app/skill_text.blood
 embed INSTALL pkg/app/install.sh pkg/app/install_text.blood
+embed UPDATE pkg/app/update.sh pkg/app/update_text.blood
