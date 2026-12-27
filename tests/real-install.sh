@@ -17,6 +17,7 @@ echo "$said"
 grep -q "Installed, and answers: unpaired" <<< "$said" || fail "it wasn't installed"
 grep -q "doesn't lead to this Mac" <<< "$said" || fail "it didn't look at the address"
 answers unpaired
+[[ "$(vault-approval status --build)" == "unpaired $("$program" --version)" ]] || fail "wrong host build"
 [[ "$(ps -axo user=,command= | grep "[h]ost serve" | awk '{print $1}')" == _vaultapproval ]] || fail "the service doesn't run as its own user"
 [[ "$(sudo stat -f '%Su:%Sg %Lp' $root/config.json $root/wrapping.key $root/op $state | tr '\n' ' ')" == "root:_vaultapproval 640 root:_vaultapproval 640 root:_vaultapproval 750 _vaultapproval:_vaultapproval 711 " ]] || fail "wrong owners"
 ! cat $root/wrapping.key 2>/dev/null || fail "anyone can read the key"

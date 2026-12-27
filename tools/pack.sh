@@ -2,10 +2,9 @@
 # Packs what build.sh made into build/release, for people to download. .github/workflows/release.yml runs this.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# The program prints links to the project, so it has to know where that is.
-if grep -aq "github.com/OWNER/" build/vault-approval || grep -q "OWNER/vault-approval" README.md; then echo "pkg/core/version.blood or README.md doesn't say yet where the project is."; exit 1; fi
-version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' pkg/core/version.blood)
-[[ -z "${TAG:-}" || "$TAG" == "v$version" ]] || { echo "The tag is $TAG, and the program is version $version."; exit 1; }
+# The archive and the program must describe the same tested commit.
+[[ "$(build/vault-approval --version)" == "${RELEASE_TAG#v} $GITHUB_SHA" ]] ||
+    { echo "Release tag or revision does not match the executable."; exit 1; }
 
 rm -rf build/release
 mkdir build/release
