@@ -14,6 +14,7 @@ trap 'kill $(jobs -p) 2>/dev/null || true; mv build/defaults pkg/core/build_info
 bash tools/stamp.sh
 sh tools/embed.sh
 node tests/guard.mjs
+bash tests/update.sh
 sh pkg/vendor.sh check
 $blood pkg fetch # the others never download anything themselves
 $blood check

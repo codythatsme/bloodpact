@@ -37,7 +37,10 @@ priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.
     match ask.text("action") {
         "status" => {
             let more: Vec<(str, str)> = [("version", core.VERSION), ("revision", core.REVISION)].to_vec()
-            if !(from.rank is .Machine) && Keys.card() is .None { more.push(("others", "unavailable")) }
+            if !(from.rank is .Machine) {
+                if Desk.pending() { more.push(("pending", "yes")) }
+                if Keys.card() is .None { more.push(("others", "unavailable")) }
+            }
             if h.config.notify is .None {
                 more.push(("rings", "no"))
                 more.push(("address", h.config.site.text()))
