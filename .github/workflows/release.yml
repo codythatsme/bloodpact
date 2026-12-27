@@ -113,7 +113,9 @@ jobs:
             vault-approval-macos-arm64.tar.gz vault-approval-linux-x64.tar.gz SHA256SUMS
           # GitHub generates the release attestation on publication.
           for pause in 1 2 4 8; do
-            gh release verify "$TAG" && exit 0
+            gh release verify "$TAG" && break
             sleep "$pause"
           done
-          gh release verify "$TAG"
+          for archive in vault-approval-*.tar.gz; do
+            gh release verify-asset "$TAG" "$archive"
+          done
