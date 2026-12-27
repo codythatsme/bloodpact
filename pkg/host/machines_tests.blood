@@ -96,7 +96,7 @@ priv fn exercise_machine(s: core.Settings, home: str, seed: [u8]) needs { Real, 
     assert got.code == 200 && got.body.len() == 64
     let card = core.wire.HostCard { sign: got.body.view_of()[..32].to_vec(), seal: got.body.view_of()[32..].to_vec() }
     let clock = core.HostClock.new()
-    assert question(home, me, card, mut clock, "{\"action\":\"status\"}")? == (200, "{\"status\":\"ready\",\"version\":\"${core.VERSION}\"}") && clock != core.HostClock.new()
+    assert question(home, me, card, mut clock, "{\"action\":\"status\"}")? == (200, "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}") && clock != core.HostClock.new()
     assert question(home, me, card, mut clock, "{\"action\":\"username\",\"title\":\"Demo\"}")? == (200, "{\"status\":\"username\",\"username\":\"someone\"}")
     for action in ["invite", "machines", "remove", "enroll", "pair"] { assert question(home, me, card, mut clock, "{\"action\":\"$action\"}")? == (200, "{\"status\":\"host_only\"}") }
     assert web("$home/v1/ask", "", "noise")? == (401, "") && web("$home/v1/ask", home, "noise")? == (401, "") && web("$home/v1/host", home, "")?.0 == 403

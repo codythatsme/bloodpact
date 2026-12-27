@@ -1,10 +1,10 @@
 namespace core
 
-/// This program's version.
-pub const VERSION: str = "0.3.0"
+/// The version is for ordering. The revision identifies the code that is running.
+pub const BUILD: str = "$VERSION $REVISION"
 
 /// Where its instructions and new versions are.
-pub const PROJECT: str = "https://github.com/OWNER/vault-approval"
+pub const PROJECT: str = "https://github.com/codythatsme/vault-approval"
 
 /// What to do about each file of the host's that may be damaged.
 pub const DAMAGED: str = "$PROJECT#if-a-file-is-damaged"
