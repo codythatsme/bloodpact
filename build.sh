@@ -9,6 +9,9 @@ mkdir -p build/untested build/logs
 export BLOOD_TOOLCHAIN=0.0.22 # nothing newer or older: see docs/design.md
 blood=~/.blood/bin/blood
 
+cp pkg/core/build_info.blood build/defaults
+trap 'kill $(jobs -p) 2>/dev/null || true; mv build/defaults pkg/core/build_info.blood' EXIT
+bash tools/stamp.sh
 sh tools/embed.sh
 node tests/guard.mjs
 sh pkg/vendor.sh check
@@ -35,7 +38,6 @@ fi
 tests=(wire net machines integration setup)
 echo "Now ${tests[*]}, all at the same time. That takes about 3 minutes."
 export REAL=build/untested/vault-approval TRIAL=build/untested/trial FETCH=build/untested/fetch WIRE=build/untested/wire # integration also checks that the real one has no trial settings in it
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT # they clean up after themselves
 running=()
 for t in "${tests[@]}"; do
     node "tests/$t.mjs" > "build/logs/$t" 2>&1 &

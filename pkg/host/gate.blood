@@ -35,10 +35,9 @@ priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.
     let me = from.machine
     from.may(ask.text("action"))?
     match ask.text("action") {
-        // Machines are also told the version, so that they can say which side to update.
         "status" => {
-            let more: Vec<(str, str)> = []
-            if from.rank is .Machine { more.push(("version", core.VERSION)) } else if Keys.card() is .None { more.push(("others", "unavailable")) }
+            let more: Vec<(str, str)> = [("version", core.VERSION), ("revision", core.REVISION)].to_vec()
+            if !(from.rank is .Machine) && Keys.card() is .None { more.push(("others", "unavailable")) }
             if h.config.notify is .None {
                 more.push(("rings", "no"))
                 more.push(("address", h.config.site.text()))
