@@ -42,14 +42,16 @@ function start_service {
     echo "The service won't start: $said"; return 1
 }
 # alarm: a service that never answers would keep the command waiting for six minutes.
-function ask_status { { perl -e 'alarm 5; exec @ARGV' "$ROOT/vault-approval" status 2>&1 || true; } 2>/dev/null; }
+function ask_status { { perl -e 'alarm 5; exec @ARGV' "$ROOT/vault-approval" status --build 2>&1 || true; } 2>/dev/null; }
 # Whether the service comes to say what its files mean it should, within $1 seconds. That is "ready" once it is set up.
 function is_well {
     local ends=$((SECONDS + $1))
     want=ready
     [[ -e "$STATE/passkeys.json" ]] || want=no_passkey
     [[ -e "$STATE/account.sealed" ]] || want=unpaired
-    until [[ "$(ask_status | head -1)" == "$want" ]]; do
+    local build
+    build=$("$ROOT/vault-approval" --version) || return 1
+    until [[ "$(ask_status | head -1)" == "$want $build" ]]; do
         [[ $SECONDS -lt $ends ]] || return 1
         sleep .5
     done

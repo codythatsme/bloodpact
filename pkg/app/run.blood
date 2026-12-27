@@ -18,7 +18,7 @@ priv struct Plain { action: str }
 
 /// Does what `args` ask for and answers the exit status. `home` is the folder of the user who runs it.
 pub fn run(s: core.Settings, mac: Mac, home: str, args: [std.bytes.Bytes]) -> u8 needs { std.sys.Host, std.os.Libc, Parts } {
-    let command = try { cli.parse_versioned_bytes<Command>("vault-approval", core.VERSION, args)? } catch { usage => return cli.report(usage) }
+    let command = try { cli.parse_versioned_bytes<Command>("vault-approval", core.BUILD, args)? } catch { usage => return cli.report(usage) }
     sodium.start()
     let here = Here { settings: s.clone(), mac: mac.clone(), home: home.clone(), spot: .Neither }
     let h = Here { spot: spot(here), ..here.clone() }
@@ -45,10 +45,16 @@ priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, 
     let asks = !(command is .Skill { .. } | .Join { .. } | .Leave | .Host(_))
     if asks && h.spot is .Neither { fail Refused { message: not_joined(h)? } }
     match command {
-        .Status => {
+        .Status { build } => {
             let answer = ask(h, plain("status"))?
-            let code = report(answer)?
-            if h.spot is .Machine { compare_versions(answer.version) }
+            let code = if build {
+                if !core.plain(answer.status, 32) || !core.plain(answer.version, 32) || !core.plain(answer.revision, 64) { fail unavailable() }
+                std.sys.Stdio.write_out("${answer.status} ${answer.version} ${answer.revision}\n")?
+                if answer.status == "ready" { 0 } else { 1 }
+            } else { report(answer)? }
+            if answer.version == core.VERSION && !answer.revision.is_empty() && answer.revision != core.REVISION {
+                std.sys.Stdio.eprintln("The host and this program have the same version but different revisions.")
+            } else if h.spot is .Machine && core.plain(answer.version, 32) { compare_versions(answer.version) }
             if answer.others == "unavailable" { std.sys.Stdio.eprintln(OTHERS_LEFT_OUT) }
             if answer.rings == "no" { std.sys.Stdio.eprintln("Nothing rings the owner's phone. Ask them to open ${answer.address} on it before you ask for a login.") }
             code
