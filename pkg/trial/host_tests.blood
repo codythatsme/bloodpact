@@ -1,0 +1,109 @@
+namespace trial
+
+priv fn contains_settings(program: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(program)?
+    for name in ["service_uid", "root_uid", "lifetime_ms", "gap_ms"] {
+        if std.bytes.find(bytes, 0, bytes.len(), name) < bytes.len() { return true }
+    }
+    false
+}
+
+test "the real program has no test settings and refuses a settings file" {
+    provide { std.sys.Host } {
+        let real = std.sys.Env.var_non_empty("REAL") ?? if std.sys.Fs.exists("build/untested/vault-approval")? { "build/untested/vault-approval" } else { "build/vault-approval" }
+        assert contains_settings(trial())? && !contains_settings(real)?
+        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer t.close()?
+        setup(t.path())?
+        let cmd = fenced(real)?
+        cmd.args.append_move(["${t.path()}/settings.json", "status"])
+        assert std.sys.Process.run_status(cmd)?.status is .Code { code: 2 }
+        if std.os.target() is .MacOs {
+            let serve = fenced(real)?
+            serve.args.append_move(["host", "serve"])
+            assert std.sys.Process.run_status(serve)?.status is .Code { code: 77 }
+        }
+    }
+}
+
+priv fn checked(dir: str) -> (bool, str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let r = std.sys.Process.run_status(client(dir, ["host", "check"])?)?
+    let said = "${r.stdout}${r.stderr}".trim()
+    assert r.status is .Code { code: 0 } | .Code { code: 1 }
+    assert (r.status is .Code { code: 0 }) == (said == "ok")
+    (r.status is .Code { code: 0 }, said)
+}
+
+priv fn configuration(notify: str) -> str {
+    "{\"uid\":501,\"origin\":\"http://localhost:8080\",\"port\":8080,\"pins\":{},\"notify\":$notify}"
+}
+
+priv fn write_op(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/op"), .CreateNew, 0o700)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "#!/bin/sh\ntouch '$dir/op.called'\n")?
+}
+
+@target(os: "macos")
+test "host check reports damaged files without printing their contents or starting the service" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer t.close()?
+        let dir = t.path()
+        setup(dir)?
+        std.sys.Fs.remove_tree("$dir/state/run")?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let bell = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/ring"
+        let notice = r#"{"url":"URL","headers":{"Authorization":"Bearer tttttttttttttttttttt"}}"#
+        let config = configuration(notice.replace("URL", bell))
+        std.sys.write_text("$dir/config.json", config)?
+        write_op(dir)?
+        let files = "pkg/core/vectors/files"
+        let key = std.sys.Fs.read("$files/wrapping.key")?
+        std.sys.Fs.write("$dir/wrapping.key", key)?
+        for name in ["account.sealed", "passkeys.json"] { std.sys.Fs.write("$dir/state/$name", std.sys.Fs.read("$files/$name")?)? }
+        assert checked(dir)?.0
+        for (file, name) in [("wrapping.key", "wrapping.key"), ("state/account.sealed", "account.sealed"), ("state/passkeys.json", "passkeys.json"), ("config.json", "config.json")] {
+            let path = "$dir/$file"
+            let good = std.sys.Fs.read(path)?
+            std.sys.Fs.write(path, good.view_of()[..20].to_vec())?
+            let (ok, said) = checked(dir)?
+            std.sys.Fs.write(path, good)?
+            assert !ok && !said.contains("ok") && (said.contains(name) || (name == "wrapping.key" && said.contains("account.sealed")))
+            assert !said.contains(std.enc.hex_str(key)) && !said.contains("tttttttttttttttttttt")
+        }
+        for url in ["http://router.home/ring", "router.home", ""] {
+            std.sys.write_text("$dir/config.json", configuration(notice.replace("URL", url)))?
+            let (ok, said) = checked(dir)?
+            assert !ok && said.contains("notify in config.json") && !said.contains("tttttttttttttttttttt")
+        }
+        std.sys.write_text("$dir/config.json", config)?
+        assert checked(dir)?.0 && !std.sys.Fs.exists("$dir/state/run")? && !std.sys.Fs.exists("$dir/op.called")? && !waiting(listener, 0)?
+    }
+}
+
+test "the five notification recipes include the approval link and are accepted by the host" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer t.close()?
+        let dir = t.path()
+        setup(dir)?
+        let docs = std.sys.Fs.read_text("docs/notifications.md")?
+        let parts = std.text.split(docs, "```json\n")
+        let n: u64 = 0
+        for block in parts.view_of()[1..] {
+            let recipe = std.json.decode<std.json.Value>(std.text.split(block, "```")[0])?
+            let .Ok(notify) = try recipe.get("notify") else { continue }
+            let config = configuration(notify.encode())
+            assert (notify.get("body") ?? .Null).encode().contains("{{link}}")
+            assert core.Config.read(std.bytes.of_str(config))?.notify is .Some(_)
+            if std.os.target() is .MacOs {
+                std.sys.write_text("$dir/config.json", config)?
+                assert checked(dir)?.0
+            }
+            n += 1
+        }
+        assert n == 5
+    }
+}

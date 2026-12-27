@@ -4,37 +4,51 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
-rm -rf build
+# A focused test run builds its own inputs and never promotes a program for installation.
+if [[ $# == 0 ]]; then
+    blood_only=false
+    rm -rf build
+elif [[ $1 == --blood-only ]]; then
+    blood_only=true
+    shift
+else
+    echo "Usage: ./build.sh [--blood-only [blood test options]]" >&2
+    exit 2
+fi
 mkdir -p build/untested build/logs
 export BLOOD_TOOLCHAIN=0.0.22 # nothing newer or older: see docs/design.md
 blood=~/.blood/bin/blood
 
 sh tools/embed.sh
-node tests/guard.mjs
 sh pkg/vendor.sh check
 $blood pkg fetch # the others never download anything themselves
+$blood run guard.main
 $blood check
 $blood lint
-$blood test
 
 # The real program, and the same one with settings that a test can change. Nobody is meant to install the second.
 $blood build app.main -o build/untested/vault-approval
 $blood build trial.main -o build/untested/trial
-$blood build fetch.main -o build/untested/fetch # these two are for net.mjs and wire.mjs
-$blood build wire.main -o build/untested/wire
-codesign --force --sign - --options runtime build/untested/vault-approval
-codesign --verify --strict build/untested/vault-approval
-if tools/linux.sh fetch; then
-    tools/linux.sh app.main build/untested/vault-approval-linux-x64
-else
-    echo "Skipped the program for Linux, because zig isn't here and couldn't be fetched."
+$blood build fetch.main -o build/untested/fetch # the network tests run this as a child
+if ! "$blood_only"; then
+    codesign --force --sign - --options runtime build/untested/vault-approval
+    codesign --verify --strict build/untested/vault-approval
+    if tools/linux.sh fetch; then
+        tools/linux.sh app.main build/untested/vault-approval-linux-x64
+    else
+        echo "Skipped the program for Linux, because zig isn't here and couldn't be fetched."
+    fi
 fi
+
+export REAL=build/untested/vault-approval TRIAL=build/untested/trial FETCH=build/untested/fetch
+# Some Blood tests run these programs. A cached verdict would miss a change to a binary.
+LIVE_CERTIFICATES=0 BLOOD_NO_VERDICT_CACHE=1 $blood test --timeout 60 "$@"
+if "$blood_only"; then exit 0; fi
 
 # They share nothing but the processor, so they run at the same time. What each one says is shown in one piece. Nothing is built here
 # any more: a compiler would slow them down, and two builds at once can end each other.
-tests=(wire net machines integration setup)
+tests=(machines integration setup)
 echo "Now ${tests[*]}, all at the same time. That takes about 3 minutes."
-export REAL=build/untested/vault-approval TRIAL=build/untested/trial FETCH=build/untested/fetch WIRE=build/untested/wire # integration also checks that the real one has no trial settings in it
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT # they clean up after themselves
 running=()
 for t in "${tests[@]}"; do

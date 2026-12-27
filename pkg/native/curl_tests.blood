@@ -1,4 +1,4 @@
-/// What a request may look like, and one real exchange. tests/net.mjs tries the rest against real sites, among them
+/// What a request may look like, and one real exchange. tests/fetch tries the rest against real sites, among them
 /// certificates, timeouts, sizes and what a site can do wrong.
 namespace native.curl
 
@@ -77,7 +77,9 @@ test "a request arrives exactly as given, and the answer comes back" {
             let got = site.join()
             (move a, move got)
         }
-        assert got? == "POST /a/../b//c?q=[1-3]{a}%0d HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: */*\r\nAccept-Encoding: deflate, gzip\r\nX-Key: made-up; secret\r\nX-Empty:\r\nUser-Agent: vault-approval\r\nContent-Length: 12\r\n\r\nmade-up body"
+        let text = got?
+        let encodings = if std.os.target() is .Linux && text.contains("Accept-Encoding: deflate, gzip, br, zstd\r\n") { "deflate, gzip, br, zstd" } else { "deflate, gzip" }
+        assert text == "POST /a/../b//c?q=[1-3]{a}%0d HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAccept: */*\r\nAccept-Encoding: $encodings\r\nX-Key: made-up; secret\r\nX-Empty:\r\nUser-Agent: vault-approval\r\nContent-Length: 12\r\n\r\nmade-up body"
         let a = (move a)?
         assert a.code == 418 && a.body == b"fine".to_vec() && a.headers[0].name == "x-a"
     }

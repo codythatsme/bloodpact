@@ -221,7 +221,13 @@ To remove it, run `sudo vault-approval host uninstall` on the host. It removes e
 | `skill` | The instructions for agents |
 | `tests` | They run the whole thing against a made-up 1Password, phone, website and Mac |
 
-`node tests/integration.mjs TEXT` runs only the tests with TEXT in their name, and so do `machines.mjs`, `setup.mjs` and `net.mjs`. [docs/design.md](docs/design.md) says how it works inside and why.
+On Linux or a Mac, `./build.sh --blood-only` builds the programs the Blood tests need and runs those tests. It leaves them in `build/untested`. Add `-k TEXT` to pick tests by name. To rerun tests against the same programs, use `BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60`.
+
+The network tests use local sites. To also try real certificates at example.com and badssl.com, run `LIVE_CERTIFICATES=1 BLOOD_NO_VERDICT_CACHE=1 blood test -k 'an unknown, self-signed'`.
+
+Node supplies the TLS sites and an independent implementation of the messages between computers. It also runs the end-to-end tests with a phone, other computers and the Mac installer. Run `node tests/integration.mjs TEXT`, `node tests/machines.mjs TEXT` or `node tests/setup.mjs TEXT` to pick those groups by name.
+
+[docs/design.md](docs/design.md) says how it works inside and why.
 
 ## Licence
 

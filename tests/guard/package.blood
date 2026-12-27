@@ -1,0 +1,5 @@
+/// Reads the source of the program before the build uses it.
+Package {
+    name: "guard"
+    entry: "guard.main"
+}

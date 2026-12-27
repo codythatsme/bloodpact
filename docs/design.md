@@ -22,7 +22,7 @@ For people who want to change Vault Approval or check it. [README.md](../README.
 
 ## Cryptography
 
-Blood, the language, is pre-alpha and says that its own cryptography and TLS must not be used in production. So nothing may call `std.crypto`, `pkg/tls` or `pkg/http/tls`, and `tests/guard.mjs` enforces it. Signing, sealing and hashing use libsodium. The passkey check uses the P-256 of HACL*. HTTPS uses the system's own libcurl, and on a Mac the system also has to trust the certificate. C code lives in small packages of its own.
+Blood, the language, is pre-alpha and says that its own cryptography and TLS must not be used in production. So nothing may call `std.crypto`, `pkg/tls` or `pkg/http/tls`, and `tests/guard` enforces it. Signing, sealing and hashing use libsodium. The passkey check uses the P-256 of HACL*. HTTPS uses the system's own libcurl, and on a Mac the system also has to trust the certificate. C code lives in small packages of its own.
 
 Blood is pinned to 0.0.22. Its main branch is ahead of its releases, so `blood show` from the pinned version is the reference, not the website.
 

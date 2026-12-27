@@ -1,17 +1,16 @@
 // The whole service and the whole command, end to end, against a fake vault, notifier, phone and website. Nothing leaves this Mac.
 //   node tests/integration.mjs             everything, on a fresh build
 //   node tests/integration.mjs TEXT        only the groups with TEXT in their name
-//   TRIAL=PATH REAL=PATH node tests/...    these programs instead of a fresh build. TIMES=1 also says how long each group took
+//   TRIAL=PATH node tests/...              this program instead of a fresh build. TIMES=1 also says how long each group took
 // Each group has a folder and a service of its own, so one failure doesn't cause the next.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
-import {account, apiKey, badPinPort, base, b64u, bell, bellPort, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, readAll, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
+import {account, apiKey, badPinPort, base, b64u, bell, bellPort, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
 import {openPage} from './page.mjs';
 
 process.chdir(path.join(import.meta.dirname, '..'));
@@ -84,12 +83,12 @@ async function group(name, setup, run) {
 
 // ---- talking to it: the socket, the command, the phone's pages
 const quiet = p => { p.catch(() => {}); return p; };   // a request that is still open when its group fails isn't a second failure
-const say = (bytes, {drip = 0, wait = 30000} = {}) => quiet(new Promise((res, rej) => {
-  const s = net.connect(socket()), c = []; let wrong;
+const say = bytes => quiet(new Promise((res, rej) => {
+  const wait = 30000, s = net.connect(socket()), c = []; let wrong;
   const t = setTimeout(() => { s.destroy(); wrong = Error(`no answer on the socket within ${wait / 1000} s to ${String(bytes).slice(0, 120)}; the phone has rung ${rings.length} times`); rej(wrong); }, wait);
   s.on('data', d => c.push(d)); s.on('error', e => { if (!c.length && !['EPIPE', 'ECONNRESET'].includes(e.code)) wrong = e; });
   s.on('close', () => { clearTimeout(t); wrong ? rej(wrong) : res(Buffer.concat(c)); });
-  if (!drip) s.write(bytes); else (async () => { for (const b of Buffer.from(bytes)) { if (s.destroyed) return; s.write(Buffer.from([b])); await sleep(drip); } })();
+  s.write(bytes);
 }));
 const ask = (o, {secret = false} = {}) => quiet((async () => {
   const raw = await say(J(o) + '\n'); if (!secret) clean('the socket reply', raw); did('ask ' + J(o).slice(0, 140), String(raw).slice(0, 140).trim() || '(closed without a word)');
@@ -125,19 +124,6 @@ const setup = async (more = {}) => { const r = await ask({action: 'enroll', ...m
 const register = async (code, p, ...how) => { const {challenge} = await (await fetch(`${origin}/api/enroll/${code}`)).json(); return post('/api/enroll/' + code, p.enroll(challenge, ...how)); };
 
 // ============ what a request may do, and who sees what ============
-
-await group('160 consecutive connections served by one approval listener', {paired: false, phones: []}, async () => {
-  // Always use a fresh TCP connection. A lifetime listener quota used to stall at 64.
-  for (let i = 1; i <= 160; i++) {
-    const response = await new Promise((resolve, reject) => {
-      http.get(origin + '/app.css', {agent: false, family: 4, signal: AbortSignal.timeout(3000)}, resolve)
-        .on('error', e => reject(new Error(`CSS request ${i}: ${e.message}`)));
-    });
-    assert.equal(response.statusCode, 200);
-    assert.match(response.headers['content-type'], /^text\/css/);
-    assert((await readAll(response)).length > 0);
-  }
-});
 
 await group('pairing is sealed, and only root can pair or open phone setup', {paired: false, phones: []}, async () => {
   assert.equal((await ask({action: 'status'})).status, 'unpaired');
@@ -605,22 +591,9 @@ await group('a damaged account.sealed or wrapping.key is reported as unavailable
   assert.equal((await approve(test)).status, 'approved');
 });
 
-await group('"host check" says ok, or which file is wrong, and nothing else', {start: false}, async () => {
-  const check = async () => { const r = await client('host', 'check'); return [r.code, (r.out + r.err).trim()]; }, key = wrapping().toString('hex');
-  assert.deepEqual(await check(), [0, 'ok']);
-  for (const [name, file, also] of [['wrapping.key', 'wrapping.key', 'account.sealed'], ['account.sealed', 'state/account.sealed'], ['passkeys.json', 'state/passkeys.json'], ['config.json', 'config.json']]) {
-    const good = read(file); write(file, good.subarray(0, 20)); const [code, said] = await check(); write(file, good);
-    assert(code !== 0 && !/\bok\b/.test(said) && (said.includes(name) || (also && said.includes(also))), `${name} was damaged; exit ${code}, and it said: ${said}`);
-    assert(!said.includes(key) && !said.includes('t'.repeat(20)), 'it printed what is in a file: ' + said);
-  }
-  for (const url of ['http://router.home/ring', 'router.home', '']) { config({notify: {...notify, url}}); const [code, said] = await check(); assert(code !== 0 && said.includes('notify in config.json') && !said.includes('t'.repeat(20)), said); } config({});
-  assert.deepEqual(await check(), [0, 'ok']); assert(!fs.existsSync(at + '/state/run'), 'it changed something'); assert.equal(rings.length, 0); assert.equal(read('op.pid'), null);
-});
-
-await group('every recipe in docs/notifications.md is one that the host takes, and its event is the one that is sent', {start: false}, async () => {
-  const recipes = [...fs.readFileSync('docs/notifications.md', 'utf8').matchAll(/```json\n([^]*?)```/g)].map(m => JSON.parse(m[1])), shaped = recipes.filter(r => r.notify), event = recipes.find(r => r.event); assert.equal(shaped.length, 5);
-  for (const {notify} of shaped) { config({notify}); const r = await client('host', 'check'); assert.equal(r.out, 'ok\n', `${notify.url}: ${r.err}`); assert(J(notify.body).includes('{{link}}'), notify.url); }
-  config({}); await start(); await deny(ask(giving())); const {link, ...said} = JSON.parse(J(rings.at(-1)).replaceAll('Mac mini', 'Linux box')), {link: shown, ...told} = event; assert.deepEqual(said, told); assert.equal(new URL(link).pathname.length, new URL(shown).pathname.length);
+await group('the notification event matches docs/notifications.md', {}, async () => {
+  const event = [...fs.readFileSync('docs/notifications.md', 'utf8').matchAll(/```json\n([^]*?)```/g)].map(m => JSON.parse(m[1])).find(r => r.event);
+  await deny(ask(giving())); const {link, ...said} = JSON.parse(J(rings.at(-1)).replaceAll('Mac mini', 'Linux box')), {link: shown, ...told} = event; assert.deepEqual(said, told); assert.equal(new URL(link).pathname.length, new URL(shown).pathname.length);
 });
 
 await group('only root can pair or set up a phone, and only the right users are answered', {}, async () => {
@@ -639,59 +612,7 @@ await group('only root can pair or set up a phone, and only the right users are 
   fs.rmSync(at + '/config.json'); await serves('without config.json', 78);
 });
 
-// ============ new: what the command asks, hides and refuses ============
-
-// A service that writes down what it is asked and always gives the same answer.
-// `answer` can also be a function of how many questions there were.
-const pretend = async answer => { const asked = [], s = net.createServer(c => { c.on('error', () => {}); c.on('data', d => { asked.push(String(d)); c.end(typeof answer === 'function' ? answer(asked.length) : answer); }); }); fs.mkdirSync(at + '/state/run'); await new Promise(r => s.listen(socket(), r)); return {asked, last: () => JSON.parse(asked.at(-1)), close: () => { s.close(); fs.rmSync(at + '/state/run', {recursive: true}); }}; };
-await group('phone setup asks again every minute, until a phone has used the code or its time is over', {start: false}, async () => {
-  for (const [last, code, out, err] of [[{status: 'enrolled', phones: '2'}, 0, 'enrolled\n', 'and with it 2 can.'], [{status: 'expired'}, 1, '', 'No phone used the code in time.']]) {
-    const s = await pretend(n => J([{status: 'open', address: 'https://a.example/enroll', setup: 'AAAA-BBBB'}, {status: 'open'}, {status: 'open'}, last][n - 1]) + '\n'); const r = await client('enroll'); assert.equal(r.code, code); assert.equal(r.out, out); assert(r.err.includes(err) && r.err.includes('https://a.example/enroll\n    AAAA-BBBB\n'), r.err);
-    assert.deepEqual(s.asked.map(x => JSON.parse(x)), [{action: 'enroll'}, ...Array(3).fill({action: 'enroll', code: 'AAAA-BBBB'})]); s.close();
-  }
-});
-await group('the command asks the same questions as before, and survives a strange answer', {start: false}, async () => {
-  let s = await pretend('{"status":"denied"}\n'); const long = 'why '.repeat(100).trim();
-  for (const [args, want, input] of [[['status'], {action: 'status'}], [['list', 'word'], {action: 'list'}], [['test'], test], [['revoke'], {action: 'revoke'}], [['enroll'], {action: 'enroll'}], [['enroll', '--replace'], {action: 'enroll', replace: 'yes'}], [['username', '--title', 'A B'], {action: 'username', title: 'A B'}],
-    [['create', '--title', 'New', '--website', 'https://a.example', '--username', 'me'], {action: 'create', title: 'New', website: 'https://a.example', username: 'me', password: 'pass é'}, 'pass é\n'],
-    [['give', '--title', 'T', '--for', 'why  not', '--', 'cat', '-u'], giving({title: 'T', purpose: 'why not (cat -u)'})], [['give', '--title', 'T', '--for', 'why', '--field', 'otp', '--clipboard'], giving({title: 'T', fields: 'otp', purpose: 'why (clipboard)'})],
-    [['give', '--title', 'T', '--for', long, '--env', 'A=username', '--env', 'B=otp', '--env', 'C=otp', '--', 'cat'], giving({title: 'T', fields: 'username\notp', purpose: long.slice(0, 299) + '…'})]]) {
-    const r = await clientWith(input ?? '', ...args); assert.equal(r.code, 1, args.join(' ')); assert(r.err.includes('denied'), r.err); assert.deepEqual(s.last(), want, args.join(' '));
-  }
-  for (const [args, want] of [[['--url', 'https://a.example/x'], {method: 'GET', body: '', headers: []}], [['--url', 'https://a.example/x', '-d', 'a={{password}}', '-H', 'X-A:  b: c ', '-H', 'X-A: d'], {method: 'POST', body: 'a={{password}}', headers: [['X-A', 'b: c'], ['X-A', 'd']]}], [['--url', 'https://a.example/x', '-X', 'put', '-d', '@' + at + '/body'], {method: 'PUT', body: 'from é file\n', headers: []}]]) {
-    write('body', 'from é file\n'); await client('use', '--title', 'T', ...args); const o = s.last(); assert.deepEqual({...o, headers: JSON.parse(o.headers)}, {action: 'use', title: 'T', url: 'https://a.example/x', ...want});
-  }
-  s.close();
-  for (const answer of ['', 'hello\n', '{"status":"ready"}', '{}\n', '[]\n', '{"status":5}\n', '{"status":"given"}\n', '{"status":"given","values":{"password":7}}\n', '{"status":"listed","items":[{}]}\n', Buffer.from([0xff, 0x0a]), '['.repeat(100000) + '\n']) {
-    s = await pretend(answer); for (const args of [['status'], ['give', '--title', 'T', '--for', 'why', '--', 'cat']]) { const r = await client(...args); assert.equal(r.code, 1, `${args[0]}, when the service says ${String(answer).slice(0, 60)}: ${r.out}${r.err}`); assert.equal(r.out, ''); } s.close();
-  }
-});
-
-// Runs a command whose NAME (stdout or stderr) is a pipe that nobody reads, and sends it SIGNAL once the pipe is full. Prints how it
-// ended, and how many of the programs it started are left.
-const UNREAD = `import os,signal,subprocess,sys,time
-name,sig=sys.argv[1],getattr(signal,sys.argv[2]); other="stderr" if name=="stdout" else "stdout"
-p=subprocess.Popen(sys.argv[3:],stdin=subprocess.DEVNULL,**{name:subprocess.PIPE,other:subprocess.DEVNULL}); time.sleep(1.5)
-kids=[int(k) for k in subprocess.run(["/usr/bin/pgrep","-P",str(p.pid)],capture_output=True,text=True).stdout.split()]; p.send_signal(sig)
-try: code=p.wait(8)
-except subprocess.TimeoutExpired: code="still running, 8 s"; p.kill()
-time.sleep(.2); left=0
-for k in kids:
-    try: os.kill(k,9); left+=1
-    except ProcessLookupError: pass
-print(f"{code}, {len(kids)} started, {left} left")`;
-await group('give: it ends when told to, also while nobody reads what it prints, and says which variables the command gets changed', {start: false}, async () => {
-  const s = await pretend('{"status":"given","values":{"password":"made-up"}}\n'), give = (...words) => fenced(trial, at + '/settings.json', 'give', '--title', 'T', '--for', 'why', ...words);
-  for (const [name, signal, script, code] of [['stdout', 'SIGTERM', 'exec yes', 143], ['stderr', 'SIGINT', 'exec yes >&2', 130], ['stdout', 'SIGHUP', 'trap "" HUP; exec yes', 143]]) {
-    const r = await run('', ['/usr/bin/python3', '-I', '-c', UNREAD, name, signal, ...give('--', '/bin/sh', '-c', script)]); assert.equal(r.out, `${code}, 1 started, 0 left\n`, `${name}, ${signal}: ${r.err}`);
-  }
-  // Much output still arrives whole.
-  const r = await run('', give('--', '/bin/sh', '-c', 'yes 0123456789 | head -c 3000000; yes abcdefghi | head -c 3000000 >&2')); assert.equal(r.code, 0); assert.equal(r.out, '0123456789\n'.repeat(272728).slice(0, 3000000)); assert(r.err.endsWith('abcdefghi\n'.repeat(300000)));
-  for (const words of [['--'], ['--env', 'P=password', '--']]) for (const [odd, want] of [["$(printf 'a\\377')", true], ['é', false]]) {
-    const r = await run('', ['/bin/sh', '-c', `ODD="${odd}" exec "$@"`, 'sh', ...give(...words, 'true')]); assert.equal(r.code, 0, r.err); assert.equal(r.err.includes('"ODD" isn\'t ordinary text'), want, r.err);
-  }
-  s.close();
-});
+// ============ what the command hides and refuses ============
 
 const printer = base + '/printer.mjs';
 // Prints its input in 14 forms, SIZE bytes at a time. Each is on a line that starts with how many characters may stay: those that also hold
@@ -717,10 +638,6 @@ await group('the command also hides a key\'s last line, URL forms with small let
 
 await group('a new password with a control character is refused before anyone is asked', {start: false}, async () => {
   const create = (input, title = 'New One') => clientWith(input, 'create', '--title', title, '--website', 'https://example.org', '--username', 'demo');
-  // The command refuses it by itself, so it does so even with a service that would take anything.
-  const s = await pretend('{"status":"created"}\n');
-  for (const bad of ['a\tb', 'a\nb', 'a\r\nb', 'agent-made\n\n', 'a\x1b[Ab', 'a\x15b', 'a\x7fb', 'a\u0085b', 'a\0b']) { const r = await create(bad); assert.notEqual(r.code, 0, J(bad) + ' was accepted'); assert(r.err.trim(), 'it said nothing about ' + J(bad)); assert.equal(s.asked.length, 0, `the service was asked to save ${J(bad)}`); }
-  assert.equal((await create('good')).code, 0); assert.equal(s.asked.length, 1); s.close();
   await start(); for (const bad of ['a\tb', 'a\nb', '']) assert.equal((await ask({action: 'create', title: 'New One', website: 'https://example.org', username: 'demo', password: bad})).status, 'invalid', J(bad));
   assert.notEqual((await create('')).code, 0); assert.equal(rings.length, 0);
   for (const [title, input, want] of [['One', 'pass word é"\\ 1\n', 'pass word é"\\ 1'], ['Two', 'made two\r\n', 'made two'], ['Three', 'made three', 'made three']]) {
@@ -729,36 +646,7 @@ await group('a new password with a control character is refused before anyone is
   }
 });
 
-// ============ new: hostile input, limits, certificates, the real program ============
-
-const refusals = ['invalid', 'error', '(closed)'], first = raw => { const s = String(raw).trim(); return s ? JSON.parse(s).status : '(closed)'; };
-await group('hostile input on the socket leaves the service running and answering', {}, async () => {
-  const line = s => Buffer.from(s + '\n'), many = 100000, username = title => line(`{"action":"username","title":${title}}`);
-  const bytes = (...b) => Buffer.concat([Buffer.from('{"action":"username","title":"De'), Buffer.from(b), line('mo"}')]);
-  const junk = {
-    'only a line end': line(''), 'spaces': line('   '), 'words': line('hello'), 'half an object': line('{"action":"status"'), 'more after the object': line('{"action":"status"} x'), 'two questions at once': line('{"action":"status"}\n{"action":"revoke"}'),
-    'a list': line('["status"]'), 'text': line('"status"'), 'a number': line('1'), 'null': line('null'), 'an empty object': line('{}'), 'no action': line('{"title":"Demo"}'), 'an unknown action': line('{"action":"everything"}'),
-    'a number for the action': line('{"action":1}'), 'null for the action': line('{"action":null}'), 'true for the action': line('{"action":true}'), 'a list for the title': username('["Demo"]'), 'an object for the title': username('{"a":"b"}'), 'a number for the body': line(J(use({body: 5}))),
-    'bytes that are not UTF-8': bytes(0xff, 0xfe), 'a cut-off character': bytes(0xe2, 0x82), 'an overlong character': bytes(0xc0, 0x80), 'half a pair in UTF-8': bytes(0xed, 0xa0, 0x80), 'a NUL': bytes(0), 'half a pair as an escape': username('"\\ud800"'), 'an escaped NUL': username('"Demo\\u0000"'), 'an escaped line end': username('"Demo\\u000a"'),
-    'lists 100,000 deep': line('['.repeat(many)), 'closed lists 100,000 deep': line('['.repeat(many) + ']'.repeat(many)), 'objects 40,000 deep': line('{"a":'.repeat(40000)), 'a deep list for the title': username('['.repeat(many) + ']'.repeat(many)),
-    '10,000 keys': line('{' + Array.from({length: 10000}, (_, i) => `"k${i}":"v"`).join() + ',"action":"username"}'), 'a title of 250 KB': username(J('x'.repeat(250000))), 'over 256 KB': username(J('x'.repeat(300000))), '3 MB without a line end': Buffer.alloc(3 << 20, 'x'), 'random bytes': Buffer.concat([crypto.randomBytes(5000), line('')]),
-    'headers that are not a list': line(J(use({headers: '{"a":"b"}'}))), 'headers of numbers': line(J(use({headers: '[[1,2]]'}))), 'a header with three parts': line(J(use({headers: '[["a","b","c"]]'}))), 'headers nested deeply': line(J(use({headers: '['.repeat(60000)}))),
-    'a hundred fields': line(J(giving({fields: Array.from({length: 100}, (_, i) => 'f' + i).join('\n')}))), 'the same field twice': line(J(giving({fields: 'password\npassword'}))), 'no fields': line(J(giving({fields: ''}))),
-    // These may be refused as another site than the saved one, too.
-    'port 99999': line(J(use({url: 'http://127.0.0.1:99999/'}))), 'port 0': line(J(use({url: 'http://127.0.0.1:0/'}))), 'the address ..': line(J(use({url: 'http://../'})))};
-  const still = async why => { running(); assert.equal(await status(), 'ready', 'after ' + why); };
-  for (const [why, b] of Object.entries(junk)) { const answer = first(await say(b, {wait: 12000})); did('sent ' + why, answer); assert(refusals.includes(answer) || (/port|address/.test(why) && answer === 'wrong_site'), `${why}: it answered ${answer}`); await still(why); }
-  // Either reading of a repeated key is fine, as long as it's one of them.
-  assert([...refusals, 'ready', 'revoked'].includes(first(await say(line('{"action":"status","action":"revoke"}'))))); await still('a repeated key');
-  for (const b of [' ', '{"action":"sta', J(use()), '\n'.repeat(5000)]) for (const how of ['end', 'destroy']) { const s = net.connect(socket()); s.on('error', () => {}); s.write(b, () => s[how]()); await sleep(5); }
-  await still('callers that hang up halfway'); assert.equal(rings.length, 0); assert.equal(sent(), 0);
-
-  // A byte now and then, too slowly to ever get to the end, or nothing more at all: it gives up on them after about three seconds, and answers others soon enough.
-  const from = Date.now(), slow = Array.from({length: 8}, (_, i) => (i % 2 ? say(line('{"action":"status"}'), {drip: 1000}) : say('{')).then(raw => [first(raw), Date.now() - from])); await sleep(100);
-  await still('eight slow callers'); const waited = Date.now() - from - 100; assert(waited < 10000, `with eight slow callers, status took ${waited} ms`);
-  for (const [answer, ms] of await Promise.all(slow)) { assert(refusals.includes(answer), 'a slow caller was answered ' + answer); assert(ms > 2000 && ms < 10000, `a slow caller was dropped after ${ms} ms`); }
-  return `${Object.keys(junk).length} kinds; with eight slow callers, status took ${waited} ms`;
-});
+// ============ hostile input, limits and certificates ============
 
 // Sends raw bytes to the phone's door. Answers the HTTP status, or null when it was closed without one.
 const knock = bytes => new Promise((res, rej) => {
@@ -807,13 +695,6 @@ await group('hostile input on the phone\'s door leaves the service running and a
   return `${Object.keys(knocks).length} kinds; with 100 unfinished questions, the page took ${waited} ms`;
 });
 
-await group('answers from op that make no sense are refused', {}, async () => {
-  const sorry = ['vault_error', 'unavailable', 'unexpected', 'error'];
-  for (const [why, raw] of [['nothing', ''], ['words', 'hello'], ['null', 'null'], ['an object', '{}'], ['half a list', '[{"id":"'], ['bytes that are not UTF-8', Buffer.from('5b22ff225d', 'hex')], ['deep nesting', '['.repeat(200000)], ['a list of numbers', '[1]']]) {
-    write('raw', raw); for (const o of [{action: 'list'}, {action: 'username', title: 'Demo'}, use()]) { const {status} = await ask(o); running(); assert(sorry.includes(status), `${o.action}, when op says ${why}: ${status}`); }
-  }
-  fs.rmSync(at + '/raw'); assert.equal((await ask({action: 'list'})).status, 'listed');
-});
 await group('an op that hangs is stopped after 15 seconds', {}, async () => {
   write('slow', '60'); const from = Date.now(); assert.equal((await approve(use())).status, 'vault_error');
   const took = Date.now() - from; assert(took > 14000 && took < 21000, `it waited ${took} ms for op`); await sleep(200); assert.throws(() => process.kill(Number(read('op.pid')), 0), 'op was left running');
@@ -841,22 +722,6 @@ await group('a revoked, expired, misnamed or unknown certificate gets nothing', 
   await restart({}, trusting('TEST_REVOKED=1')); await refused('good', 'a revoked certificate');
   const p = client('use', '--title', 'Demo', '--url', `https://127.0.0.1:${goodPort}/`, '-d', '{"p":"{{password}}"}'), id = await ring(++n), page = await look(id); await post('/api/decide/' + id, me.sign(page.once));
   const r = await p; assert.equal(r.code, 1); assert(r.err.includes('certificate_not_trusted'), r.err); assert.equal(r.out, ''); assert.equal(sent(), 1);
-});
-
-await group('the real program knows nothing of the test settings, and won\'t serve as an ordinary user', {start: false}, async () => {
-  const real = path.resolve(process.env.REAL || build('app.main')), found = program => ['service_uid', 'root_uid', 'lifetime_ms', 'gap_ms'].filter(k => fs.readFileSync(program).includes(k));
-  assert(found(trial).length > 0, 'the trial program doesn\'t contain the names of its settings, so looking for them in the real one proves nothing');
-  assert.deepEqual(found(real), [], 'the real program contains names of test settings');
-  let r = await run('', fenced(real, 'host', 'serve')); assert.equal(r.code, 77, `host serve as an ordinary user: exit ${r.code} ${r.err}`);
-  r = await run('', fenced(real, at + '/settings.json', 'status')); assert.equal(r.code, 2, `it took a settings file: exit ${r.code} ${r.out}${r.err}`); assert.equal(bell.calls.length, 0);
-  // Its own settings can't be tried here, so at least they can't change by accident.
-  const fixed = Object.fromEntries([...fs.readFileSync('pkg/app/main.blood', 'utf8').matchAll(/^    (\w+): (.+)$/gm)].map(([, k, v]) => [k, v])), folder = 'org.local.vault-approval', [root, state] = [`/Library/PrivilegedHelperTools/${folder}`, `/private/var/db/${folder}`];
-  assert.deepEqual(fixed, {root: J(root), state: J(state), service_uid: '457', root_uid: '0', op: J(root + '/op'), lifetime_ms: '180_000', gap_ms: '8_000', pasteboard: '.General',
-    plist: J(`/Library/LaunchDaemons/${folder}.plist`), client: J('/usr/local/bin/vault-approval'), lock: J('/private/var/root'), path: J('/usr/bin:/bin:/usr/sbin:/sbin'), program: J(''), port: '7790', outside: '17790'});
-  // Two numbers that make no difference that a test could see here: the clipboard stays on this Mac only with 1, and only this clock counts sleep.
-  assert(fs.readFileSync('pkg/app/clip.blood', 'utf8').includes('p.prepareForNewContentsWithOptions(1);'), 'a copied password could go to other devices');
-  const clock = execFileSync('/usr/bin/python3', ['-I', '-c', 'import time; print(time.CLOCK_MONOTONIC_RAW)']).toString().trim();
-  assert(fs.readFileSync('pkg/native/native.blood', 'utf8').includes(`if std.os.target() is .Linux { 7 } else { ${clock} }`), 'the service uses another clock than CLOCK_MONOTONIC_RAW');
 });
 
 if (copied) await group('the clipboard clears itself after 60 seconds', {start: false}, async () => { await sleep(copied + 63000 - Date.now()); assert.equal(peek('String(ObjC.deepUnwrap(p.types).length)'), '0'); });

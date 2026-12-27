@@ -3,6 +3,7 @@
 namespace host
 
 priv const OP: str = r#"#!/bin/sh
+if [ -f raw ]; then cat raw; exit; fi
 case "$5 $6" in
 "vault list") echo '[{"id":"vaultvaultvaultvaultvault1","name":"Agents"}]';;
 "item list") echo '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Demo","category":"LOGIN","urls":[{"href":"https://example.org/login"}]}]';;
@@ -17,6 +18,9 @@ priv fn write(path: str, text: [u8], mode: u32) needs { std.sys.Fs } fails { std
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, text)?
 }
+
+/// Keep socket paths short. The fake op compares its working directory with the physical path.
+priv fn temporary_root() -> str { if std.os.target() is .MacOs { "/private/tmp" } else { "/tmp" } }
 
 priv fn settings(dir: str, me: u32) -> core.Settings {
     core.Settings { root: dir.clone(), state: "$dir/state", service_uid: me, root_uid: me, op: "$dir/op", lifetime_ms: 20_000, gap_ms: 0, pasteboard: .Private { name: "org.local.vault-approval.test" } }
@@ -57,6 +61,12 @@ priv fn doorbell(listener: std.os.Fd) -> str needs { std.sys.Net } fails { std.s
 priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"unpaired\"}\n" && ask(s, "{\"action\":\"list\"}")? == "{\"status\":\"unpaired\"}\n"
     for (line, want) in [("", "error"), ("x", "error"), ("{}", "invalid"), ("{\"action\":\"status\"}\n", "invalid"), ("{\"action\":\"pair\",\"token\":\"x\"}", "invalid")] { assert ask(s, line)? == "{\"status\":\"$want\"}\n" }
+    // One fresh connection for every request, all on the same listener.
+    for _ in 0..160 {
+        let css = native.curl.fetch(native.curl.Request { method: "GET", url: "$home/app.css", total_ms: 3000 }) catch { native.curl.Failed { detail, .. } => fail std.sys.io(.Invalid, detail) }
+        assert css.code == 200 && !css.body.is_empty()
+        assert css.headers.any({ h => h.name == "content-type" && h.value.view_of().starts_with("text/css") })
+    }
     let pair = "{\"action\":\"pair\",\"token\":\"ops_${std.text.repeat("x", 60)}\"}"
     assert ask(s, pair)? == "{\"status\":\"paired\",\"vault\":\"Agents\"}\n" && ask(s, pair)? == "{\"status\":\"paired\",\"vault\":\"Agents\"}\n"
     assert std.sys.Fs.stat("${s.state}/account.sealed")?.mode & 0o777 == 0o600 && std.sys.Fs.list(s.state)?.len() == 6
@@ -100,55 +110,91 @@ priv fn decline(s: core.Settings, home: str, bell: std.os.Fd) needs { Real } fai
     assert web("$home/api/decide/$id", home, no)? == (200, "{\"status\":\"denied\"}") && web("$home/api/decide/$id", home, no)?.0 == 404
 }
 
+@derive(Copy)
+priv enum Scenario { Normal, Socket, Vault }
+
 test "the host answers on its socket and serves its page" {
     provide { std.os.Libc } {
-        provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } {
-            sodium.start()
-            // Short, because a socket's path must be under 104 bytes.
-            let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
-            defer std.r#test.TempDir.close(move dir)?
-            let bell = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
-            defer std.sys.Net.close_quiet(move bell)
-            let me = std.os.current_euid() ?? 0
-            let s = settings(dir.path(), me)
-            std.sys.Fs.create_dir(s.state)?
-            write("${s.root}/wrapping.key", std.text.repeat("k", 32), 0o600)?
-            write(s.op, OP, 0o700)?
-            let seed = sodium.random(32)
-            let machine = sodium.SigningKey.from_seed(seed)?
-            defer sodium.SigningKey.close(move machine)
-            let machines = core.Machines.new()
-            machines.add(core.Machine { name: "Linux box", key: core.url64(machine.public) }, 1)?
-            save_machines(s.state, machines)?
-            save_host_keys(s.state, new_host_keys(s)?)?
-            let door = open_door(s.state)?
-            defer std.sys.Net.close_quiet(move door)
-            assert std.sys.Fs.stat("${s.state}/run/request.sock")?.mode & 0o777 == 0o666 && std.sys.Fs.stat("${s.state}/run")?.mode & 0o777 == 0o711 && std.sys.Fs.stat(s.state)?.mode & 0o777 == 0o711
-            let config = core.Config.read(std.bytes.of_str("{\"uid\":501,\"origin\":\"http://localhost:8080\",\"port\":8080,\"pins\":{},\"notify\":{\"url\":\"http://127.0.0.1:${std.sys.Net.local_port(bell)?}/ring\"}}"))?
-            config.uid = me
-            let (server, handle) = http.BoundServer.bind(web_settings(0))?
-            defer handle.release()
-            let site = core.Origin { secure: false, host: "localhost", port: handle.port().to_u64() }
-            let home = site.text()
-            config.site = site
-            let h = Host { settings: s.clone(), config }
-            scope {
-                let work = fork {
-                    defer handle.shutdown()
-                    exercise(s, home, bell)?
-                    exercise_machine(s, home, seed)?
+        provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } { exercise_host(.Normal)? }
+    }
+}
+
+test "the host refuses malformed requests and drops slow callers" {
+    provide { std.os.Libc } {
+        provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } { exercise_host(.Socket)? }
+    }
+}
+
+test "the host refuses malformed 1Password replies" {
+    provide { std.os.Libc } {
+        provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } { exercise_host(.Vault)? }
+    }
+}
+
+priv fn exercise_host(scenario: Scenario)
+    needs { std.os.Libc, System }
+    fails { std.sys.IoError, core.Failure, sodium.Refused } {
+    sodium.start()
+    std.sys.Process.ignore_sigpipe()
+    let dir = std.r#test.TempDir.new_in(temporary_root(), "vh")?
+    defer std.r#test.TempDir.close(move dir)?
+    let bell = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move bell)
+    let me = std.os.current_euid() ?? 0
+    let s = settings(dir.path(), me)
+    std.sys.Fs.create_dir(s.state)?
+    write("${s.root}/wrapping.key", std.text.repeat("k", 32), 0o600)?
+    write(s.op, OP, 0o700)?
+    let seed = sodium.random(32)
+    let machine = sodium.SigningKey.from_seed(seed)?
+    defer sodium.SigningKey.close(move machine)
+    let machines = core.Machines.new()
+    machines.add(core.Machine { name: "Linux box", key: core.url64(machine.public) }, 1)?
+    save_machines(s.state, machines)?
+    save_host_keys(s.state, new_host_keys(s)?)?
+    if !(scenario is .Normal) {
+        save_account(s, "vaultvaultvaultvaultvault1", "ops_${std.text.repeat("x", 60)}")?
+        write("${s.state}/passkeys.json", std.sys.Fs.read("pkg/core/vectors/files/passkeys.json")?, 0o600)?
+    }
+    let door = open_door(s.state)?
+    defer std.sys.Net.close_quiet(move door)
+    assert std.sys.Fs.stat("${s.state}/run/request.sock")?.mode & 0o777 == 0o666 && std.sys.Fs.stat("${s.state}/run")?.mode & 0o777 == 0o711 && std.sys.Fs.stat(s.state)?.mode & 0o777 == 0o711
+    let config = core.Config.read(std.bytes.of_str("{\"uid\":501,\"origin\":\"http://localhost:8080\",\"port\":8080,\"pins\":{},\"notify\":{\"url\":\"http://127.0.0.1:${std.sys.Net.local_port(bell)?}/ring\"}}"))?
+    config.uid = me
+    let (server, handle) = http.BoundServer.bind(web_settings(0))?
+    defer handle.release()
+    let site = core.Origin { secure: false, host: "localhost", port: handle.port().to_u64() }
+    let home = site.text()
+    config.site = site
+    let h = Host { settings: s.clone(), config }
+    scope {
+        let work = fork {
+            defer handle.shutdown()
+            if scenario is .Normal {
+                exercise(s, home, bell)?
+                exercise_machine(s, home, seed)?
+            } else {
+                let target = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+                defer std.sys.Net.close_quiet(move target)
+                let url = "http://127.0.0.1:${std.sys.Net.local_port(target)?}/login"
+                if scenario is .Socket {
+                    malformed(s, url)?
+                    slow_callers(s)?
+                } else {
+                    malformed_op(s, url)?
                 }
-                run(h, door, move server) ?? ()
-                work.join()?
+                assert !is_ready(target.borrow(), .Readable, 0)? && !is_ready(bell.borrow(), .Readable, 0)?
             }
         }
+        run(h, door, move server) ?? ()
+        work.join()?
     }
 }
 
 test "check opens the files that are there" {
     provide { std.os.Libc } {
         provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } {
-            let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+            let dir = std.r#test.TempDir.new_in(temporary_root(), "vh")?
             defer std.r#test.TempDir.close(move dir)?
             let me = std.os.current_euid() ?? 0
             let s = settings(dir.path(), me)

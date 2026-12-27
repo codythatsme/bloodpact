@@ -1,0 +1,241 @@
+/// An independent peer makes and reads files and messages from the specification.
+namespace wire
+
+priv fn peer() -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("node")
+    cmd.args = ["tests/wire/peer.mjs"]
+    cmd.timeout_ns = 60_000_000_000
+    let pipes = std.sys.SpawnOptions.piped()
+    pipes.stderr = .Inherit
+    std.sys.spawn_io(cmd, pipes)?
+}
+
+priv fn tell(mut p: std.sys.IoChild, line: str) -> str fails { std.sys.IoError } {
+    p.write_all("$line\n")?
+    let reply = std.bytes.Bytes.new()
+    while !reply.view_of().ends_with("\n") {
+        if p.read_stdout_some(mut reply)? == 0 { fail std.sys.io(.UnexpectedEof, "wire peer") }
+    }
+    std.text.from_utf8_lossy(reply.view_of()[..reply.len() - 1])
+}
+
+priv fn hex(s: [u8]) -> str { std.enc.hex_str(s) }
+priv fn bytes(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(s)? }
+
+priv fn flip(b: [u8], i: u64) -> Vec<u8> {
+    let changed = b.to_vec()
+    changed[i] = changed[i] ^ (1u8 << (i % 8).to_u8())
+    changed
+}
+
+@derive(std.Json)
+priv struct Box { secret: str, public: str, sealed: str, msg: str }
+
+test "the peer opens the sealed boxes from noble" {
+    provide { std.sys.Host } {
+        let p = peer()?
+        defer p.abort()
+        let boxes = std.json.decode_bytes<Vec<Box>>(std.sys.Fs.read("pkg/sodium/vectors/sealedbox_noble.json")?)?
+        assert boxes.len() == 40
+        for b in boxes {
+            assert tell(mut p, "public ${b.secret}")? == b.public
+            assert tell(mut p, "open ${b.sealed} ${b.secret}")? == b.msg
+            let sealed = tell(mut p, "seal ${b.msg} ${b.public}")?
+            assert tell(mut p, "open $sealed ${b.secret}")? == b.msg
+            assert tell(mut p, "open ${hex(flip(bytes(b.sealed)?, 40))} ${b.secret}")? == "refused"
+        }
+    }
+}
+
+priv fn reads(message: [u8], host: core.wire.HostKeys) -> bool needs { sodium.Raw } {
+    match move (try core.wire.read(message, host)) {
+        .Ok(q) => { core.wire.Question.close(move q); true }
+        .Err(_) => false
+    }
+}
+
+priv fn received(message: [u8], w: core.wire.Waiting, host: core.wire.HostCard) -> Option<str> needs { sodium.Raw } {
+    let body = core.wire.receive(message, w, host) catch { sodium.Refused.Forged => return .None }
+    defer sodium.Secret.close(move body)
+    .Some(std.text.from_utf8_lossy(body.view()).trim())
+}
+
+priv fn questions(mut p: std.sys.IoChild, host: core.wire.HostKeys, other: core.wire.HostKeys)
+    needs { sodium.Raw } fails { std.sys.IoError, std.Malformed }
+{
+    let words = std.text.split(tell(mut p, "ask ${hex("{\"at\":1}")}")?, " ")
+    let q = bytes(words[0])?
+    assert reads(q, host) && !reads(q, other)
+    for i in 0..q.len() { assert !reads(flip(q, i), host) && !reads(q.view_of()[..i], host) }
+    q.push(' ')
+    assert !reads(q, host)
+    // Copied, re-signed, swapped, mislabelled, missing keys or unsigned.
+    let wrong = std.text.split(tell(mut p, "questions")?, " ")
+    assert wrong.len() == 9
+    for message in wrong { assert !reads(bytes(message)?, host) }
+}
+
+priv fn answers(mut p: std.sys.IoChild, w: core.wire.Waiting, host: core.wire.HostCard, question: [u8], good: [u8])
+    needs { sodium.Raw } fails { std.sys.IoError, std.Malformed }
+{
+    for i in 0..good.len() {
+        assert received(flip(good, i), w, host) is .None && received(good[..i], w, host) is .None
+    }
+    let wrong = std.text.split(tell(mut p, "answers")?, " ")
+    assert wrong.len() == 4
+    for message in wrong { assert received(bytes(message)?, w, host) is .None }
+    assert received(question, w, host) is .None && received(good[1..], w, host) is .None
+    let extra = std.bytes.of_str("\r\n")
+    extra.push_bytes(good)
+    assert received("\n\n", w, host) is .None && received(extra, w, host) is .None
+}
+
+priv fn both_ways(mut p: std.sys.IoChild, host: core.wire.HostKeys, machine: sodium.SigningKey, text: str)
+    needs { sodium.Raw } fails { std.sys.IoError, std.Malformed, sodium.Refused }
+{
+    let words = std.text.split(tell(mut p, "ask ${hex(text)}")?, " ")
+    let q = core.wire.read(bytes(words[0])?, host)?
+    assert q.key == core.url64(machine.public) && hex(q.id) == words[1]
+    assert q.text.view().len() % 256 == 0 && std.text.from_utf8_lossy(q.text.view()).trim() == text
+    let reply = "{\"status\":\"given\",\"values\":{\"text\":${std.json.encode(text)}}}"
+    let a = core.wire.answer(move q, reply, host)?
+    assert a[0] == 1 && tell(mut p, "receive ${std.text.repeat("0a", text.len() % 13)}${hex(a)}")? == hex(reply)
+
+    let card = host.card()
+    let (message, w) = core.wire.ask(text, machine, card)?
+    defer core.wire.Waiting.close(move w)
+    let heard = std.text.split(tell(mut p, "read ${hex(message)}")?, " ")
+    assert message.len() % 256 == 208 && heard[0] == hex(machine.public) && heard[1] == hex(text)
+    let good = bytes(heard[2])?
+    let beats = std.bytes.of_str("\n\n\n")
+    beats.push_bytes(good)
+    assert received(good, w, card) == .Some(text.clone()) && received(beats, w, card) == .Some(text.clone())
+    if text == "{}" { answers(mut p, w, card, message, good)? }
+}
+
+test "the two implementations exchange host files, questions and answers in both directions" {
+    provide { std.sys.Host, sodium.Raw } {
+        sodium.start()
+        let p = peer()?
+        defer p.abort()
+        let wrapping = sodium.Secret.random(32)
+        defer sodium.Secret.close(move wrapping)
+        let file = core.wire.HostKeys.new_file(wrapping)?
+        let host = core.wire.HostKeys.from_file(file, wrapping)?
+        defer core.wire.HostKeys.close(move host)
+        let seed = sodium.random(32)
+        let me = sodium.SigningKey.from_seed(seed)?
+        defer sodium.SigningKey.close(move me)
+        let initial = std.text.split(tell(mut p, "start ${hex(wrapping.view())} ${hex(file)} ${hex(seed)}")?, " ")
+        assert file.len() == 92 && initial[0] == hex(host.card().bytes()) && initial[1] == hex(me.public)
+        let other = core.wire.HostKeys.from_file(bytes(initial[3])?, wrapping)?
+        defer core.wire.HostKeys.close(move other)
+        assert initial[2] == hex(other.card().bytes())
+        match move (try core.wire.HostKeys.from_file(bytes(initial[4])?, wrapping)) {
+            .Ok(keys) => { core.wire.HostKeys.close(move keys); assert false }
+            .Err(_) => ()
+        }
+        for text in ["", "{}", std.text.repeat("x", 255), std.text.repeat("x", 256), std.text.repeat("x", 257), "{\"é\":\"🔑\"}", std.text.repeat("y", 262144)] {
+            both_ways(mut p, host, me, text)?
+        }
+        for _ in 0..40 {
+            let length = sodium.random(2)
+            both_ways(mut p, host, me, hex(sodium.random((256 * length[0].to_u64() + length[1].to_u64()) % 900)))?
+        }
+        questions(mut p, host, other)?
+    }
+}
+
+test "either implementation can make a join code and the same eight characters" {
+    provide { std.sys.Host, sodium.Raw } {
+        sodium.start()
+        let p = peer()?
+        defer p.abort()
+        let card = core.wire.HostCard { sign: sodium.random(32), seal: sodium.random(32) }
+        let other = sodium.random(64)
+        let raw = card.bytes()
+        for i in 0..40 {
+            let (code, secret) = core.wire.new_code(card)
+            assert code.starts_with("1") && code.len() == 44
+            for c in std.bytes.of_str(code) { assert std.text.is_ascii_alnum(c) || c == '-' || c == '_' }
+            assert tell(mut p, "trust $code ${hex(raw)}")? == secret
+            assert tell(mut p, "trust $code ${hex(other)}")? == "refused"
+            let key = sodium.random(16)
+            let made = tell(mut p, "code ${hex(key)} ${hex(raw)}")?
+            let (inside, host) = core.wire.trust(made, raw)?
+            assert inside == core.url64(key) && host.bytes() == raw && (try core.wire.trust(made, other)) is .Err(_)
+            let at = 23 + i % 21
+            let changed = "${made[..at]}${if made.byte(at) == 'A' { "B" } else { "A" }}${made[at + 1..]}"
+            assert (try core.wire.trust(changed, raw)) is .Err(_)
+            let machine = sodium.random(32)
+            let shown = tell(mut p, "check ${hex(machine)}")?
+            assert shown == core.wire.check(machine) && shown.len() == 9 && shown.byte(4) == '-'
+            for pos in 0..9 { assert pos == 4 || "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(shown[pos..pos + 1]) }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Said { status: str, at: u64 = 0, start: str = "" }
+
+priv fn posted(mut p: std.sys.IoChild, text: str, by: str) -> Vec<u8> fails { std.sys.IoError, std.Malformed } {
+    let parts = std.text.split(tell(mut p, "ask ${hex(text)} $by")?, " ")
+    bytes(parts[0])?
+}
+
+/// Use the same sealed question more than once, and let the peer read every answer.
+priv fn say(mut p: std.sys.IoChild, mut board: core.Board, host: core.wire.HostKeys, message: [u8], later: u64) -> Said
+    needs { sodium.Raw } fails { std.sys.IoError, std.Malformed, sodium.Refused, std.json.Bad }
+{
+    let now = later * 1_000_000
+    let q = core.wire.read(message, host)?
+    let said = try {
+        let d = core.Dated.read(q.text.view())?
+        board.done(board.hear(q.key, q.id, d, now)?)
+        core.said("heard ${d.ask.text("action")}")
+    } catch { f => if f is .Late { board.late(now) } else { core.said(f.status()) } }
+    let answer = core.wire.answer(move q, said, host)?
+    std.json.decode_bytes<Said>(bytes(tell(mut p, "receive ${hex(answer)}")?)?)?
+}
+
+test "a whole question must be known, in time and heard only once" {
+    provide { std.sys.Host, sodium.Raw } {
+        sodium.start()
+        let p = peer()?
+        defer p.abort()
+        let wrapping = sodium.Secret.random(32)
+        defer sodium.Secret.close(move wrapping)
+        let file = core.wire.HostKeys.new_file(wrapping)?
+        let host = core.wire.HostKeys.from_file(file, wrapping)?
+        defer core.wire.HostKeys.close(move host)
+        let initial = std.text.split(tell(mut p, "start ${hex(wrapping.view())} ${hex(file)} ${hex(sodium.random(32))}")?, " ")
+        let machines = core.Machines.new()
+        machines.add(core.Machine { name: "Linux box", key: core.url64(bytes(initial[1])?) }, 0)?
+        let noon: u64 = 1_800_000_000_000
+        let board = core.Board.new("Host", machines, 0, 0, noon)
+        let request = r#"{"at":1800000000000,"start":"x","ask":{"action":"list"}}"#
+        let first = posted(mut p, request, "known")?
+        let late = say(mut p, mut board, host, first, 0)?
+        assert late.status == "late" && late.at == noon && late.start.len() == 32
+        for c in late.start.chars() { assert (c >= 'A' && c <= 'F') || (c >= '0' && c <= '9') }
+        let text = request.replace("\"x\"", "\"${late.start}\"")
+        let question = posted(mut p, text, "known")?
+        for (later, status) in [(0u64, "heard list"), (1000, "repeated"), (119000, "repeated"), (121000, "late")] {
+            assert say(mut p, mut board, host, question, later)?.status == status
+        }
+        for (by, status) in [(200000u64, "heard list"), (321000, "late"), (0, "late")] {
+            let q = posted(mut p, text.replace("$noon", "${noon + by}"), "known")?
+            assert say(mut p, mut board, host, q, 200000)?.status == status
+        }
+        let list = r#"{"action":"list"}"#
+        let start = "\"${late.start}\""
+        for bad in [text.clone(), text.replace("$noon", "0"), text.replace(start, "\"\""), text.replace(list, r#"{"action":"join","secret":"x"}"#)] {
+            let q = posted(mut p, bad, "stranger")?
+            assert say(mut p, mut board, host, q, 0)?.status == "not_known"
+        }
+        for bad in [text.replace("$noon", "\"5\""), text.replace("$noon", "-5"), text.replace(list, "[]"), text.replace(list, "{\"a\":1}"), text.replace(start, "5")] {
+            let q = posted(mut p, bad, "known")?
+            assert say(mut p, mut board, host, q, 0)?.status == "not_known"
+        }
+    }
+}
