@@ -15,7 +15,7 @@ test "the 1Password program gets our arguments and exactly our environment" {
         let (caller, other_end) = std.sys.Unix.pair()?
         defer std.sys.Net.close_quiet(move caller)
         defer std.sys.Net.close_quiet(move other_end)
-        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        let dir = std.r#test.TempDir.new_in(temporary_root(), "vh")?
         defer std.r#test.TempDir.close(move dir)?
         let token = std.bytes.of_str("ops_made-up")
         let secret = sodium.Secret.take(mut token)
@@ -69,7 +69,7 @@ test "too much output and too much time both end it" {
 
 test "callers take turns in the order they came, and one that leaves makes room" {
     provide { std.sys.Host, sodium.Raw, native.Raw, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        let dir = std.r#test.TempDir.new_in(temporary_root(), "vh")?
         defer std.r#test.TempDir.close(move dir)?
         let d = dir.path()
         // The fifth argument is ours.

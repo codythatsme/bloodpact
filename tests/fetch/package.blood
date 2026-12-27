@@ -1,4 +1,4 @@
-/// Test only, never shipped: sends one request with pkg/native, for tests/net.mjs.
+/// Test only, never shipped: sends one request with pkg/native, for the network tests.
 Package {
     name: "fetch"
     entry: "fetch.main"

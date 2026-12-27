@@ -1,7 +1,7 @@
 /// The whole program. pkg/http is the only package that is downloaded; it brings schedule and tls with it, and
-/// tests/guard.mjs makes sure that nothing here calls tls.
+/// tests/guard makes sure that nothing here calls tls.
 Workspace {
-    members: ["pkg/*", "tests/fetch", "tests/wire"]
+    members: ["pkg/*", "tests/fetch", "tests/wire", "tests/guard"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

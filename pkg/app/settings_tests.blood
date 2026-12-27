@@ -1,0 +1,13 @@
+namespace app
+
+test "the real host and installer have fixed settings" {
+    let name = "org.local.vault-approval"
+    assert REAL.root == "/Library/PrivilegedHelperTools/$name" && REAL.state == "/private/var/db/$name"
+    assert REAL.service_uid == 457 && REAL.root_uid == 0 && REAL.op == "${REAL.root}/op"
+    assert REAL.lifetime_ms == 180_000 && REAL.gap_ms == 8_000 && REAL.pasteboard is .General
+    assert MAC.plist == "/Library/LaunchDaemons/$name.plist" && MAC.client == "/usr/local/bin/vault-approval"
+    assert MAC.lock == "/private/var/root" && MAC.path == "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert MAC.program.is_empty() && MAC.port == 7790 && MAC.outside == 17790
+    // NSPasteboardContentsCurrentHostOnly keeps the copy on this computer.
+    assert COPY.contains("p.prepareForNewContentsWithOptions(1);")
+}

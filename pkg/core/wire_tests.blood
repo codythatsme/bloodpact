@@ -1,4 +1,4 @@
-/// tests/wire.mjs checks the same messages against another implementation, in both directions.
+/// tests/wire checks the same messages against another implementation, in both directions.
 namespace core.wire
 
 priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }

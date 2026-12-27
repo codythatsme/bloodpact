@@ -247,7 +247,22 @@ The first release is `v0.4.0`. GitHub Actions uses git-cliff to calculate the ve
 | `skill` | The instructions for agents |
 | `tests` | They run the whole thing against a made-up 1Password, phone, website and Mac |
 
-`node tests/integration.mjs TEXT` runs only the tests with TEXT in their name, and so do `machines.mjs`, `setup.mjs` and `net.mjs`. [docs/design.md](docs/design.md) says how it works inside and why.
+On Linux or a Mac, pick a test run to suit the change. Both commands run the selected tests every time and reuse unchanged compiled code.
+
+| Command | What it runs |
+| --- | --- |
+| `./build.sh --unit` | Core decisions, the two C libraries and the guard rules. No application builds or test servers |
+| `./build.sh --blood-only` | Checks and all Blood tests, including real network timeouts and child processes. Builds each program once in `build/untested` |
+
+Add `-k TEXT` to pick tests by name or `--slowest 5` to see where the time went. The full Mac build still runs every group.
+
+To rerun the tests against the same helpers, use `SOURCE_DATE_EPOCH=0 BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 60`. Rebuild with `./build.sh --blood-only` after changing the programs.
+
+The network tests use local sites. Run `SOURCE_DATE_EPOCH=0 LIVE_CERTIFICATES=1 BLOOD_NO_VERDICT_CACHE=1 blood test -k 'an unknown, self-signed'` to also try real certificates at example.com and badssl.com.
+
+Node supplies the TLS sites and an independent implementation of the messages between computers. It also runs the end-to-end tests with a phone, other computers and the Mac installer. Run `node tests/integration.mjs TEXT`, `node tests/machines.mjs TEXT` or `node tests/setup.mjs TEXT` to pick those groups by name.
+
+[docs/design.md](docs/design.md) says how it works inside and why.
 
 ## Licence
 

@@ -1,0 +1,89 @@
+/// Rules the compiler doesn't enforce. Look in every package, including its tests and manifest.
+namespace guard
+
+priv const NATIVE: [str; 3] = ["sodium", "p256", "native"]
+priv const CRYPTO: str = "Blood's own cryptography"
+priv const TLS: str = "Blood's own TLS"
+priv const REACH: str = "a decision that reaches the system itself"
+priv const C: str = "C code"
+priv const UNSAFE: str = "unsafe memory access"
+
+priv fn word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// Ignore gaps between names and punctuation, raw identifier prefixes and whole lines of comments.
+/// Keep the rest of each line, including interpolations after a // inside a string.
+priv fn tokens(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        if line.trim().starts_with("//") { continue }
+        let i: u64 = 0
+        while i < line.len() {
+            let c = line.byte(i)
+            if c == 'r' && i + 2 < line.len() && line.byte(i + 1) == '#' && word(line.byte(i + 2)) { i += 2; continue }
+            let start = i
+            i += 1
+            if std.text.is_ascii_space(c) { continue }
+            if c >= 128 { out.push("?"); continue }
+            if word(c) { while i < line.len() && word(line.byte(i)) { i += 1 } }
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn broken(pkg: str, file: str, source: str) -> Vec<str> {
+    let native = false
+    for name in NATIVE { if name == pkg { native = true } }
+    for suffix in [".c", ".h", ".S", ".s", ".o", ".a", ".dylib", ".so"] {
+        if file.ends_with(suffix) && !native { return [C] }
+    }
+    if !file.ends_with(".blood") { return [] }
+    let rules: Vec<str> = []
+    let t = tokens(source)
+    let n = t.len()
+    for _ in 0..5 { t.push("") }
+    for i in 0..n {
+        let a = t[i]
+        let b = t[i + 1]
+        let c = t[i + 2]
+        let bad = if a == "std" && b == "." && c == "crypto" { CRYPTO }
+        else if (a == "tls" && (i == 0 || t[i - 1] != ".") && b == "." && !c.is_empty() && word(c.byte(0))) ||
+                (a == "http" && b == "." && c == "tls") ||
+                (a == "Dep" && b == "{" && c == "name" && t[i + 3] == ":" && t[i + 4] == "\"" && t[i + 5] == "tls") { TLS }
+        else if !native && a == "std" && b == "." && c == "Unsafe" { UNSAFE }
+        else if !native && (a == "extern" || (a == "@" && (b.starts_with("export") || b.starts_with("c_fn") || b.starts_with("objc"))) || (a == "Ffi" && b == "{" && c != "}")) { C }
+        else if pkg == "core" && !file.ends_with("_tests.blood") && a == "std" && b == "." && (c == "os" || c == "sys" || c == "tasks") { REACH }
+        else { "" }
+        if !bad.is_empty() && !rules.contains(bad) { rules.push(bad.clone()) }
+    }
+    rules
+}
+
+priv fn scan(pkg: str, dir: str, mut found: Vec<str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: u64 = 0
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind is .Dir { files += scan(pkg, path, mut found)?; continue }
+        let source = if path.ends_with(".blood") { files += 1; std.sys.Fs.read_text(path)? } else { "" }
+        for rule in broken(pkg, path, source) { found.push("$path: $rule") }
+    }
+    files
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let found: Vec<str> = []
+        let files: u64 = 0
+        for name in NATIVE { let _ = std.sys.Fs.stat("pkg/$name/package.blood")? }
+        for entry in std.sys.Fs.list("pkg")? {
+            if entry.kind is .Dir { files += scan(entry.name, "pkg/${entry.name}", mut found)? }
+        }
+        if files == 0 { std.sys.Stdio.eprintln("guard: no Blood source in pkg"); return 1 }
+        if !found.is_empty() { std.sys.Stdio.eprintln("Not allowed here:\n  ${std.text.join(found, "\n  ")}"); return 1 }
+        std.sys.Stdio.write_out("guard: $files files keep the rules\n")?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("guard: $path $kind"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("guard: invalid source text"); 1 }
+    }
+}

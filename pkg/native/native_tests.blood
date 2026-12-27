@@ -27,11 +27,23 @@ test "the kernel says who is at the other end of a Unix socket" {
             defer std.sys.Net.close_quiet(move there)
             assert Peers.uid(here) == std.os.current_euid() && Peers.uid(here) is .Some(_)
             // Short, because a socket's path must be under 104 bytes.
-            let dir = std.r#test.TempDir.new_in("/private/tmp", "va")?
+            let dir = std.r#test.TempDir.new_in("/tmp", "va")?
             defer std.r#test.TempDir.close(move dir)?
             let alone = std.sys.Unix.listen(dir.join("s"), 1)?
             defer std.sys.Net.close_quiet(move alone)
             assert Peers.uid(alone) is .None
         }
+    }
+}
+
+test "the clock counts time spent asleep" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("/usr/bin/python3")
+        let clock = if std.os.target() is .Linux { "CLOCK_BOOTTIME" } else { "CLOCK_MONOTONIC_RAW" }
+        cmd.args = ["-I", "-c", "import time; print(time.$clock)"]
+        let id = std.sys.Process.run(cmd)?.stdout.trim()
+        let source = std.sys.Fs.read_text("pkg/native/native.blood")?
+        if std.os.target() is .MacOs { assert source.contains("if std.os.target() is .Linux { 7 } else { $id }") }
+        else { assert source.contains("if std.os.target() is .Linux { $id }") }
     }
 }

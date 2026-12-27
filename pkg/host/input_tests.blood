@@ -1,0 +1,137 @@
+/// Send bytes that the command could never produce to the host's Unix socket.
+namespace host
+
+priv const STATUS: str = r#"{"action":"status"}"#
+priv const HEADERS: str = r#"[["Content-Type","application/json"]]"#
+priv const BODY: str = r#"{"username":"{{username}}","password":"{{password}}"}"#
+priv const USE_DEMO: str = r#"{"action":"use","title":"Demo","url":"URL","method":"POST","headers":HEADERS,"body":BODY}"#
+
+priv fn ready_reply() -> str { "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}\n" }
+
+priv fn use_demo(url: str, headers: str, body: str) -> str {
+    USE_DEMO.replace("URL", url).replace("HEADERS", std.json.encode(headers)).replace("BODY", body)
+}
+
+@derive(std.Json)
+priv struct ResultStatus { status: str }
+
+priv fn result_status(raw: [u8]) -> str fails { std.sys.IoError } {
+    if raw.is_empty() { return "closed" }
+    let got = std.json.decode_bytes<ResultStatus>(raw) catch { _ => fail std.sys.io(.Invalid, "invalid socket reply") }
+    got.status
+}
+
+priv fn read_status(fd: std.os.Fd) -> str needs { Real } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while is_ready(fd.borrow(), .Readable, 12 * core.SECOND)? {
+        if (std.sys.Net.recv_upto(fd, mut buf, 4096) ?? 0) == 0 { return result_status(buf)? }
+    }
+    fail std.sys.io(.TimedOut, "the host kept the socket open")
+}
+
+priv fn refused_input(s: core.Settings, bytes: [u8], also: Vec<str>) needs { Real } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect("${s.state}/run/request.sock")?
+    defer std.sys.Net.close_quiet(move fd)
+    // For long inputs the host can close the connection before the write finishes.
+    if (try std.sys.Net.send(fd, bytes)) is .Err(e) { assert e.kind is .BrokenPipe | .Other { .. } }
+    let status = read_status(fd)?
+    assert status is "invalid" | "error" | "closed" || also.contains(status)
+    assert ask(s, STATUS)? == ready_reply()
+}
+
+priv fn malformed(s: core.Settings, url: str) needs { Real, std.sys.Random } fails { std.sys.IoError } {
+    let nested = std.text.repeat("[", 100000)
+    let deep = "$nested${std.text.repeat("]", 100000)}"
+    let keys: Vec<str> = ["\"k$i\":\"v\"" for i in 0..10000]
+    let title = r#"{"action":"username","title":TITLE}"#
+    let body = std.json.encode(BODY)
+    for line in [
+        "", "   ", "hello", "{\"action\":\"status\"", "$STATUS x", "$STATUS\n{\"action\":\"revoke\"}", "[\"status\"]", "\"status\"", "1", "null", "{}"
+        r#"{"title":"Demo"}"#, r#"{"action":"everything"}"#, r#"{"action":1}"#, r#"{"action":null}"#, r#"{"action":true}"#
+        use_demo(url, HEADERS, "5"), nested, deep.clone(), std.text.repeat("{\"a\":", 40000), "{${std.text.join(keys, ",")},\"action\":\"username\"}"
+    ] { refused_input(s, "$line\n", [])? }
+    for value in ["[\"Demo\"]", "{\"a\":\"b\"}", r#""\ud800""#, r#""Demo\u0000""#, r#""Demo\u000a""#, deep, std.json.encode(std.text.repeat("x", 250000)), std.json.encode(std.text.repeat("x", 300000))] {
+        refused_input(s, "${title.replace("TITLE", value)}\n", [])?
+    }
+    let broken: Vec<Vec<u8>> = [[0xff, 0xfe], [0xe2, 0x82], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0]]
+    for part in broken {
+        let raw = std.bytes.of_str("{\"action\":\"username\",\"title\":\"De")
+        raw.push_bytes(part)
+        raw.push_bytes("mo\"}\n")
+        refused_input(s, raw, [])?
+    }
+    let random = std.sys.Random.bytes(5000) catch { _ => fail std.sys.io(.Invalid, "random bytes") }
+    random.push('\n')
+    refused_input(s, random, [])?
+    refused_input(s, Vec.filled<u8>(3 << 20, 'x'), [])?
+    for h in [r#"{"a":"b"}"#, "[[1,2]]", r#"[["a","b","c"]]"#, std.text.repeat("[", 60000)] {
+        refused_input(s, "${use_demo(url, h, body)}\n", [])?
+    }
+    let many: Vec<str> = ["f$i" for i in 0..100]
+    for fields in [std.text.join(many, "\n"), "password\npassword", ""] {
+        refused_input(s, "{\"action\":\"give\",\"title\":\"Demo\",\"fields\":${std.json.encode(fields)},\"purpose\":\"test\"}\n", [])?
+    }
+    for bad in ["http://127.0.0.1:99999/", "http://127.0.0.1:0/", "http://../"] {
+        refused_input(s, "${use_demo(bad, HEADERS, body)}\n", ["wrong_site"])?
+    }
+    refused_input(s, "{\"action\":\"status\",\"action\":\"revoke\"}\n", ["ready", "revoked"])?
+    for line in [" ", "{\"action\":\"sta", use_demo(url, HEADERS, body), std.text.repeat("\n", 5000)] {
+        for half in [false, true] {
+            let fd = std.sys.Unix.connect("${s.state}/run/request.sock")?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, line)?
+            if half { std.sys.Net.shutdown_write(fd)? }
+        }
+    }
+    assert ask(s, STATUS)? == ready_reply()
+}
+
+/// Half the callers go quiet. The others send one byte a second. A complete request should
+/// still get through and the incomplete ones should all be dropped after about three seconds.
+priv fn slow_callers(s: core.Settings) needs { Real } fails { std.sys.IoError } {
+    let fds = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
+    let from = native.ticks()
+    for _ in 0..8 {
+        let fd = std.sys.Unix.connect("${s.state}/run/request.sock")?
+        if (try std.sys.Net.send(fd, "{")) is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
+        fds.push_linear(move fd)
+    }
+    assert !is_ready(fds[0].borrow(), .Readable, core.SECOND / 10)?
+    assert ask(s, STATUS)? == ready_reply() && native.ticks() - from < 10 * core.SECOND
+    let done = Vec.filled(8, false)
+    for tick in 1..11u64 {
+        let until = from + tick * core.SECOND
+        for i in 0..fds.len() {
+            if done[i] { continue }
+            let now = native.ticks()
+            if is_ready(fds[i].borrow(), .Readable, if now < until { until - now } else { 0 })? {
+                assert read_status(fds[i])? is "invalid" | "error" | "closed"
+                let took = native.ticks() - from
+                assert took > 2 * core.SECOND && took < 10 * core.SECOND
+                done[i] = true
+            } else if i % 2 == 1 {
+                let _ = try std.sys.Net.send(fds[i], STATUS[tick..tick + 1])
+            }
+        }
+        if !done.contains(false) { return }
+    }
+    fail std.sys.io(.TimedOut, "a slow caller was never dropped")
+}
+
+priv fn malformed_op(s: core.Settings, url: str) needs { Real, std.sys.Fs } fails { std.sys.IoError } {
+    let raw = "${s.state}/raw"
+    let replies: Vec<Vec<u8>> = [b"[\x22\xff\x22]".to_vec()]
+    for reply in ["", "hello", "null", "{}", "[{\"id\":\"", std.text.repeat("[", 200000), "[1]"] {
+        replies.push(std.bytes.of_str(reply))
+    }
+    let use = use_demo(url, HEADERS, std.json.encode(BODY))
+    for reply in replies {
+        std.sys.Fs.write(raw, reply)?
+        for line in [r#"{"action":"list"}"#, r#"{"action":"username","title":"Demo"}"#, use.clone()] {
+            assert result_status(ask(s, line)?)? is "vault_error" | "unavailable" | "unexpected" | "error"
+        }
+    }
+    std.sys.Fs.remove(raw)?
+    assert result_status(ask(s, r#"{"action":"list"}"#)?)? == "listed"
+}
