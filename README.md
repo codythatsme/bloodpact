@@ -31,15 +31,18 @@ You need:
 
 Quit your agents first. Until this is done, a program that runs as you could take your phone's place, and nothing here can stop a hostile one that already runs as you while you type your password.
 
-Then, in Terminal on the Mac:
+Use [GitHub CLI](https://cli.github.com) with access to this repository. In a new, empty folder in Terminal on the Mac, run the following commands together.
 
 ```sh
-curl -fLO https://github.com/OWNER/vault-approval/releases/latest/download/vault-approval-macos-arm64.tar.gz
-tar -xzf vault-approval-macos-arm64.tar.gz
+repo=codythatsme/vault-approval &&
+tag=$(gh release view -R "$repo" --json tagName --jq .tagName) &&
+gh release download "$tag" -R "$repo" -p vault-approval-macos-arm64.tar.gz &&
+gh release verify-asset "$tag" vault-approval-macos-arm64.tar.gz -R "$repo" &&
+tar -xzf vault-approval-macos-arm64.tar.gz &&
 sudo ./vault-approval/vault-approval host setup
 ```
 
-`sudo` asks for the Mac's password and shows nothing while you type it. Terminal may warn you about pasted commands, and it is right to: these three fetch one file from this page, unpack it and start it. [Check the download](#check-the-download) first if you like.
+`sudo` asks for the Mac's password and shows nothing while you type it. The download is [verified](#check-the-download) before it is unpacked.
 
 Setup asks for the address, installs a service with a user of its own, sets up your phone and sends it a test, and then helps you make the key to one vault. If anything goes wrong or you stop it, run that last command again and it carries on.
 
@@ -53,20 +56,14 @@ Your passkey is kept by your phone's password app. On an iPhone, Apple also puts
 
 ### Check the download
 
-GitHub builds each release from the source on this page and signs a statement about which source it was. With [GitHub's command line tool](https://cli.github.com), after `gh auth login`:
-
-```sh
-gh attestation verify vault-approval-macos-arm64.tar.gz --repo OWNER/vault-approval
-```
-
-It proves that the file was made from this source by GitHub. It doesn't prove that the source is good. Each release also has a `SHA256SUMS` file, for `shasum -a 256 -c --ignore-missing SHA256SUMS`. That only shows that the download isn't broken, because it comes from the same place.
-
-A browser marks what it downloads, and macOS then refuses to start it, because the program isn't signed with a paid Apple account. `curl` doesn't mark anything.
+GitHub signs a record of each immutable release, including its tag, commit and files. `gh release verify-asset` checks the archive against that record. This verifies which bytes were published. You still have to trust the repository and its build workflow.
 
 ## Everyday use
 
 ```sh
 vault-approval status    # ready, or what is wrong
+vault-approval --version # the version and commit of this executable
+vault-approval status --build # the running host’s status, version and commit
 vault-approval list      # titles, types and websites; no approval, no secrets
 vault-approval username --title TITLE    # that login's username; no approval
 vault-approval test      # an approval that releases nothing
@@ -86,8 +83,11 @@ The host's own address, without anything after it, shows what is waiting for you
 1. Put the program on it, somewhere on its `PATH`, called `vault-approval`. For Linux (x86-64, glibc 2.28 or newer, with libcurl):
 
    ```sh
-   curl -fLO https://github.com/OWNER/vault-approval/releases/latest/download/vault-approval-linux-x64.tar.gz
-   tar -xzf vault-approval-linux-x64.tar.gz
+   repo=codythatsme/vault-approval &&
+   tag=$(gh release view -R "$repo" --json tagName --jq .tagName) &&
+   gh release download "$tag" -R "$repo" -p vault-approval-linux-x64.tar.gz &&
+   gh release verify-asset "$tag" vault-approval-linux-x64.tar.gz -R "$repo" &&
+   tar -xzf vault-approval-linux-x64.tar.gz &&
    sudo install vault-approval/vault-approval /usr/local/bin/
    ```
 
@@ -163,7 +163,20 @@ It still knows the titles and usernames that it has seen.
 
 ## Change, update and repair
 
-All of this is on the host, and most of it needs the computer's password. Face ID alone can release a login or let a computer join, but never change who approves, the address, the vault or the notifications.
+Run these commands from your own account on each computer. Use GitHub CLI signed in to an account with access to this repository.
+
+```sh
+vault-approval update --check   # this computer, the running Mac host and the latest release
+vault-approval update           # install on this computer only
+```
+
+`--check` only reads release metadata and status. An offline Mac is shown as unavailable. On a joined computer you can still update the local program. Run the update on the Mac itself to change what the phone sees. Finish pending approvals first.
+
+The updater verifies the signed GitHub release and the archive for this computer before unpacking it. On the host, it asks for administrator authorization and runs setup. Setup checks the existing files, restarts the service, and restores the previous installation if the service fails its health or build check. On other computers the updater replaces a directly installed executable in `~/.local/bin` or `/usr/local/bin` in one rename. Joined computers stay joined. For other installation locations, use the original installation method.
+
+### Change or repair the Mac host
+
+Most of these commands need the computer's password. Face ID alone can release a login or let a computer join, but never change who approves, the address, the vault or the notifications.
 
 ```sh
 sudo vault-approval host setup                  # checks everything, and repairs what it can
@@ -172,8 +185,6 @@ sudo vault-approval pair                        # gives it the token of another 
 sudo vault-approval enroll                      # sets up one more phone, three at most
 sudo vault-approval enroll --replace            # sets up a phone in place of all others, for when one is lost
 ```
-
-**To update,** get the new version with the same three commands as the first time. Setup checks that it can use the files that are there while the old version still runs, and puts the old one back if the new one doesn't answer. If it is cut off, by a power cut for example, run it again. Computers that joined stay joined. Update them soon after.
 
 **To change a setting,** put it in a file such as `{"name": "Studio"}`. Setup shows what changes and waits for you. A new value takes the place of the whole old one. `null` takes a setting away. There are five:
 
@@ -206,6 +217,21 @@ If nothing answers at all, the log says why: `sudo tail -20 /private/var/db/org.
 To stop all access at once, from anywhere, revoke the service account on [1password.com](https://start.1password.com/developer-tools/active).
 
 To remove it, run `sudo vault-approval host uninstall` on the host. It removes everything it had put on the Mac and says what is left for you: revoking the service account, deleting the passkey on your phone and giving up the address. On each other computer, run `vault-approval leave` and delete the program. If you had told your agents about it, also delete the `secrets` folder in `~/.claude/skills` and `~/.codex/skills`, and the line in their notes.
+
+## Releases
+
+Use a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) for the PR title and squash with that title, or use the same format for commits pushed directly to `main`. For example, `fix(phone): shorten the approval buttons` ships a patch. A change to a visible screen needs a release even if it only changes words.
+
+Each push to `main` checks all commits since the last published release. The largest change wins.
+
+| Change | Release |
+| --- | --- |
+| `!` after the type or scope, or a `BREAKING CHANGE:` footer | Major |
+| `feat` | Minor |
+| `fix`, `perf`, `revert` | Patch |
+| `docs`, `test`, `refactor`, `chore`, `style`, `build`, `ci` | None on their own |
+
+The first release is `v0.4.0`. GitHub Actions uses git-cliff to calculate the version and write release notes. The build embeds the version and exact commit in both programs. The release job tests the archives on macOS and Linux before publishing those same files and tagging the tested commit. Leave immutable releases enabled. Only the publishing job has write access. A failed build leaves its changes for the next run.
 
 ## Build it
 

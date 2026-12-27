@@ -1,9 +1,10 @@
 namespace app
 
-test "the program has the text of SKILL.md and install.sh. If this fails, run tools/embed.sh" {
+test "the program embeds the skill, installer and updater. If this fails, run tools/embed.sh" {
     provide { std.sys.Host } {
         assert SKILL == std.sys.Fs.read_text("skill/secrets/SKILL.md")?
         assert INSTALL == std.sys.Fs.read_text("pkg/app/install.sh")?
+        assert UPDATE == std.sys.Fs.read_text("pkg/app/update.sh")?
     }
 }
 

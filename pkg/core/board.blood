@@ -221,6 +221,9 @@ pub fn Board.count_repeat(mut b: Board, key: str, now: u64) -> Option<u64> {
 
 // ---- requests that wait for the phone
 
+/// A request stays here until its caller is finished, including after the phone has answered.
+pub fn Board.pending(b: Board) -> bool { b.places.any { p => p.waiting is .Some(_) } }
+
 /// Puts a request in front of the owner. It is `Busy` only if the same machine has one there already.
 pub fn Board.post(mut b: Board, c: Challenge, now: u64) fails { Failure } {
     let joins = c.action.kind is .Join

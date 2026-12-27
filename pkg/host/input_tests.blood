@@ -6,6 +6,8 @@ priv const HEADERS: str = r#"[["Content-Type","application/json"]]"#
 priv const BODY: str = r#"{"username":"{{username}}","password":"{{password}}"}"#
 priv const USE_DEMO: str = r#"{"action":"use","title":"Demo","url":"URL","method":"POST","headers":HEADERS,"body":BODY}"#
 
+priv fn ready_reply() -> str { "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}\n" }
+
 priv fn use_demo(url: str, headers: str, body: str) -> str {
     USE_DEMO.replace("URL", url).replace("HEADERS", std.json.encode(headers)).replace("BODY", body)
 }
@@ -34,7 +36,7 @@ priv fn refused_input(s: core.Settings, bytes: [u8], also: Vec<str>) needs { Rea
     if (try std.sys.Net.send(fd, bytes)) is .Err(e) { assert e.kind is .BrokenPipe | .Other { .. } }
     let status = read_status(fd)?
     assert status is "invalid" | "error" | "closed" || also.contains(status)
-    assert ask(s, STATUS)? == "{\"status\":\"ready\"}\n"
+    assert ask(s, STATUS)? == ready_reply()
 }
 
 priv fn malformed(s: core.Settings, url: str) needs { Real, std.sys.Random } fails { std.sys.IoError } {
@@ -81,7 +83,7 @@ priv fn malformed(s: core.Settings, url: str) needs { Real, std.sys.Random } fai
             if half { std.sys.Net.shutdown_write(fd)? }
         }
     }
-    assert ask(s, STATUS)? == "{\"status\":\"ready\"}\n"
+    assert ask(s, STATUS)? == ready_reply()
 }
 
 /// Half the callers go quiet. The others send one byte a second. A complete request should
@@ -96,7 +98,7 @@ priv fn slow_callers(s: core.Settings) needs { Real } fails { std.sys.IoError } 
         fds.push_linear(move fd)
     }
     assert !is_ready(fds[0].borrow(), .Readable, core.SECOND / 10)?
-    assert ask(s, STATUS)? == "{\"status\":\"ready\"}\n" && native.ticks() - from < 10 * core.SECOND
+    assert ask(s, STATUS)? == ready_reply() && native.ticks() - from < 10 * core.SECOND
     let done = Vec.filled(8, false)
     for tick in 1..11u64 {
         let until = from + tick * core.SECOND
