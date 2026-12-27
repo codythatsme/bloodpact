@@ -163,7 +163,20 @@ It still knows the titles and usernames that it has seen.
 
 ## Change, update and repair
 
-All of this is on the host, and most of it needs the computer's password. Face ID alone can release a login or let a computer join, but never change who approves, the address, the vault or the notifications.
+Run these commands from your own account on each computer. Use GitHub CLI signed in to an account with access to this repository.
+
+```sh
+vault-approval update --check   # this computer, the running Mac host and the latest release
+vault-approval update           # install on this computer only
+```
+
+`--check` only reads release metadata and status. An offline Mac is shown as unavailable. On a joined computer you can still update the local program. Run the update on the Mac itself to change what the phone sees. Finish pending approvals first.
+
+The updater verifies the signed GitHub release and the archive for this computer before unpacking it. On the host, it asks for administrator authorization and runs setup. Setup checks the existing files, restarts the service, and restores the previous installation if the service fails its health or build check. On other computers the updater replaces a directly installed executable in `~/.local/bin` or `/usr/local/bin` in one rename. Joined computers stay joined. For other installation locations, use the original installation method.
+
+### Change or repair the Mac host
+
+Most of these commands need the computer's password. Face ID alone can release a login or let a computer join, but never change who approves, the address, the vault or the notifications.
 
 ```sh
 sudo vault-approval host setup                  # checks everything, and repairs what it can
@@ -172,8 +185,6 @@ sudo vault-approval pair                        # gives it the token of another 
 sudo vault-approval enroll                      # sets up one more phone, three at most
 sudo vault-approval enroll --replace            # sets up a phone in place of all others, for when one is lost
 ```
-
-**To update,** get the new version with the same commands as the first time, in an empty folder. Setup checks that it can use the files that are there while the old version still runs, and puts the old one back if the new one doesn't answer. If it is cut off, by a power cut for example, run it again. Computers that joined stay joined. Update them soon after.
 
 **To change a setting,** put it in a file such as `{"name": "Studio"}`. Setup shows what changes and waits for you. A new value takes the place of the whole old one. `null` takes a setting away. There are five:
 

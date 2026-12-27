@@ -61,7 +61,8 @@ Ready.
 2. Tell your agents about it:  vault-approval skill --install
 
 Let another computer ask     vault-approval invite \"Linux box\"
-Check, repair or update      sudo vault-approval host setup
+Check for updates            vault-approval update --check
+Check or repair setup        sudo vault-approval host setup
 Stop everything at once      revoke the service account: $ACCOUNTS"
 
 priv const SILENT: str = "
@@ -399,7 +400,7 @@ priv fn as_root(h: Here, owner: u64, job: Job) -> u8 needs { Setup } fails { Ref
 
 /// The file that this program is running from, and its SHA-256.
 priv fn self_file(mac: Mac) -> (str, str) needs { std.os.Libc, std.sys.Fs, sodium.Raw } fails { Refused, std.sys.IoError } {
-    let path = if mac.program.is_empty() { std.os.self_path() catch { _ => fail Refused { message: "macOS doesn't say where this program is." } } } else { mac.program.clone() }
+    let path = if mac.program.is_empty() { std.os.self_path() catch { _ => fail Refused { message: "The system didn't report the path to this program." } } } else { mac.program.clone() }
     let all: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 100_000_000)?
     (path, std.enc.hex_str(sodium.sha256(all)))
 }

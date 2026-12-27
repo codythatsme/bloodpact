@@ -23,6 +23,7 @@ pub struct Answer {
     /// About machines: the version of the host's program, which machine the answer is about, or all of them.
     version: str = ""
     revision: str = ""
+    pending: str = ""
     name: str = ""
     machines: Option<Vec<Member>> = .None
     /// "unavailable" if the host can't answer other machines.

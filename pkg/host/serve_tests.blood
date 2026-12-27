@@ -94,7 +94,7 @@ priv fn decline(s: core.Settings, home: str, bell: std.os.Fd) needs { Real } fai
     assert link.starts_with("$home/a/")
     let id = link[home.len() + 3..].clone()
     assert web("$home/api/request/$id", "", "")?.0 == 200
-    assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}\n" && ask(s, "{\"action\":\"test\"}")? == "{\"status\":\"busy\"}\n"
+    assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\",\"pending\":\"yes\"}\n" && ask(s, "{\"action\":\"test\"}")? == "{\"status\":\"busy\"}\n"
     let no = "{\"decision\":\"deny\"}"
     for (origin, body, want) in [("", no.clone(), 400u64), ("https://evil.example", no.clone(), 400), (home.clone(), "x", 400), (home.clone(), "{\"decision\":\"allow\"}", 403)] { assert web("$home/api/decide/$id", origin, body)?.0 == want }
     assert web("$home/api/decide/$id", home, no)? == (200, "{\"status\":\"denied\"}") && web("$home/api/decide/$id", home, no)?.0 == 404
