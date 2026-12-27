@@ -61,7 +61,8 @@ Ready.
 2. Tell your agents about it:  vault-approval skill --install
 
 Let another computer ask     vault-approval invite \"Linux box\"
-Check, repair or update      sudo vault-approval host setup
+Check for updates            vault-approval update --check
+Check or repair setup        sudo vault-approval host setup
 Stop everything at once      revoke the service account: $ACCOUNTS"
 
 priv const SILENT: str = "
@@ -121,7 +122,7 @@ pub fn set_up(h: Here, change: Option<str>) -> u8 needs { Setup } fails { Refuse
 
     let moved = old is .Some(all) && all.lookup("origin") != new.lookup("origin")
     if old is .None && is_new { say(INSTALLING) }
-    say("Installing version ${core.VERSION}. This can take half a minute.")
+    say("Installing version ${core.BUILD}. This can take half a minute.")
     let code = as_root(h, owner, Job { what: "install", me: me.0.clone(), sum: me.1.clone(), ops, settings: text, moved })?
     if code != 0 { return code }
     match reach(phone, config.site, config.port.to_u64())? {
@@ -159,7 +160,7 @@ pub fn set_up(h: Here, change: Option<str>) -> u8 needs { Setup } fails { Refuse
         say(FINISH)
     } else {
         if now.status != "ready" { return report(now)? }
-        say("Ready. This Mac has version ${core.VERSION}.")
+        say("Ready. This Mac has version ${core.BUILD}.")
     }
     if config.notify is .None { say(SILENT) }
     tested.to_u8()
@@ -399,7 +400,7 @@ priv fn as_root(h: Here, owner: u64, job: Job) -> u8 needs { Setup } fails { Ref
 
 /// The file that this program is running from, and its SHA-256.
 priv fn self_file(mac: Mac) -> (str, str) needs { std.os.Libc, std.sys.Fs, sodium.Raw } fails { Refused, std.sys.IoError } {
-    let path = if mac.program.is_empty() { std.os.self_path() catch { _ => fail Refused { message: "macOS doesn't say where this program is." } } } else { mac.program.clone() }
+    let path = if mac.program.is_empty() { std.os.self_path() catch { _ => fail Refused { message: "The system didn't report the path to this program." } } } else { mac.program.clone() }
     let all: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 100_000_000)?
     (path, std.enc.hex_str(sodium.sha256(all)))
 }

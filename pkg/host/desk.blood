@@ -25,6 +25,7 @@ pub shareable service Desk {
     fn open(id: str) -> Option<core.Challenge>
     /// All that can be answered now. Asking shows that the owner is looking, which `is_watched` then says for a few seconds.
     fn waiting() -> Vec<core.Challenge>
+    fn pending() -> bool
     fn see(id: str)
     fn is_watched(id: str) -> bool
     fn news() -> Vec<core.News>
@@ -72,6 +73,7 @@ pub layer Desk.Memory(name: str, machines: core.Machines, gap: u64): Desk needs 
     fn close(id: str) { std.sync.Shared.with_mutex(board) { mut b => b.close(id) } }
     fn holds(id: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.holds(id) } }
     fn open(id: str) -> Option<core.Challenge> { std.sync.Shared.with_mutex(board) { mut b => b.open(id, native.ticks()) } }
+    fn pending() -> bool { std.sync.Shared.with_mutex(board) { mut b => b.pending() } }
     fn waiting() -> Vec<core.Challenge> { std.sync.Shared.with_mutex(board) { mut b => b.waiting(native.ticks()) } }
     fn see(id: str) { std.sync.Shared.with_mutex(board) { mut b => b.see(id) } }
     fn is_watched(id: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.is_watched(id, native.ticks()) } }

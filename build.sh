@@ -19,7 +19,11 @@ mkdir -p build/untested build/logs
 export BLOOD_TOOLCHAIN=0.0.22 # nothing newer or older: see docs/design.md
 blood=~/.blood/bin/blood
 
+cp pkg/core/build_info.blood build/defaults
+trap 'kill $(jobs -p) 2>/dev/null || true; mv build/defaults pkg/core/build_info.blood' EXIT
+bash tools/stamp.sh
 sh tools/embed.sh
+bash tests/update.sh
 sh pkg/vendor.sh check
 $blood pkg fetch # the others never download anything themselves
 $blood run guard.main
@@ -49,7 +53,6 @@ if "$blood_only"; then exit 0; fi
 # any more: a compiler would slow them down, and two builds at once can end each other.
 tests=(machines integration setup)
 echo "Now ${tests[*]}, all at the same time. That takes about 3 minutes."
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT # they clean up after themselves
 running=()
 for t in "${tests[@]}"; do
     node "tests/$t.mjs" > "build/logs/$t" 2>&1 &

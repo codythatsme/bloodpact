@@ -16,6 +16,19 @@ priv const NOON: u64 = 1_766_700_000_000
 priv fn request(from: Machine, item: str, now: u64, lifetime: u64) -> Challenge needs { sodium.Raw } { Challenge.new(give_action(), from, item, now, 0, lifetime) }
 priv fn joining(from: Machine, now: u64) -> Challenge needs { sodium.Raw } { Challenge.new(Action { kind: .Join }, from, "", now, 0, 180 * SECOND) }
 
+test "the host can see a pending approval without marking it as watched" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let c = request(named_machine("Linux box", 1), "i", 0, SECOND)
+        assert !b.pending()
+        b.post(c, 0)?
+        assert b.pending() && !b.is_watched(c.id, 0)
+        assert b.settle(c.id, .Deny, 1) && b.pending()
+        b.close(c.id)
+        assert !b.pending()
+    }
+}
+
 test "one request of a machine waits at a time, and its first answer counts" {
     provide { sodium.Raw } {
         let t = 1000 * SECOND

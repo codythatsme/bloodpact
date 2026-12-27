@@ -1,0 +1,5 @@
+/// build.sh fills these in for both executables for the duration of the build.
+namespace core
+
+pub const VERSION: str = "0.0.0"
+pub const REVISION: str = "development"

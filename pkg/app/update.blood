@@ -1,0 +1,14 @@
+namespace app
+
+/// Keep GitHub access in the caller's account. Only the final install may ask for sudo.
+priv fn update(h: Here, check: bool) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+    if std.os.current_euid() == .Some(0) { fail Refused { message: "Run vault-approval update from your own account without sudo." } }
+    let (path, sum) = self_file(h.mac)?
+    let role = match h.spot { .Host => "host", .Machine => "machine", .Neither => "standalone" }
+    let run = std.sys.command("/bin/bash")
+    for w in ["-p", "-c", UPDATE, "vault-approval", if check { "check" } else { "install" }, role, path, sum, core.VERSION, core.REVISION, core.PROJECT] {
+        std.sys.arg(mut run, w)
+    }
+    let done = std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?.wait()?
+    match done { .Code { code } => code, _ => 1 }
+}

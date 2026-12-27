@@ -596,12 +596,14 @@ group('a wrong clock, a restart of the host or a lost clock file costs one more 
 });
 
 group('a host that keeps saying "late", answers nonsense or has another version', async () => {
-  let version, field, always; const real = await newHost(), pc0 = await real.joined('Linux box'), says = await pc0.ask(status); field = Object.keys(says).find(k => /^\d+\.\d+/.test(says[k]));
+  let version, field, revision; const real = await newHost(), pc0 = await real.joined('Linux box'), says = await pc0.ask(status); field = Object.keys(says).find(k => /^\d+\.\d+/.test(says[k]));
   assert(field, 'the answer to "status" has no version for a machine: ' + J(says)); version = says[field];
-  const h = await nodeHost(o => o.action === 'join' ? {status: 'joined', name: 'Linux box', host: 'Elsewhere'} : {status: 'ready', [field]: version}), pc = await newComputer(h), m = await newMachine(pc);
+  const h = await nodeHost(o => o.action === 'join' ? {status: 'joined', name: 'Linux box', host: 'Elsewhere'} : {status: 'ready', [field]: version, revision}), pc = await newComputer(h), m = await newMachine(pc);
   others.push(h); assert.equal((await m.join(h, h.code)).code, 0); let r = await m.run('status'); assert.equal(r.out, 'ready\n'); assert.equal(r.err, '');
-  for (const [v, side] of [['99.0.0', /machine|this computer|Linux box|here/i], ['0.0.1', /host|Elsewhere/i]]) { version = v; r = await m.run('status'); assert.equal(r.out, 'ready\n', 'standard output stays one word'); assert.match(r.err, /update/i, `with a host of version ${v} it says: ${r.err}`); assert.match(r.err, side); always = always === undefined ? r.err : always; }
-  assert.notEqual(r.err, always, 'it says the same whichever side is older');
+  for (const [v, side] of [['99.0.0', /machine|this computer|Linux box|here/i], ['0.0.0', /host|Elsewhere/i]].filter(([v]) => v !== says[field])) { version = v; r = await m.run('status'); assert.equal(r.out, 'ready\n', 'standard output stays one word'); assert.match(r.err, /update/i, `with a host of version ${v} it says: ${r.err}`); assert.match(r.err, side); }
+  version = says[field]; revision = 'different';
+  r = await m.run('status', '--build'); assert.equal(r.out, 'ready ' + version + ' different\n'); assert.match(r.err, /different revisions/);
+  revision = says.revision;
   version = says[field]; h.always = true; let asked = 0; h.reply = () => { asked++; return {status: 'late', at: Date.now() + 5000, start: crypto.randomBytes(16).toString('hex').toUpperCase()}; };
   failed(await m.run('status'), 'a host that is never satisfied'); assert.equal(asked, 2, `it asked ${asked} times`); h.always = false;
   const sealed = text => (o, q) => messages.answer(text, q, h.keys), signed = {'nothing': '', 'words': 'hello', 'a list': '[]', 'no status': '{}', 'a number': '{"status":5}', 'an unknown status': '{"status":"\\u001b[2Jwhat"}', 'a username that is missing': '{"status":"username"}', 'deep nesting': '['.repeat(100000)};

@@ -1,68 +1,124 @@
-# A tag such as v0.3.0 makes a release: built and tested here, really installed on three versions of macOS, then published.
-# Before the first tag, once the repository is public, in its Settings:
-# - Environments: make "release" with yourself as required reviewer. Only the last job may publish and sign, and it waits for that yes.
-#   If you don't make it, GitHub makes one that waits for nobody.
-# - "Enable release immutability" keeps anyone from changing a release afterwards.
-# - Advanced Security: enable "Private vulnerability reporting". SECURITY.md needs it.
 name: Release
 on:
   push:
-    tags: ['v*']
-permissions: {}
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+
+# Only one run chooses a version at a time. A newer pending push includes all
+# changes since the last published release, even if a previous build failed.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Install git-cliff and test the version rules
+        run: |
+          curl -fsSL --proto =https -o cliff.tar.gz https://github.com/orhun/git-cliff/releases/download/v2.14.2/git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz
+          echo "24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4  cliff.tar.gz" | sha256sum -c -
+          tar -xzf cliff.tar.gz -C "$RUNNER_TEMP" --strip-components=1 git-cliff-2.14.2/git-cliff
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          PATH="$RUNNER_TEMP:$PATH" bash tests/releases.sh
+      - run: bash tests/update.sh
+      - id: version
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ "$tip" == "$GITHUB_SHA" ]] || exit 0
+          last=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          tag=$(bash tools/release-plan.sh "$last" notes.md)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.tag != ''
+        with: {name: notes, path: notes.md, if-no-files-found: error, overwrite: true}
+
   build:
-    if: ${{ !github.event.repository.private }}
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.tag != ''
     runs-on: macos-15
     timeout-minutes: 45
-    permissions: {contents: read}
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: ./.github/actions/build
       - run: ./tools/pack.sh
-        env: {TAG: "${{ github.ref_name }}"}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: release, path: build/release, if-no-files-found: error}
+        with: {name: release, path: build/release, if-no-files-found: error, overwrite: true}
 
-  # The real installer on a real Mac that never had it, up to the point where it needs a phone and an account.
   install:
-    needs: build
+    needs: [plan, build]
     strategy:
-      matrix: {os: [macos-15, macos-26, xcode-27]}
-    runs-on: "${{ matrix.os }}"
+      matrix:
+        os: [macos-15, macos-26, xcode-27, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: release}
-      - run: brew install 1password-cli
-      - run: shasum -a 256 -c SHA256SUMS && tar -xzf vault-approval-macos-arm64.tar.gz && ./tests/real-install.sh ./vault-approval/vault-approval
+      - name: Test the packaged executable on its own platform
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          if [[ "$RUNNER_OS" == macOS ]]; then platform=macos-arm64; else platform=linux-x64; fi
+          tar -xzf "vault-approval-$platform.tar.gz"
+          program=./vault-approval/vault-approval
+          [[ $("$program" --version) == "${TAG#v} $GITHUB_SHA" ]]
+          "$program" skill | cmp - skill/secrets/SKILL.md
+          bash tests/update.sh "$program"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            brew install 1password-cli
+            ./tests/real-install.sh "$program"
+          fi
 
   publish:
-    needs: install
+    needs: [plan, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: release
-    permissions: {contents: write, id-token: write, attestations: write}
+    permissions:
+      contents: write
+      attestations: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: release}
-      # Also for the bare programs, so that an installed one can be checked too.
-      - run: for f in macos-arm64 linux-x64; do mkdir "$f"; tar -xzf "vault-approval-$f.tar.gz" -C "$f"; done
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        id: attest
-        with:
-          subject-path: |
-            vault-approval-*.tar.gz
-            */vault-approval/vault-approval
-      - run: |
-          cp "$BUNDLE" attestation.json
-          gh release create "$TAG" --repo "$REPO" --verify-tag --draft --generate-notes vault-approval-*.tar.gz SHA256SUMS attestation.json
-          gh release edit "$TAG" --repo "$REPO" --draft=false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: notes}
+      - name: Publish the tested files at the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS
+          # --target only applies to new tags. Never adopt a conflicting tag.
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo "$TAG already exists. Refusing to publish." >&2
+            exit 1
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --notes-file notes.md \
+            vault-approval-macos-arm64.tar.gz vault-approval-linux-x64.tar.gz SHA256SUMS
+          # GitHub generates the release attestation on publication.
+          for pause in 1 2 4 8; do
+            gh release verify "$TAG" && break
+            sleep "$pause"
+          done
+          for archive in vault-approval-*.tar.gz; do
+            gh release verify-asset "$TAG" "$archive"
+          done

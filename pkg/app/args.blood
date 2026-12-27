@@ -6,7 +6,15 @@ namespace app
 @cli.Command(name: "vault-approval")
 pub enum Command {
     @cli.Command(help: "check the host without touching 1Password")
-    Status
+    Status {
+        @cli.Command(help: "include the running host's version and source revision")
+        build: bool
+    }
+    @cli.Command(help: "verify and install the latest release on this computer")
+    Update {
+        @cli.Command(help: "show the local, running host and latest builds without installing")
+        check: bool
+    }
     @cli.Command(help: "show the titles in the vault; no approval needed, no secrets shown")
     List {
         @cli.Command(positional: true, value_name: "WORD", help: "only titles or websites containing every word")
