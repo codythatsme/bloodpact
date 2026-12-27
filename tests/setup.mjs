@@ -307,6 +307,18 @@ const installed = [ROOT, ...['config.json', 'installed', 'op', 'vault-approval',
     await undone(m, c, ['setup'], {during: async (type, p) => { await next(m, 'launchctl bootout'); await sleep(300); await ctrlC(type, p); }});
     // Ctrl-C can't stop the putting back.
     await ctrlCs(m, () => undone(m, c, ['setup']));
+    // A healthy reply from a different build must also restore the previous installation.
+    const mismatch = `import os,socket
+p=${J(m.to(STATE) + '/run/request.sock')}
+if os.path.exists(p): os.unlink(p)
+s=socket.socket(socket.AF_UNIX)
+s.bind(p)
+s.listen(9)
+while True:
+    with s.accept()[0] as c:
+        c.recv(1024)
+        c.sendall(b'{"status":"ready","version":"0.0.0","revision":"wrong"}\\n')`;
+    await undone(m, m.version(5, {serve: ['/usr/bin/python3', '-I', '-c', mismatch]}), ['setup']);
     // This one takes the question and never answers.
     await undone(m, m.version(4, {serve: ['/usr/bin/python3', '-I', '-c', `import os,socket,time;p=${J(m.to(STATE) + '/run/request.sock')};os.path.exists(p) and os.unlink(p);s=socket.socket(socket.AF_UNIX);s.bind(p);s.listen(9);time.sleep(999)`]}), ['setup']);
     await undone(m, m.version(2, {serve: ['/usr/bin/false']}), ['setup'], {during: async (type, p) => { await next(m, 'launchctl bootstrap'); await sleep(2500); await ctrlC(type, p); }});
