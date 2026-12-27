@@ -28,9 +28,8 @@ export const readAll = async q => { const c = []; for await (const d of q) c.pus
 
 /** A seatbelt to put before a command. If a mistake made it reach for the owner's own service, phone page or notifier, macOS stops it.
  *  The order matters: without a path in the first rule, macOS reads the ports in the last one as all ports. */
-export const fence = (more = '') => ['/usr/bin/sandbox-exec', '-p', `(version 1)(allow default)
-  (deny file* process-exec network-outbound ${['/Library/PrivilegedHelperTools/org.local.vault-approval', '/private/var/db/org.local.vault-approval', '/usr/local/bin/vault-approval'].map(p => `(subpath "${p}")`).join('')})
-  (deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))(deny network-outbound (remote ip "localhost:8123")(remote ip "localhost:7790"))${more}`];
+const sandbox = fs.readFileSync(new URL('./sandbox.sb', import.meta.url), 'utf8');
+export const fence = (more = '') => ['/usr/bin/sandbox-exec', '-p', sandbox + more];
 
 // ---- made-up secrets, and the check that none gets out
 const hex = n => crypto.randomBytes(n).toString('hex');
