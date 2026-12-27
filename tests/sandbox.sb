@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+(deny file* process-exec network-outbound
+    (subpath "/Library/PrivilegedHelperTools/org.local.vault-approval")
+    (subpath "/private/var/db/org.local.vault-approval")
+    (subpath "/usr/local/bin/vault-approval"))
+(deny network-outbound (remote ip "*:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny network-outbound (remote ip "localhost:8123") (remote ip "localhost:7790"))

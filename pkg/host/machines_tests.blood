@@ -28,7 +28,7 @@ priv fn started(s: core.Settings) -> (Vec<u8>, u64) needs { std.sys.Fs, std.sys.
 test "the host keeps its keys, and never replaces what it can't read" {
     provide { std.sys.Host, sodium.Raw } {
         sodium.start()
-        let dir = std.r#test.TempDir.new_in("/private/tmp", "vh")?
+        let dir = std.r#test.TempDir.new_in(temporary_root(), "vh")?
         defer std.r#test.TempDir.close(move dir)?
         let s = made_folder(dir.path())?
         let (list, sealed) = ("${s.state}/machines.json", "${s.state}/host.sealed")

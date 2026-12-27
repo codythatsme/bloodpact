@@ -1,0 +1,38 @@
+namespace guard
+
+test "each rule catches what it forbids" {
+    for (pkg, file, source, want) in [
+        ("host", "a.blood", "let h = std.crypto.sha256(d)", CRYPTO),
+        ("core", "a_tests.blood", "test \"x\" { std.crypto.random.bytes() }", CRYPTO),
+        ("sodium", "a.blood", "let h = std\n    . crypto\n    .sha256(d)", CRYPTO),
+        ("host", "a.blood", "let h = std.r#crypto.sha256(d)", CRYPTO),
+        ("host", "a.blood", r#"log("http://x ${std.crypto.sha256(d)}")"#, CRYPTO),
+        ("host", "a.blood", "let c = tls.io.connect()", TLS),
+        ("host", "a.blood", "fn f(c: tls.Config) {}", TLS),
+        ("app", "a.blood", "provide { http.tls.Live } {}", TLS),
+        ("app", "package.blood", "deps: [\n Dep { name: \"tls\", source: .Blood }]", TLS),
+        ("app", "package.blood", "deps: [Dep { name: \"tls.io\", source: .Blood }]", TLS),
+        ("app", "package.blood", "deps: [Dep {\n name: \"http.tls\" }]", TLS),
+        ("host", "a.blood", "provide { std.Unsafe } {}", UNSAFE),
+        ("core", "a_tests.blood", "provide { std.Unsafe } {}", UNSAFE),
+        ("host", "a.blood", "pub extern service Sys { fn kill(p: i32) -> i32 = \"kill\" }", C),
+        ("app", "package.blood", "ffi: Ffi { symbols: [\"kill\"] }", C),
+        ("app", "package.blood", "ffi: Ffi {\n macos: Link { c_sources: [\"x.c\"] } }", C),
+        ("app", "a.blood", "@export(\"f\") pub fn f() {}", C),
+        ("host", "x.c", "int x;", C),
+        ("core", "a.blood", "fn f() needs { std.sys.Fs } {}", REACH),
+        ("core", "a.blood", "let a = std.os.args()", REACH),
+        ("core", "deep/a.blood", "std.tasks.sleep(1)", REACH),
+    ] { assert broken(pkg, file, source) == [want.clone()] }
+}
+
+test "ordinary code, comments and each exception are allowed" {
+    for (pkg, file, source) in [
+        ("core", "a.blood", "/// Never uses std.crypto or std.sys.\nfn f() -> str { \"tls\" }"),
+        ("core", "a_tests.blood", "provide { std.sys.Host } {}"),
+        ("host", "a.blood", "std.sys.Fs.read(p)?; http.Response.text(200, \"x\"); let title = titles.first()"),
+        ("app", "package.blood", "ffi: Ffi {}\n deps: [Dep { name: \"http\", source: .Blood }]"),
+        ("native", "a.blood", "pub extern service Raw {}"),
+        ("native", "x.c", "int x;"),
+    ] { assert broken(pkg, file, source).is_empty() }
+}
