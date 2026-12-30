@@ -1,14 +1,19 @@
 /// The command line.
 namespace app
 
-/// Use logins from the owner's 1Password after a yes on their phone, without seeing them.
+/// Ask for phone approval to use a vault login without displaying its secrets.
 @derive(cli.Command)
-@cli.Command(name: "vault-approval")
+@cli.Command(name: "bloodpact")
 pub enum Command {
-    @cli.Command(help: "check the host without touching 1Password")
+    @cli.Command(help: "check the host’s stored setup without a live vault request")
     Status {
         @cli.Command(help: "include the running host's version and source revision")
         build: bool
+    }
+    @cli.Command(help: "check service health, connection and the approval address")
+    Doctor {
+        @cli.Command(help: "check the vault connection with a live inventory request (host only)")
+        provider: bool
     }
     @cli.Command(help: "verify and install the latest release on this computer")
     Update {
@@ -66,22 +71,34 @@ pub enum Command {
         @cli.Command(help: "for a lost phone: the new one takes the place of every phone that can approve now")
         replace: bool
     }
-    @cli.Command(help: "on the host: connect a 1Password vault, or another one; service account token on standard input (needs sudo)")
-    Pair
-    @cli.Command(help: "make this Mac the host, change, update or remove it")
+    @cli.Command(help: "on the host: connect the password provider using protected input (needs sudo)")
+    Pair {
+        @cli.Command(help: "authentication method ID (automatic for a single method)")
+        method: Option<str>
+    }
+    @cli.Command(help: "set up this computer as the host, change, update or remove it")
     Host(HostCommand)
 }
 
 @derive(cli.Command)
 pub enum HostCommand {
-    @cli.Command(help: "make this Mac the host, or carry on, check, repair, change or update it (needs sudo)\n\nRun it again whenever something is odd: it does what is missing and leaves alone what is fine.")
+    @cli.Command(help: "set up this computer as the host, or carry on, check, repair, change or update it (needs sudo)\n\nRun it again whenever something is odd: it does what is missing and leaves alone what is fine.")
     Setup {
         @cli.Command(last_wins: true, value_name: "FILE", help: "take the settings in this JSON file: origin, name, port, pins or notify; null removes one")
         change: Option<str>
+        @cli.Command(value_name: "HTTPS_URL", help: "stable HTTPS address for your phone and joined computers")
+        origin: Option<str>
+        @cli.Command(value_name: "PORT", help: "local HTTP port on 127.0.0.1 (default 7790)")
+        port: Option<u64>
+    }
+    @cli.Command(help: "configure and test a notification webhook using hidden input (needs sudo)")
+    Notifications {
+        @cli.Command(help: "stop sending notifications")
+        off: bool
     }
     @cli.Command(help: "remove the service, its user and all it stored (needs sudo)")
     Uninstall
-    @cli.Command(help: "run the service; this is what launchd starts")
+    @cli.Command(help: "run the service; started by the OS service manager")
     Serve
     @cli.Command(help: "say whether the service's files can be opened; run it as the service's user")
     Check

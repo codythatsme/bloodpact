@@ -1,0 +1,174 @@
+/// Translate 1Password JSON and field semantics here. Wipe the raw item even when it was only inspected.
+namespace onepassword
+
+/// Every item in the vault.
+pub fn listed(answer: [u8]) -> Vec<core.Listed> fails { core.Failure } {
+    try {
+        let all = core.whole(answer)?
+        let out: Vec<core.Listed> = []
+        while all.next_elem()? is .Some(i) {
+            let id = named(i, "id")?
+            let category = named(i, "category")?
+            let readable = is_id(id) && category != "DOCUMENT"
+            out.push(core.Listed { id, title: named(i, "title")?, category, sites: sites(i)?, readable })
+        }
+        out
+    } catch { std.json.Bad { .. } => fail .VaultError }
+}
+
+/// 1Password's own names for items and vaults.
+pub fn is_id(s: str) -> bool { s.len() == 26 && core.is_low(s, "") }
+
+pub struct Vault { pub id: str, pub name: str }
+
+/// The vaults a token opens.
+pub fn vaults(answer: [u8]) -> Vec<Vault> fails { core.Failure } {
+    try {
+        let all = core.whole(answer)?
+        let out: Vec<Vault> = []
+        while all.next_elem()? is .Some(v) { out.push(Vault { id: named(v, "id")?, name: named(v, "name")? }) }
+        out
+    } catch { std.json.Bad { .. } => fail .VaultError }
+}
+
+/// What to call it on a screen. Anyone who shares a vault can name it, so an odd name isn't printed.
+pub fn Vault.title(v: Vault) -> str { if core.plain(v.name, 100) { v.name.clone() } else { v.id.clone() } }
+
+priv struct Field { id: str, label: Option<str>, kind: str, value: str, code: str }
+
+/// One login in full. Read with `--reveal` it holds secrets, so close it on every path.
+pub linear struct Item { pub id: str, pub sites: Vec<core.Origin>, priv fields: Vec<Field> }
+
+/// Refuses an answer about any other vault or title than the one that was asked for.
+pub fn Item.read(answer: [u8], vault: str, title: str) -> Item fails { core.Failure } {
+    try { item(answer, vault, title)? } catch {
+        std.json.Bad { .. } => fail .VaultError
+        _ => ?
+    }
+}
+
+priv fn item(answer: [u8], vault: str, title: str) -> Item fails { core.Failure, std.json.Bad } {
+    let i = core.whole(answer)?
+    let from = match i.opt_field("vault")? { .Some(v) => named(v, "id")?, .None => "" }
+    if from != vault || named(i, "title")? != title || named(i, "category")? == "DOCUMENT" { fail core.Failure.Unexpected }
+    // Enough for almost any login at once: short text lives inside the list, so growing would leave a copy behind.
+    let out = Item { id: named(i, "id")?, sites: sites(i)?, fields: Vec.with_capacity(64) }
+    errdefer Item.close(move out)
+    if i.opt_field("fields")? is .Some(fields) {
+        let rest = fields
+        while rest.next_elem()? is .Some(f) {
+            out.fields.push(Field { id: named(f, "id")?, label: text(f, "label")?, kind: named(f, "type")?, value: named(f, "value")?, code: named(f, "totp")? })
+        }
+    }
+    out
+}
+
+pub fn Item.close(move i: Item) {
+    let Item { fields, .. } = move i
+    for f in mut fields {
+        std.text.zeroize(mut f.value)
+        std.text.zeroize(mut f.code)
+    }
+}
+
+/// The built-in username, the only value given out without approval. It goes by the field's fixed id and plain-text
+/// type, never its label, so a concealed field that someone named "username" still needs Face ID.
+pub fn Item.username(i: Item) -> view str fails { core.Failure } {
+    let found: Option<u64> = .None
+    for n in 0..i.fields.len() {
+        if i.fields[n].id == "username" {
+            if found is .Some(_) { fail .NoField }
+            found = .Some(n)
+        }
+    }
+    let .Some(n) = found else { fail .NoField }
+    if i.fields[n].kind != "STRING" || !core.plain(i.fields[n].value, 300) { fail .NoField }
+    i.fields[n].value
+}
+
+/// What the 1Password program needs to save a new login.
+pub fn new_item(a: core.Login) -> std.bytes.Bytes {
+    let w = std.json.Writer.with_capacity(4096 + a.password.len() * 6)
+    w.begin_object()
+    w.field_str("category", "LOGIN")
+    w.field_str("title", a.title)
+    w.key("urls")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("href", a.website)
+    w.field_bool("primary", true)
+    w.end_object()
+    w.end_array()
+    w.key("fields")
+    w.begin_array()
+    push_field(mut w, "username", "STRING", a.username)
+    push_field(mut w, "password", "CONCEALED", a.password)
+    w.end_array()
+    w.end_object()
+    w.finish_bytes()
+}
+
+priv fn push_field(mut w: std.json.Writer, id: str, kind: str, value: str) {
+    w.begin_object()
+    w.field_str("id", id)
+    w.field_str("type", kind)
+    w.field_str("purpose", std.text.ascii_upper_str(id))
+    w.field_str("label", id)
+    w.field_str("value", value)
+    w.end_object()
+}
+
+/// The text under `key` of an object. None if it isn't there or isn't text.
+priv fn text(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(v) = c.get_field(key)? else { return .None }
+    if v.kind()? is .Str { .Some(v.as_str()?) } else { .None }
+}
+
+priv fn named(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { text(c, key)? ?? "" }
+
+/// The websites saved on an item: its addresses, and the host name some kinds of item have as a field.
+priv fn sites(i: std.json.Cursor) -> Vec<core.Origin> fails { std.json.Bad } {
+    let raw: Vec<str> = []
+    if i.opt_field("urls")? is .Some(urls) {
+        let rest = urls
+        while rest.next_elem()? is .Some(u) { if text(u, "href")? is .Some(href) { raw.push(href) } }
+    }
+    if i.opt_field("fields")? is .Some(fields) {
+        let rest = fields
+        while rest.next_elem()? is .Some(f) {
+            if text(f, "id")? == Option<str>.Some("hostname") && text(f, "value")? is .Some(host) { raw.push(host) }
+        }
+    }
+    let out: Vec<core.Origin> = []
+    for r in raw { if core.Origin.read(r) is .Some(o) && !out.contains(o) { out.push(o) } }
+    out
+}
+
+pub fn Item.metadata(i: Item, title: str) -> core.Inspection {
+    let fields: Vec<core.Slot> = []
+    for f in i.fields {
+        fields.push(core.Slot { id: f.id.clone(), label: f.label.clone() ?? "", kind: f.kind.clone(), code: f.kind == "OTP", shown: f.id != "notesPlain" })
+    }
+    let public_username = match (try i.username()) { .Ok(u) => u.to_owned(), .Err(_) => "" }
+    core.Inspection { id: i.id.clone(), title: title.clone(), sites: i.sites.clone(), fields, public_username }
+}
+
+pub fn Item.value(i: Item, name: str, web: bool) -> view str fails { core.Failure } {
+    let n = i.metadata("").index(name, web)?
+    let v = if name == "otp" { i.fields[n].code } else { i.fields[n].value }
+    if v.is_empty() || v.len() > 65536 { fail .NoField }
+    v
+}
+
+pub fn Item.reveal(i: Item, read: core.ReadFields) -> core.Revealed fails { core.Failure } {
+    let item = i.metadata(read.title)
+    if !read.matches(item) { fail .Unexpected }
+    let values = core.Secrets.new()
+    errdefer core.Secrets.close(move values)
+    for name in read.names {
+        let value = i.value(name, read.web)?.to_owned()
+        defer std.text.zeroize(mut value)
+        values.set(name, value)
+    }
+    core.Revealed.new(item, move values)
+}

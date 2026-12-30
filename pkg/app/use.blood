@@ -1,4 +1,4 @@
-/// `vault-approval use`: the host sends the request, and we show what the website answered.
+/// `bloodpact use`: the host sends the request, and we show what the website answered.
 namespace app
 
 @derive(std.Json)

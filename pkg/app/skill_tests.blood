@@ -2,8 +2,11 @@ namespace app
 
 test "the program embeds the skill, installer and updater. If this fails, run tools/embed.sh" {
     provide { std.sys.Host } {
-        assert SKILL == std.sys.Fs.read_text("skill/secrets/SKILL.md")?
+        assert SKILL == std.sys.Fs.read_text("skill/bloodpact-secrets/SKILL.md")?
+        assert PLATFORM_INSTALL == std.sys.Fs.read_text("pkg/app/platform.sh")?
+        assert PROVIDER_INSTALL == std.sys.Fs.read_text("pkg/onepassword/install.sh")?
         assert INSTALL == std.sys.Fs.read_text("pkg/app/install.sh")?
+        assert TARGETS == std.sys.Fs.read_text("tools/targets.sh")?
         assert UPDATE == std.sys.Fs.read_text("pkg/app/update.sh")?
     }
 }
@@ -15,9 +18,9 @@ test "the text is right on every computer" {
 test "the short text has the same name and description, and sends agents to the whole one" {
     let short = short_skill()
     let lines = short.lines()
-    assert lines[0] == "---" && lines[1] == "name: secrets" && lines[2].starts_with("description: Use for sign-ins and secrets.") && lines[3] == "---"
+    assert lines[0] == "---" && lines[1] == "name: bloodpact-secrets" && lines[2].starts_with("description: Use for sign-ins and secrets.") && lines[3] == "---"
     assert SKILL.starts_with(std.text.join(lines.slice(0, 4), "\n"))
-    assert short.contains(MARK) && short.contains("Run `vault-approval skill`") && !SKILL.contains(MARK)
+    assert short.contains(MARK) && short.contains("Run `bloodpact skill`") && !SKILL.contains(MARK)
 }
 
 priv fn is_left_alone(folder: str) -> bool needs { std.sys.Fs } {
@@ -26,12 +29,12 @@ priv fn is_left_alone(folder: str) -> bool needs { std.sys.Fs } {
 
 test "nothing that somebody else made is written to, or reached through a link" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-skill")?
+        let t = std.r#test.TempDir.with_prefix("bp-skill")?
         defer t.close()?
         let agent = t.join(".claude")?
         std.sys.Fs.create_dir_mode(agent, 0o755)?
         install_in(agent)?
-        let file = "$agent/skills/secrets/SKILL.md"
+        let file = "$agent/skills/bloodpact-secrets/SKILL.md"
         assert std.sys.Fs.read_text(file)? == short_skill()
         std.sys.write_text(file, "$MARK\nfrom an earlier version")?
         install_in(agent)?
@@ -43,8 +46,8 @@ test "nothing that somebody else made is written to, or reached through a link" 
         std.sys.Fs.symlink("../../mine", file)?
         assert is_left_alone(agent) && std.sys.Fs.read_text("$agent/mine")? == "mine"
         std.sys.Fs.remove(file)?
-        std.sys.Fs.rename("$agent/skills/secrets", "$agent/elsewhere")?
-        std.sys.Fs.symlink("../elsewhere", "$agent/skills/secrets")?
+        std.sys.Fs.rename("$agent/skills/bloodpact-secrets", "$agent/elsewhere")?
+        std.sys.Fs.symlink("../elsewhere", "$agent/skills/bloodpact-secrets")?
         assert is_left_alone(agent) && std.sys.Fs.list("$agent/elsewhere")?.is_empty()
     }
 }

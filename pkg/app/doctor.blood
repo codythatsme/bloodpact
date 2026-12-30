@@ -1,0 +1,74 @@
+/// Read-only diagnostics. No vault call unless requested, no printed credential or inventory data.
+namespace app
+
+priv fn doctor(h: Here, provider: bool) -> u8 needs { Asking } fails { Refused, std.sys.IoError } {
+    require_https(false)?
+    if h.spot is .Neither {
+        say("No connection here. Set up a host with sudo bloodpact host setup or use an invitation with bloodpact join.")
+        return 1
+    }
+    if h.spot is .Machine && provider { fail Refused { message: "Run bloodpact doctor --provider on the host." } }
+    let answer = ask(h, plain(if h.spot is .Host { "doctor" } else { "status" }))?
+    if h.spot is .Host {
+        say("OK  Local service identity and socket")
+        if answer.status == "unavailable" { return report(answer)? }
+        verify_permissions(h.settings, answer.status)?
+        say("OK  Service file ownership and permissions")
+        if answer.others == "unavailable" { fail Refused { message: OTHERS_LEFT_OUT } }
+        let .Some(site) = core.Origin.read(answer.address) else { fail unavailable() }
+        let port = std.num.parse_u64(answer.local_port) ?? 0
+        if port < 1024 || port > 65535 { fail unavailable() }
+        if trouble_at(site, port, 15_000) is .Some(why) {
+            say("Failed  HTTPS address. $why\nForward ${site.text()} to http://127.0.0.1:${answer.local_port} and preserve Host.")
+            return 1
+        }
+        say("OK  HTTPS address and host identity at ${site.text()}")
+    } else {
+        say("OK  Authenticated connection to host")
+    }
+    if answer.status != "ready" { return report(answer)? }
+    say("OK  Stored vault connection and approval device")
+    say(if answer.rings == "no" { "Optional notifications are off. Open ${answer.address} to see requests." } else { "Notifications configured. To test delivery, run bloodpact test." })
+    if provider {
+        let live = ask(h, plain("list"))?
+        if live.status != "listed" { return report(live)? }
+        say("OK  Provider accepted a live inventory request")
+    } else if h.spot is .Host { say("Live vault access was not tested. To check it, run bloodpact doctor --provider.") }
+    say("To test an approval without a secret, run bloodpact test.")
+    0
+}
+
+/// These paths can be checked by the owner without reading protected file contents.
+priv fn verify_permissions(s: core.Settings, status: str) needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    let .Some(service) = host.service_user(s) else { fail unavailable() }
+    let group = checked_group(s.state, service, 0o040711)?
+    let _ = checked_group("${s.root}/service.uid", s.root_uid, 0o100644)?
+    let paths = [("${s.root}/bloodpact", 0o100750u32), ("${s.root}/config.json", 0o100640), ("${s.root}/wrapping.key", 0o100640)].to_vec()
+    if !s.helper.is_empty() { paths.push((s.helper.clone(), 0o100750)) }
+    for (path, mode) in paths {
+        if checked_group(path, s.root_uid, mode)? != group {
+            fail Refused { message: "Failed  $path must belong to the private service group. See ${core.PROJECT}/blob/main/docs/maintenance.md." }
+        }
+    }
+    if status == "ready" || status == "no_passkey" { let _ = checked_group("${s.state}/account.sealed", service, 0o100600)? }
+    if status == "ready" { let _ = checked_group("${s.state}/passkeys.json", service, 0o100600)? }
+}
+
+priv fn checked_group(path: str, uid: u32, mode: u32) -> u32 needs { std.os.Libc } fails { Refused } {
+    if (try std.os.lstat_bytes(std.bytes.of_str(path))) is .Ok(meta) &&
+        std.sys.stat_uid(meta) == uid && std.sys.stat_mode(meta) & 0o177777 == mode { return std.sys.stat_gid(meta) }
+    fail Refused { message: "Failed  Check ownership and permissions of $path. See ${core.PROJECT}/blob/main/docs/maintenance.md." }
+}
+
+test "only a canonical HTTPS site can be the approval address" {
+    assert clean_origin("https://Host.Example.org:443/")? == "https://host.example.org"
+    assert clean_origin("https://home.example.net:8443")? == "https://home.example.net:8443"
+    for bad in ["http://host.example.org", "http://localhost:9090", "https://localhost", "https://192.0.2.1", "https://a.b/other", "https://a.b?x", "https://a.b#key", "https://user@a.b", "host.example.org"] {
+        assert (try clean_origin(bad)) is .Err(_)
+    }
+}
+
+test "webhook settings are hidden in change previews" {
+    let value = std.json.decode<std.json.Value>(r#"{"url":"https://hook.example/private-path?secret","headers":{"Authorization":"private-header"},"body":"private-body"}"#)?
+    assert setting("notify", .Some(value)) == "configured (hidden)"
+}

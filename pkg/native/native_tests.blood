@@ -27,7 +27,7 @@ test "the kernel says who is at the other end of a Unix socket" {
             defer std.sys.Net.close_quiet(move there)
             assert Peers.uid(here) == std.os.current_euid() && Peers.uid(here) is .Some(_)
             // Short, because a socket's path must be under 104 bytes.
-            let dir = std.r#test.TempDir.new_in("/tmp", "va")?
+            let dir = std.r#test.TempDir.new_in("/tmp", "bp")?
             defer std.r#test.TempDir.close(move dir)?
             let alone = std.sys.Unix.listen(dir.join("s"), 1)?
             defer std.sys.Net.close_quiet(move alone)

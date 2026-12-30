@@ -1,0 +1,90 @@
+/// Only this adapter interprets the service-account credential.
+namespace onepassword
+
+pub const ID: str = "1password"
+priv const SERVICE: str = "service-account"
+
+pub fn describe() -> core.ProviderInfo {
+    core.ProviderInfo {
+        id: ID, name: "1Password", can_create: true, can_otp: true
+        helper: "op", locations: ["/opt/homebrew/bin/op", "/usr/local/bin/op", "/usr/bin/op"]
+        missing: "Install the signed 1Password CLI with brew install --cask 1password-cli or from https://1password.com/downloads/command-line/."
+        methods: [core.AuthMethod {
+            id: SERVICE, name: "Service account"
+            instructions: "Create a dedicated vault in 1Password and a service account with read access to that vault alone.
+For creating logins, grant write access too. Leave other vaults and environments unselected.
+https://start.1password.com/developer-tools/infrastructure-secrets/serviceaccount/
+
+Quit agents before pasting the token. It grants vault access without phone approval.
+Keep it out of the connected vault."
+            prompt: "Paste the token here. It stays hidden: "
+            retry: "Check the complete service account token, network access and read permission for the selected vault."
+            revoke: "Revoke the previous service account in 1Password if it is no longer needed."
+        }]
+    }
+}
+
+priv fn is_token(s: [u8]) -> bool { s.len() >= 64 && s.len() <= 16004 && s.starts_with("ops_") && core.is_made_of(s, "_.-") }
+
+/// Keep vendor identifiers and raw JSON out of the approval service.
+pub layer Adapter: provider.Vault needs { Op } {
+    fn describe() -> core.ProviderInfo { onepassword.describe() }
+
+    fn connect(caller: std.os.BorrowedFd, method: str, input: sodium.Secret) -> core.Connected fails { core.Failure } {
+        if method != SERVICE || !is_token(input.view()) { fail .Invalid }
+        let raw = Op.run(caller, std.u64.MAX, ["vault", "list"], "", input)?
+        defer raw.zeroize()
+        let found = vaults(raw)?
+        if found.len() != 1 || !is_id(found[0].id) { return .WrongScope { labels: [v.title() for v in found] } }
+        .Open { scope: found[0].id.clone(), label: found[0].title() }
+    }
+
+    fn open(a: core.Account) fails { core.Failure } {
+        if a.binding.provider_id != ID || a.binding.method != SERVICE || !is_id(a.binding.scope) || !is_token(a.credential.view()) { fail .Unavailable }
+    }
+
+    fn list(caller: std.os.BorrowedFd, a: core.Account, until: u64) -> Vec<core.Listed> fails { core.Failure } {
+        let raw = Op.run(caller, until, ["item", "list", "--vault", a.binding.scope.clone()], "", a.credential)?
+        defer raw.zeroize()
+        listed(raw)?
+    }
+
+    fn inspect(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str) -> core.Inspection fails { core.Failure } {
+        let i = read_item(caller, a, id, title, false, std.u64.MAX)?
+        defer Item.close(move i)
+        i.metadata(title)
+    }
+
+    fn reveal(caller: std.os.BorrowedFd, a: core.Account, read: core.ReadFields, until: u64) -> core.Revealed fails { core.Failure } {
+        let i = read_item(caller, a, read.id, read.title, true, until)?
+        defer Item.close(move i)
+        i.reveal(read)?
+    }
+
+    fn create(caller: std.os.BorrowedFd, a: core.Account, login: core.Login, until: u64) fails { core.Failure } {
+        let input = new_item(login)
+        defer input.zeroize()
+        // After submission, a closed pipe or malformed reply is not evidence that the write failed.
+        let raw = Op.run(caller, until, ["item", "create", "--vault", a.binding.scope.clone(), "-"], input, a.credential) catch {
+            core.Failure.Cancelled => fail .Cancelled
+            core.Failure.Expired => fail .Expired
+            core.Failure.ProviderLimited => fail .ProviderLimited
+            _ => fail .Ambiguous
+        }
+        defer raw.zeroize()
+        let i = Item.read(raw, a.binding.scope, login.title) catch { _ => fail .Ambiguous }
+        defer Item.close(move i)
+        if !is_id(i.id) || (i.value("password", true) ?? "") != login.password { fail .Ambiguous }
+    }
+}
+
+priv fn read_item(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str, reveal: bool, until: u64) -> Item needs { Op } fails { core.Failure } {
+    if !is_id(id) { fail .Unexpected }
+    let args: Vec<str> = ["item", "get", id.clone(), "--vault", a.binding.scope.clone()]
+    if reveal { args.push("--reveal") }
+    let raw = Op.run(caller, until, args, "", a.credential)?
+    defer raw.zeroize()
+    let i = Item.read(raw, a.binding.scope, title)?
+    if i.id != id { Item.close(move i); fail .Unexpected }
+    i
+}

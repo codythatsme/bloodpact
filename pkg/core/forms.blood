@@ -2,7 +2,7 @@
 namespace core
 
 priv const HOLES: [str; 5] = ["username", "password", "credential", "otp", "basic"]
-priv const MASK: str = "[hidden by vault-approval]"
+priv const MASK: str = "[hidden by bloodpact]"
 
 /// `{{name}}` in a text: where it starts and ends, and what is between the brackets.
 priv struct Hole { from: u64, to: u64, name: str, known: bool }

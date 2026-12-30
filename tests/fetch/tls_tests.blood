@@ -53,7 +53,7 @@ priv fn authority(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sy
 @target(os: "macos")
 test "a trusted site gets the request, over TLS 1.2 or 1.3 but not 1.1" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let root = authority(t.path())?
         let (server, s) = sites(t.path())?
@@ -68,7 +68,7 @@ test "a trusted site gets the request, over TLS 1.2 or 1.3 but not 1.1" {
 
 test "an unknown, self-signed, expired or misnamed site gets nothing" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let (server, s) = sites(t.path())?
         defer server.abort()
@@ -91,7 +91,7 @@ test "an unknown, self-signed, expired or misnamed site gets nothing" {
 @target(os: "macos")
 test "macOS refuses them by itself too, and anything revoked" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let (server, s) = sites(t.path())?
         defer server.abort()
@@ -112,7 +112,7 @@ test "macOS refuses them by itself too, and anything revoked" {
 @target(os: "macos")
 test "the signed program ignores the test authority" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let (server, s) = sites(t.path())?
         defer server.abort()
@@ -129,7 +129,7 @@ test "the signed program ignores the test authority" {
 
 test "a pin accepts exactly that certificate" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let (server, s) = sites(t.path())?
         defer server.abort()
@@ -158,7 +158,7 @@ test "a pin accepts exactly that certificate" {
 
 test "settings and variables from outside change nothing" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let dir = t.path()
         let (server, s) = sites(dir)?
@@ -208,7 +208,7 @@ priv fn event(mut server: std.sys.IoChild, timeout_ms: u64) -> str fails { std.s
 
 test "the secret is not in the process list, and a stopped program lets go at once" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-tls")?
+        let t = std.r#test.TempDir.with_prefix("bp-tls")?
         defer t.close()?
         let (server, s) = sites(t.path())?
         defer server.abort()

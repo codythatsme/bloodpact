@@ -1,48 +1,45 @@
 #!/bin/bash
-# What `sudo vault-approval host setup` and `host uninstall` do to the Mac. tools/embed.sh puts this file into the program, so
-# there is nothing beside the program that someone could change or macOS could block. Nobody runs it by hand.
-# The program gives it one word, mend, install or uninstall, and exactly this environment:
-#   PATH, ROOT, STATE, PLIST, CLIENT   where everything is, from main.blood
-#   LOCK     a folder that only root can open
-#   NUM      the number of the service's user      OWNER   the number of the person who uses sudo
-#   SELF     the program to install                SUM     its SHA-256 when setup began
-#   OPS      where 1Password's program may be, with a : between
-#   MOVED    yes if the address changes, which ends every passkey
-#   DAMAGED  where it says what to do about a damaged file
-# The new config.json comes on standard input.
+# Embedded after platform and provider functions. All paths are supplied by the binary.
+# Settings arrive on descriptor 3. No other program inherits them on standard input.
 set -euo pipefail
 umask 077
-: "${ROOT:?}" "${STATE:?}" "${PLIST:?}" "${CLIENT:?}" "${LOCK:?}" "${NUM:?}" "${OWNER:?}"
+: "${ROOT:?}" "${STATE:?}" "${UNIT:?}" "${CLIENT:?}" "${LOCK:?}" "${NUM:?}" "${OWNER:?}"
 exec 3<&0 < /dev/null # so that nothing else in here can read the settings
 cd /
-NAME=_vaultapproval
-LABEL=org.local.vault-approval
-LOG=$STATE/vault-approval.log
+LOG=$STATE/bloodpact.log
 # When nobody reads the output any more, macOS's bash would keep each line it can't print and add it to the next "$(...)".
 function echo { /bin/echo "$@"; }
 function quit { echo "$1"; exit 1; }
 # Without this, bash forgets a Ctrl-C that comes just as the command it waits for ends well.
 function heed { trap 'exit 130' INT TERM HUP; trap - PIPE; }
 heed
+platform_init
+for target in "$ROOT" "$ROOT.new" "$STATE" "$UNIT"; do
+    [[ ! -L "$target" ]] || quit "Refusing to follow a symlink at $target."
+done
+if [[ -e $ROOT.new ]]; then
+    [[ -f $ROOT.new/installed && $(cat "$ROOT.new/installed") == "$OWNER" ]] ||
+        quit "$ROOT.new belongs to something else."
+    rm -rf "${ROOT:?}.new"
+fi
+if [[ -e $ROOT ]]; then
+    [[ -f $ROOT/installed ]] || quit "$ROOT belongs to something else."
+    by=$(cat "$ROOT/installed")
+    [[ $by == "$OWNER" ]] || quit "Another account on this computer set this up. Run this as $(id -un "$by" 2>/dev/null || echo "number $by")."
+fi
 
-# ---- the running service
-function is_loaded { launchctl print "system/$LABEL" >/dev/null 2>&1; }
-# launchctl can answer before the service has ended, and won't start another until then.
-function stop_service {
-    is_loaded || return 0
-    launchctl bootout "system/$LABEL" 2>/dev/null || true
-    for attempt in {1..150}; do is_loaded || return 0; sleep .2; done
-    echo "The service won't stop."; return 1
+# A package manager owns its CLI throughout host setup, repair and uninstall.
+function packaged {
+    case "$SELF" in
+        /usr/bin/bloodpact|*/Cellar/bloodpact/*/bin/bloodpact) return 0 ;;
+    esac
+    [[ $PLATFORM == macos && $SELF == /usr/local/bin/bloodpact ]] &&
+        pkgutil --pkg-info org.local.bloodpact.cli >/dev/null 2>&1
 }
-# It can also refuse the first time, just after another has ended.
-function start_service {
-    [[ -e "$PLIST" ]] || return 0
-    local said
-    for attempt in {1..5}; do if said="$(launchctl bootstrap system "$PLIST" 2>&1 9<&-)"; then return 0; fi; sleep 1; done
-    echo "The service won't start: $said"; return 1
-}
-# alarm: a service that never answers would keep the command waiting for six minutes.
-function ask_status { { perl -e 'alarm 5; exec @ARGV' "$ROOT/vault-approval" status --build 2>&1 || true; } 2>/dev/null; }
+function manages_client { [[ ! -e $ROOT/packaged ]]; }
+function client_matches { ! manages_client || cmp -s "$ROOT/bloodpact" "$CLIENT"; }
+if [[ -e $ROOT ]] && manages_client && [[ -L $CLIENT ]]; then quit "Refusing to replace the symlink at $CLIENT."; fi
+
 # Whether the service comes to say what its files mean it should, within $1 seconds. That is "ready" once it is set up.
 function is_well {
     local ends=$((SECONDS + $1))
@@ -50,7 +47,7 @@ function is_well {
     [[ -e "$STATE/passkeys.json" ]] || want=no_passkey
     [[ -e "$STATE/account.sealed" ]] || want=unpaired
     local build
-    build=$("$ROOT/vault-approval" --version) || return 1
+    build=$("$ROOT/bloodpact" --version) || return 1
     until [[ "$(ask_status | head -1 | sed 's/ pending$//')" == "$want $build" ]]; do
         [[ $SECONDS -lt $ends ]] || return 1
         sleep .5
@@ -58,31 +55,6 @@ function is_well {
 }
 # Whether it can also answer other computers. It reads those files only when it starts, so without this a file that was mended would not count.
 function has_keys { [[ -e "$STATE/host.sealed" ]] && ! ask_status | grep -q "^Other computers"; }
-function service_file { cat <<END
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$ROOT/vault-approval</string>
-    <string>host</string>
-    <string>serve</string>
-  </array>
-  <key>UserName</key><string>$NAME</string>
-  <key>GroupName</key><string>$NAME</string>
-  <key>WorkingDirectory</key><string>$STATE</string>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>15</integer>
-  <key>StandardErrorPath</key><string>$LOG</string>
-  <!-- Without the second one, macOS lets a service have 256 files open, and it takes up to 512 connections. -->
-  <key>SoftResourceLimits</key><dict><key>Core</key><integer>0</integer><key>NumberOfFiles</key><integer>2048</integer></dict>
-  <key>HardResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
-</dict>
-</plist>
-END
-}
 
 # ---- what is here while a change is made, so that it can be put back
 # Where the passkeys for an address go while another one is tried.
@@ -90,11 +62,11 @@ MOVED_KEYS=$STATE/passkeys.json.moved
 # Copies are in the folder "before" until the change is done or undone. If it's there at the start, the last run was cut off.
 # These are the files, and their names in it.
 function each_file {
-    "$1" "$ROOT/vault-approval" "$2/vault-approval"
-    "$1" "$CLIENT" "$2/client"
-    "$1" "$PLIST" "$2/daemon.plist"
+    "$1" "$ROOT/bloodpact" "$2/bloodpact"
+    if manages_client; then "$1" "$CLIENT" "$2/client"; fi
+    "$1" "$UNIT" "$2/unit"
     "$1" "$ROOT/config.json" "$2/config.json"
-    "$1" "$ROOT/op" "$2/op"
+    "$1" "$ROOT/$HELPER" "$2/$HELPER"
 }
 # An empty copy stands for a file that wasn't there.
 function keep { if [[ -e "$1" ]]; then cp -p "$1" "$2"; else : > "$2"; fi; }
@@ -114,57 +86,44 @@ function forget { mv "$ROOT/before" "$ROOT/before.new"; clear_new; }
 # Every step can be repeated, in case this is cut off too.
 function restore {
     stop_service
+    if [[ ! -s $ROOT/before/unit && -e $ROOT/before/unit ]]; then remove_unit; fi
     each_file put_back "$ROOT/before"
-    # Never over newer ones: somebody may have shut out a lost phone since a run that was cut off.
+    # Do not overwrite a phone enrolled since an interrupted change.
     if [[ -e "$MOVED_KEYS" ]]; then sudo -u "$NAME" /bin/mv -n "$MOVED_KEYS" "$STATE/passkeys.json"; rm -f "${MOVED_KEYS:?}"; fi
     start_service
     forget
-    # This gets more time than a new version, because nothing else could take its place. launchd waits 15 seconds between tries.
-    if [[ ! -e "$PLIST" ]]; then echo "Nothing was installed before, so nothing runs now."
-    elif is_well 90; then echo "What was here before is back, and answers: $want"
-    else echo "What was here before is back in place but doesn't answer. $LOG may say why."; fi
+    if [[ ! -e "$UNIT" ]]; then echo "Nothing was installed before, so nothing runs now."
+    elif is_well 90; then echo "Restored the service. Its status is $want."
+    else echo "Restored the files, but the service doesn't answer. Run bloodpact doctor."; fi
 }
-# Whatever goes wrong during a change ends here. PIPE is ignored so that launchctl isn't ended by it when nobody reads the output.
 function undo {
-    trap - EXIT; trap '' INT TERM HUP PIPE; set +e
-    echo "That didn't work, so what was here before is put back. This can take a minute. The last lines of the log:"
-    [[ ! -f "$LOG" ]] || tail -3 "$LOG" | sed 's/^/    /'
+    trap - EXIT; trap '' INT TERM HUP PIPE
+    echo "Installation failed. Restoring the previous files. This can take a minute."
+    if [[ $PLATFORM == linux ]]; then echo 'For service errors, run sudo journalctl -u bloodpact -n 20.'
+    else echo "Check the service log at $LOG."; fi
     restore
     exit 1
 }
 
-# Two at once would take each other's files for something half made. The lock ends with this script, however that ends. Any program that
-# could open the folder could also hold the lock, and so prevent an update for good.
-exec 9< "$LOCK"
-perl -e 'open(F, "<&=9") && flock(F, 6) or exit 1' || quit "Vault Approval is being set up or removed in another window. Wait until that has ended, then run this again."
-
-if [[ -e "$ROOT" ]]; then
-    [[ -f "$ROOT/installed" ]] || quit "$ROOT belongs to something else."
-    by=$(cat "$ROOT/installed")
-    [[ "$by" == "$OWNER" ]] || quit "Another account on this Mac set this up: $(id -un "$by" 2>/dev/null || echo "number $by"). Run this from there."
-fi
-
-if [[ "$1" == uninstall ]]; then
-    [[ -e "$ROOT" || -e "$ROOT.new" ]] || quit "There's nothing to remove."
-    # Every step can be repeated, in case this is cut off. Then the user may be gone already.
-    ! id -u "$NAME" >/dev/null 2>&1 || [[ "$(id -u "$NAME")" == "$NUM" && "$(id -g "$NAME")" == "$NUM" ]] || quit "The user $NAME isn't the one that was made for this."
+if [[ $1 == uninstall ]]; then
+    [[ -e $ROOT ]] || quit "There's nothing to remove."
+    if id -u "$NAME" >/dev/null 2>&1; then
+        if [[ $PLATFORM == linux && ! -f $ROOT/service.uid && -f $ROOT/service.pending ]]; then service_user; fi
+        [[ -f $ROOT/service.uid && $(id -u "$NAME") == "$(cat "$ROOT/service.uid")" ]] ||
+            quit "The user $NAME isn't the one created by setup."
+    fi
     stop_service || quit "Nothing was removed."
     joined=
-    ! grep -qs '"machines":\[{' "$STATE/machines.json" || joined=" On each computer that had joined it, run: vault-approval leave"
-    rm -f "${PLIST:?}"
+    ! sudo -u "$NAME" grep -qs '"machines":\[{' "$STATE/machines.json" 2>/dev/null || joined=" Run bloodpact leave on each connected computer."
+    remove_unit
     rm -rf "${STATE:?}"
     left=
-    for record in "/Users/$NAME" "/Groups/$NAME"; do
-        dscl . -read "$record" >/dev/null 2>&1 || continue
-        dscl . -delete "$record" || left+=$'\n'"  sudo dscl . -delete $record"
-    done
-    rm -f "${CLIENT:?}"
-    # It loses its name first, because without its marker, half a folder would be taken for something else.
+    if [[ -f $ROOT/service.uid ]]; then remove_user; fi
+    if manages_client && [[ -f $CLIENT && -f $ROOT/bloodpact ]] && client_matches; then rm -f "${CLIENT:?}"; fi
+    mv "$ROOT" "$ROOT.new"
     rm -rf "${ROOT:?}.new"
-    [[ ! -e "$ROOT" ]] || mv "$ROOT" "$ROOT.new"
-    rm -rf "${ROOT:?}.new"
-    echo "Vault Approval removed.$joined"
-    [[ -z "$left" ]] || echo "Only its hidden user is left. macOS often doesn't let anyone remove a user over SSH. In Terminal on the Mac itself, run:$left"
+    echo "Bloodpact host removed.$joined"
+    [[ -z $left ]] || echo "Only its hidden user is left. Run these commands in Terminal on the Mac$left"
     exit 0
 fi
 
@@ -178,69 +137,41 @@ if [[ -e "$ROOT/before" ]]; then
     heed
 fi
 [[ "$1" != mend ]] || exit 0
-
-# ---- what an update needs, all of it before anything changes
-function verify_op_signature {
-    codesign --verify --strict -R='anchor apple generic and identifier "com.1password.op" and certificate leaf[subject.OU] = "2BUA8C4S2C"' "$1"
-}
-OP=
-while read -r -d : f; do if verify_op_signature "$f" 2>/dev/null; then OP=$f; break; fi; done <<< "$OPS:"
-[[ -n "$OP" ]] || quit "1Password's command line tool isn't signed by 1Password (${OPS//:/, }), so nothing was installed."
-codesign --verify --strict "$SELF"
-# A Mac that had joined a host has it there already, put there by hand.
-[[ ! -e "$CLIENT" || -f "$ROOT/installed" ]] || cmp -s "$SELF" "$CLIENT" ||
-    quit "$CLIENT is there already, and it isn't this program. If it's from when this Mac had joined a host, remove it and run this again: sudo rm $CLIENT"
-if [[ ! -f "$ROOT/installed" ]]; then
-    [[ ! -e "$PLIST" && ! -e "$STATE" ]] || quit "Something is left of an earlier installation: $PLIST or $STATE"
-    if dscl . -list /Users UniqueID | awk -v n=$NUM -v u=$NAME '$2==n || $1==u {f=1} END{exit !f}' ||
-       dscl . -list /Groups PrimaryGroupID | awk -v n=$NUM -v u=$NAME '$2==n || $1==u {f=1} END{exit !f}'; then
-        quit "The user $NAME or its number $NUM is in use already. If an earlier Vault Approval left it here, remove it in Terminal on the Mac itself, and run this again:
-  sudo dscl . -delete /Users/$NAME
-  sudo dscl . -delete /Groups/$NAME"
+[[ $1 == install ]] || quit "Unknown installation action."
+provider_preflight
+if [[ $PLATFORM == macos ]]; then codesign --verify --strict "$SELF"; fi
+if [[ ! -f $ROOT/installed ]]; then
+    [[ ! -e $UNIT && ! -e $STATE ]] || quit "Something else uses $UNIT or $STATE."
+    if ! packaged; then
+        [[ ! -L $CLIENT ]] && { [[ ! -e $CLIENT ]] || cmp -s "$SELF" "$CLIENT"; } ||
+            quit "Another program is already at $CLIENT."
     fi
-    # A new Mac has no /usr/local/bin. Other programs use these folders too, so everyone may look into them.
+    check_name
     (umask 022; mkdir -p "${ROOT%/*}" "${CLIENT%/*}")
-    # It gets its name only once it says whose it is. Without that, it would be taken for something else.
-    rm -rf "${ROOT:?}.new"
-    install -d -m 755 -o root -g wheel "$ROOT.new"
+    install -d -m 755 -o root -g "$ADMIN_GROUP" "$ROOT.new"
     echo "$OWNER" > "$ROOT.new/installed"
+    if packaged; then touch "$ROOT.new/packaged"; fi
     mv "$ROOT.new" "$ROOT"
 fi
-# The next step makes this folder. Until then the user may be half made, and all of this can be repeated.
-if [[ ! -e "$STATE" ]]; then
-    dscl . -create "/Groups/$NAME"
-    dscl . -create "/Groups/$NAME" PrimaryGroupID "$NUM"
-    dscl . -create "/Groups/$NAME" Password '*'
-    dscl . -create "/Users/$NAME"
-    dscl . -create "/Users/$NAME" UniqueID "$NUM"
-    dscl . -create "/Users/$NAME" PrimaryGroupID "$NUM"
-    dscl . -create "/Users/$NAME" RealName "Vault Approval"
-    dscl . -create "/Users/$NAME" UserShell /usr/bin/false
-    dscl . -create "/Users/$NAME" NFSHomeDirectory "$STATE"
-    dscl . -create "/Users/$NAME" Password '*'
-    dscl . -create "/Users/$NAME" IsHidden 1
+service_user
+if [[ ! -e $STATE ]]; then install -d -m 711 -o "$NAME" -g "$NAME" "$STATE"; fi
+# Run every write beneath the service's own directory as the service user.
+sudo -u "$NAME" /bin/sh -c 'umask 077; cd "$1" && mkdir -p tmp && chmod 700 tmp' sh "$STATE"
+if [[ $PLATFORM == macos ]]; then
+    sudo -u "$NAME" /bin/sh -c 'umask 077; touch "$1" && chmod 600 "$1"' sh "$LOG"
 fi
-[[ "$(id -u "$NAME")" == "$NUM" && "$(id -g "$NAME")" == "$NUM" ]] || quit "The user $NAME doesn't have the number $NUM."
-install -d -m 711 -o "$NAME" -g "$NAME" "$STATE"
-# The service's own user makes what is in there. Root would follow a link that somebody who broke into the service had left.
-sudo -u "$NAME" /bin/sh -c 'umask 077; cd "$1"; mkdir -p op tmp; touch "$2"; chmod 700 op tmp; chmod 600 "$2"' sh "$STATE" "$LOG"
-
-# ---- the new version, beside the old one, which still runs
-trap clear_new EXIT
-# macOS marks what a browser downloaded, and won't start a service that has the mark. The signature is checked first.
-function unmark { xattr -d com.apple.quarantine "$1" 2>/dev/null || true; }
-install -o root -g "$NAME" -m 750 "$SELF" "$ROOT/vault-approval.new"
-[[ "$(openssl dgst -sha256 -r < "$ROOT/vault-approval.new" | cut -c 1-64)" == "$SUM" ]] || quit "$SELF was changed while setup ran, so it wasn't installed."
-unmark "$ROOT/vault-approval.new"
-install -o root -g "$NAME" -m 750 "$OP" "$ROOT/op.new"
-verify_op_signature "$ROOT/op.new"
-unmark "$ROOT/op.new"
-service_file > "$ROOT/daemon.plist.new"
+prepare_provider
+trap 'clear_new; clean_provider' EXIT
+install -o root -g "$NAME" -m 750 "$SELF" "$ROOT/bloodpact.new"
+[[ "$(openssl dgst -sha256 -r < "$ROOT/bloodpact.new" | cut -c 1-64)" == "$SUM" ]] || quit "$SELF was changed while setup ran, so it wasn't installed."
+unmark "$ROOT/bloodpact.new"
+install_provider
+service_file > "$ROOT/unit.new"
 function for_service { chown root:"$NAME" "$1"; chmod 640 "$1"; }
 cat <&3 > "$ROOT/config.json.new"
 for_service "$ROOT/config.json.new"
 if [[ ! -e "$ROOT/wrapping.key" ]]; then
-    # Nothing can open what an old one has sealed. That is the 1Password token, which is asked for again, and the host's own keys. The host
+    # Nothing can open what an old one has sealed. That is the provider credential, which is asked for again, and the host's own keys. The host
     # makes new ones, and other computers have to join again.
     for f in account host; do
         [[ ! -e "$STATE/$f.sealed" ]] || sudo -u "$NAME" /bin/mv -n "$STATE/$f.sealed" "$STATE/$f.sealed.before-$(date +%Y%m%d-%H%M%S)"
@@ -251,30 +182,31 @@ if [[ ! -e "$ROOT/wrapping.key" ]]; then
 fi
 if [[ -e "$ROOT/config.json" ]]; then
     # The program has read the new settings itself. This is about the files that stay.
-    said="$(sudo -u "$NAME" "$ROOT/vault-approval.new" host check 2>&1)" ||
+    said="$(sudo -u "$NAME" "$ROOT/bloodpact.new" host check 2>&1)" ||
         quit "The new version can't use a file that is here now ($said), so it wasn't installed, and the one that is here runs on. If the file is damaged: $DAMAGED"
-    if cmp -s "$ROOT/op.new" "$ROOT/op" && cmp -s "$ROOT/vault-approval.new" "$ROOT/vault-approval" && cmp -s "$ROOT/vault-approval" "$CLIENT" &&
-       cmp -s "$ROOT/config.json.new" "$ROOT/config.json" && cmp -s "$ROOT/daemon.plist.new" "$PLIST" && is_well 5 && has_keys; then
+    if cmp -s "$ROOT/$HELPER.new" "$ROOT/$HELPER" && cmp -s "$ROOT/bloodpact.new" "$ROOT/bloodpact" && client_matches &&
+       cmp -s "$ROOT/config.json.new" "$ROOT/config.json" && cmp -s "$ROOT/unit.new" "$UNIT" && is_well 5 && has_keys; then
         echo "Installed already, and answers: $want"
         exit 0
     fi
 fi
 
 # The owner may have taken time to approve sudo while somebody asked for a login.
-if [[ -x "$ROOT/vault-approval" ]] && is_loaded && [[ "$(ask_status | head -1)" == *" pending" ]]; then
-    quit "An approval is pending. Finish it before restarting Vault Approval."
+if [[ -x "$ROOT/bloodpact" ]] && is_loaded && [[ "$(ask_status | head -1)" == *" pending" ]]; then
+    quit "An approval is pending. Finish it before restarting Bloodpact."
 fi
 
-# ---- the change itself. Whatever goes wrong from here on, Ctrl-C included, the old version is put back
+
+# ---- commit the installation as one change, including recovery on Ctrl-C
 begin
 trap undo EXIT
 stop_service
-for f in config.json op vault-approval; do mv "$ROOT/$f.new" "$ROOT/$f"; done
+for f in config.json "$HELPER" bloodpact; do mv "$ROOT/$f.new" "$ROOT/$f"; done
 # A passkey only works at the address it was made for. Without the file, the service says that a phone is missing.
 [[ "$MOVED" != yes || ! -e "$STATE/passkeys.json" ]] || sudo -u "$NAME" /bin/mv -f "$STATE/passkeys.json" "$MOVED_KEYS"
-install -o root -g wheel -m 755 "$ROOT/vault-approval" "$CLIENT"
-install -o root -g wheel -m 644 "$ROOT/daemon.plist.new" "$PLIST"
-rm -f "${ROOT:?}/daemon.plist.new"
+if manages_client; then install -o root -g "$ADMIN_GROUP" -m 755 "$ROOT/bloodpact" "$CLIENT"; fi
+install -o root -g "$ADMIN_GROUP" -m 644 "$ROOT/unit.new" "$UNIT"
+rm -f "${ROOT:?}/unit.new"
 start_service
 is_well 20
 trap - EXIT

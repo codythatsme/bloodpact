@@ -103,7 +103,7 @@ priv fn used(from: Ask) -> Action fails { Failure } {
     for m in METHODS { if m == a.method { known = true } }
     if !known { fail .Invalid }
     a.origin = Origin.read(a.url)
-    if a.origin is .None { fail .Invalid }
+    if !(a.origin is .Some(site) && site.secure) { fail .Invalid }
     if from.has("headers") { a.headers = headers(from.text("headers"))? }
     let names = a.fills()?
     // A request with no secret in it needs no approval.
@@ -111,7 +111,7 @@ priv fn used(from: Ask) -> Action fails { Failure } {
     a
 }
 
-/// `http://` or `https://`, a host, and only characters that mean the same everywhere.
+/// Common syntax for web requests and notifications. Each caller enforces its own transport policy.
 priv fn is_url(s: str) -> bool {
     let from: u64 = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { return false }
     let host = true

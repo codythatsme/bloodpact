@@ -10,15 +10,15 @@ priv fn contains_settings(program: str) -> bool needs { std.sys.Fs } fails { std
 
 test "the real program has no test settings and refuses a settings file" {
     provide { std.sys.Host } {
-        let real = std.sys.Env.var_non_empty("REAL") ?? if std.sys.Fs.exists("build/untested/vault-approval")? { "build/untested/vault-approval" } else { "build/vault-approval" }
+        let real = std.sys.Env.var_non_empty("REAL") ?? if std.sys.Fs.exists("build/untested/bloodpact")? { "build/untested/bloodpact" } else { "build/bloodpact" }
         assert contains_settings(trial())? && !contains_settings(real)?
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         setup(t.path())?
         let cmd = fenced(real)?
         cmd.args.append_move(["${t.path()}/settings.json", "status"])
         assert std.sys.Process.run_status(cmd)?.status is .Code { code: 2 }
-        if std.os.target() is .MacOs {
+        {
             let serve = fenced(real)?
             serve.args.append_move(["host", "serve"])
             assert std.sys.Process.run_status(serve)?.status is .Code { code: 77 }
@@ -35,7 +35,7 @@ priv fn checked(dir: str) -> (bool, str) needs { std.sys.Host } fails { std.sys.
 }
 
 priv fn configuration(notify: str) -> str {
-    "{\"uid\":501,\"origin\":\"http://localhost:8080\",\"port\":8080,\"pins\":{},\"notify\":$notify}"
+    "{\"uid\":501,\"name\":\"Lab\",\"origin\":\"http://localhost:8080\",\"port\":8080,\"pins\":{},\"notify\":$notify}"
 }
 
 priv fn write_op(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -44,10 +44,9 @@ priv fn write_op(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write_all(fd, "#!/bin/sh\ntouch '$dir/op.called'\n")?
 }
 
-@target(os: "macos")
 test "host check reports damaged files without printing their contents or starting the service" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -85,7 +84,7 @@ test "host check reports damaged files without printing their contents or starti
 
 test "the five notification recipes include the approval link and are accepted by the host" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -99,7 +98,7 @@ test "the five notification recipes include the approval link and are accepted b
             let config = configuration(notify.encode())
             assert (notify.get("body") ?? .Null).encode().contains("{{link}}")
             assert core.Config.read(std.bytes.of_str(config))?.notify is .Some(_)
-            if std.os.target() is .MacOs {
+            {
                 std.sys.write_text("$dir/config.json", config)?
                 assert checked(dir)?.0
             }

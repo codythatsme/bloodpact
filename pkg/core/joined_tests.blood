@@ -7,7 +7,7 @@ priv fn is_joined(file: [u8]) -> bool needs { sodium.Raw } {
 
 test "what a machine keeps about its host comes back as it was written" {
     provide { sodium.Raw } {
-        let j = Joined.new(site_of("https://mini.example.ts.net:17790"), card(), "1one")
+        let j = Joined.new(site_of("https://mini.example.org:8443"), card(), "1one")
         defer Joined.close(move j)
         let k = j.signing_key()?
         defer sodium.SigningKey.close(move k)
@@ -18,11 +18,11 @@ test "what a machine keeps about its host comes back as it was written" {
             defer Joined.close(move same)
             let l = same.signing_key()?
             defer sodium.SigningKey.close(move l)
-            assert same.name == name && same.site.text() == "https://mini.example.ts.net:17790" && k.public == l.public && same.write().view_of() == file.view_of()
-            assert same.is_with(site_of("https://mini.example.ts.net:17790"), card(), "1one") && !same.is_with(site_of("https://mini.example.ts.net"), card(), "1one")
-            assert !same.is_with(site_of("https://mini.example.ts.net:17790"), wire.HostCard { sign: card().seal.clone(), seal: card().sign.clone() }, "1one")
+            assert same.name == name && same.site.text() == "https://mini.example.org:8443" && k.public == l.public && same.write().view_of() == file.view_of()
+            assert same.is_with(site_of("https://mini.example.org:8443"), card(), "1one") && !same.is_with(site_of("https://mini.example.org"), card(), "1one")
+            assert !same.is_with(site_of("https://mini.example.org:8443"), wire.HostCard { sign: card().seal.clone(), seal: card().sign.clone() }, "1one")
             // Another invite is another join, and gets another key. The code itself isn't kept.
-            assert !same.is_with(site_of("https://mini.example.ts.net:17790"), card(), "1two") && !std.text.from_utf8_lossy(file).contains("1one")
+            assert !same.is_with(site_of("https://mini.example.org:8443"), card(), "1two") && !std.text.from_utf8_lossy(file).contains("1one")
         }
         let other = Joined.new(site_of("https://a.com"), card(), "")
         defer Joined.close(move other)
@@ -49,10 +49,10 @@ test "a damaged host.json is unavailable, wherever the damage is" {
 }
 
 test "a host's address is a name and maybe a port" {
-    for (typed, want) in [("https://mini.example.ts.net:17790", "https://mini.example.ts.net:17790"), ("https://Mini.Example.ts.net/", "https://mini.example.ts.net"), ("mini.example.ts.net:17790", "https://mini.example.ts.net:17790"), ("https://a.com:443", "https://a.com"), ("http://localhost:8080", "http://localhost:8080"), ("https://localhost", "https://localhost")] {
+    for (typed, want) in [("https://mini.example.org:8443", "https://mini.example.org:8443"), ("https://Mini.Example.org/", "https://mini.example.org"), ("mini.example.org:8443", "https://mini.example.org:8443"), ("https://a.com:443", "https://a.com"), ("http://localhost:8080", "http://localhost:8080"), ("https://localhost", "https://localhost")] {
         assert host_address(typed) is .Some(o) && o.text() == want
     }
-    for bad in ["", "http://mini.example.ts.net", "http://127.0.0.1:80", "http://localhost.evil.example", "https://a.com/x", "https://a.com//", "https://a.com/?", "https://a.com?x", "https://a.com#x", "https://u@a.com", "ftp://a.com", "https://a.com https://b.com", "https://", "--code"] { assert host_address(bad) is .None }
+    for bad in ["", "http://mini.example.org", "http://127.0.0.1:80", "http://localhost.evil.example", "https://a.com/x", "https://a.com//", "https://a.com/?", "https://a.com?x", "https://a.com#x", "https://u@a.com", "ftp://a.com", "https://a.com https://b.com", "https://", "--code"] { assert host_address(bad) is .None }
 }
 
 test "the host's clock: a damaged file is the same as none" {

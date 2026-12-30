@@ -12,10 +12,9 @@ priv fn at(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x
 
 test "the page shows everything about a web request" {
     provide { sodium.Raw } {
-        let p = page(use_action("http://a.com:81/login?x=1", "{\"p\":\"{{password}}\"}"))?
-        for (name, want) in [("kind", "\"use\""), ("title", "\"Démo\""), ("site", "\"http://a.com:81\""), ("request", "\"POST /login?x=1\""), ("fills", "[\"password\"]"), ("body", "\"{\\\"p\\\":\\\"{{password}}\\\"}\""), ("cut", "0"), ("headers", "[\"Content-Type: application/json\"]"), ("plain", "true"), ("expires", "1180"), ("minutes", "15"), ("rp", "\"a.com\""), ("keys", "[\"k1\"]"), ("host", "\"Mac mini\""), ("machine", "\"Linux box\""), ("others", "[]"), ("check", ""), ("reused", "")] { assert at(p, name) == want }
+        let p = page(use_action("https://a.com:81/login?x=1", "{\"p\":\"{{password}}\"}"))?
+        for (name, want) in [("kind", "\"use\""), ("title", "\"Démo\""), ("site", "\"https://a.com:81\""), ("request", "\"POST /login?x=1\""), ("fills", "[\"password\"]"), ("body", "\"{\\\"p\\\":\\\"{{password}}\\\"}\""), ("cut", "0"), ("headers", "[\"Content-Type: application/json\"]"), ("expires", "1180"), ("minutes", "15"), ("rp", "\"a.com\""), ("keys", "[\"k1\"]"), ("host", "\"Mac mini\""), ("machine", "\"Linux box\""), ("others", "[]"), ("check", ""), ("reused", "")] { assert at(p, name) == want }
         assert at(p, "once").len() == 45 && at(p, "window").len() == 45 && at(p, "once") != at(p, "window")
-        assert at(page(use_action("https://a.com", "x"))?, "plain") == "false"
     }
 }
 
@@ -42,7 +41,7 @@ test "the page for a computer that wants to join" {
     provide { sodium.Raw } {
         let join = page(Action { kind: .Join })?
         // The key is 32 zeros, whose characters are known.
-        for (name, want) in [("kind", "\"join\""), ("machine", "\"Linux box\""), ("host", "\"Mac mini\""), ("check", "\"2ZQR-GCW8\""), ("reused", "false"), ("window", ""), ("minutes", "")] { assert at(join, name) == want }
+        for (name, want) in [("kind", "\"join\""), ("machine", "\"Linux box\""), ("host", "\"Mac mini\""), ("check", "\"3GJ7-WXEG\""), ("reused", "false"), ("window", ""), ("minutes", "")] { assert at(join, name) == want }
         assert at(page_with(Action { kind: .Join }, Around { host: "Mac mini", others: [], reused: true })?, "reused") == "true"
         assert asked_for(Action { kind: .Join }).choices() == [0]
     }

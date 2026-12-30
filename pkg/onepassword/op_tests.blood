@@ -1,9 +1,11 @@
 /// Stand-ins for the 1Password program, which is never run here.
-namespace host
+namespace onepassword
+
+priv fn temporary_root() -> str { if std.os.target() is .MacOs { "/private/tmp" } else { "/tmp" } }
 
 priv const QUICK: u64 = 5 * core.SECOND
 
-priv fn sh(script: str, input: str, most: u64, limit: u64) -> str needs { std.sys.Process } {
+priv fn sh(script: str, input: str, most: u64, limit: u64) -> str needs { std.sys.Process, native.Raw } {
     match (try run_program("/bin/sh", ["-c", script.clone()], ["PATH=/usr/bin:/bin"], "/", std.bytes.of_str(input), limit, most)) {
         .Ok(b) => std.text.from_utf8_lossy(b)
         .Err(f) => "!${f.status()}"
@@ -24,8 +26,8 @@ test "the 1Password program gets our arguments and exactly our environment" {
         std.sys.write_text("$d/op", "#!/bin/sh\necho \"$@\"\n/bin/pwd\n/usr/bin/env\ncat\n".replace("$@", "$$@"))?
         set_mode("$d/op", 0o700)?
         provide { Op.Cli("$d/op", d) } {
-            let said = Op.run(caller.borrow(), ["item", "list"], "hello", secret)?.to_str()?
-            assert said.starts_with("--cache=false --format=json --config $d/op item list\n$d\n") && said.ends_with("hello")
+            let said = Op.run(caller.borrow(), std.u64.MAX, ["item", "list"], "hello", secret)?.to_str()?
+            assert said.starts_with("--cache=false --format=json --config $d/provider item list\n$d\n") && said.ends_with("hello")
             let env = std.text.lines(said)
             env.retain { l => l.contains("=") && !l.starts_with("--") }
             env.sort()
@@ -36,13 +38,13 @@ test "the 1Password program gets our arguments and exactly our environment" {
             let (left, its_end) = std.sys.Unix.pair()?
             defer std.sys.Net.close_quiet(move left)
             std.sys.Net.close_quiet(move its_end)
-            assert (try Op.run(left.borrow(), ["item", "list"], "", secret)) is .Err(.Cancelled)
+            assert (try Op.run(left.borrow(), std.u64.MAX, ["item", "list"], "", secret)) is .Err(.Cancelled)
         }
     }
 }
 
 test "what it says counts only if it ends well" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess, native.Raw } {
         assert sh("cat; echo noise >&2", "hello", 1000, QUICK) == "hello"
         assert sh("echo x; exit 3", "", 1000, QUICK) == "!vault_error" && sh("echo x; kill -9 $$$$", "", 1000, QUICK) == "!vault_error"
         assert (try run_program("/no/such/op", [], [], "/", "", QUICK, 10)) is .Err(.Error)
@@ -50,7 +52,7 @@ test "what it says counts only if it ends well" {
 }
 
 test "a long input, also when nobody reads it" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess, native.Raw } {
         let long = std.text.repeat("0123456789", 100_000)
         assert sh("wc -c | tr -d ' '", long, 1000, QUICK) == "1000000\n"
         assert sh("exec 0<&-; echo done", long, 1000, QUICK) == "done\n"
@@ -58,8 +60,9 @@ test "a long input, also when nobody reads it" {
 }
 
 test "too much output and too much time both end it" {
-    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, native.Raw } {
         let from = std.sys.Clock.now()
+        assert sh("yes >&2", "", 100_000, QUICK) == "!vault_error"
         assert sh("yes", "", 100_000, QUICK) == "!vault_error"
         assert sh("sleep 30 & sleep 30", "", 1000, core.SECOND) == "!vault_error"
         assert sh("exec >&-; sleep 30", "", 1000, core.SECOND) == "!vault_error"
@@ -88,10 +91,10 @@ test "callers take turns in the order they came, and one that leaves makes room"
                         defer std.sys.Net.close_quiet(move caller)
                         defer std.sys.Net.close_quiet(move other_end)
                         // So that they come in this order.
-                        let _ = has_left(caller.borrow(), i * 40_000_000)
+                        let _ = provider.has_left(caller.borrow(), i * 40_000_000)
                         // The third leaves while the first is served.
                         if i == 2 { std.sys.Net.shutdown_write(other_end)? }
-                        let got = try Op.run(caller.borrow(), ["$i"], "", secret)
+                        let got = try Op.run(caller.borrow(), std.u64.MAX, ["$i"], "", secret)
                         assert if i == 2 { got is .Err(.Cancelled) && std.sys.Clock.now() - from < 290_000_000 } else { got is .Ok(_) }
                     })
                 }
@@ -99,5 +102,25 @@ test "callers take turns in the order they came, and one that leaves makes room"
             }
             assert std.sys.Fs.read_text("$d/ran")? == "0\n1\n3\n4\n"
         }
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+test "only explicit provider throttling pauses that vault, without exposing diagnostics" {
+    provide { std.sys.SystemProcess, native.Raw } {
+        assert sh("echo '(429) Too Many Requests: private' >&2; exit 1", "", 1000, QUICK) == "!provider_limited"
+        assert sh("echo '(429) Too Many Requests: private' >&2; echo ok", "", 1000, QUICK) == "ok\n"
+        assert sh("echo 'item 429' >&2; exit 1", "", 1000, QUICK) == "!vault_error"
+        let q = Queue { last: 0, waiting: [] }
+        let vault = target(["item", "list", "--vault", "one"])
+        pause_queue(mut q, vault, 100)
+        assert is_paused(q, "one", 101) && !is_paused(q, "two", 101) && !is_paused(q, "", 101)
+        pause_queue(mut q, "", 150)
+        assert is_paused(q, "", 160) && !is_paused(q, "one", 100 + COOLDOWN) && !is_paused(q, "", 150 + COOLDOWN)
     }
 }

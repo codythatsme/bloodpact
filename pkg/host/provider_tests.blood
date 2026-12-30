@@ -1,0 +1,123 @@
+/// Compile only in tests. This manager uses a local key handle and opaque identifiers.
+namespace host
+
+priv const LOCAL_ITEM: str = "folder/个人|42"
+priv const LOCAL_SCOPE: str = "profile|/工作"
+priv const LOCAL_GIVE: str = r#"{"action":"give","title":"Demo","fields":"password","purpose":"Check delivery"}"#
+
+priv fn local_info() -> core.ProviderInfo {
+    core.ProviderInfo {
+        id: "keyring", name: "Local keyring", can_otp: false, can_create: false
+        methods: [core.AuthMethod { id: "key-handle", name: "Local key", prompt: "Handle", instructions: "Choose a key", retry: "Retry", revoke: "Remove key" }]
+    }
+}
+
+priv fn local_item() -> core.Inspection {
+    core.Inspection {
+        id: LOCAL_ITEM, title: "Demo", sites: [], public_username: "reader"
+        fields: [core.Slot { id: "slot/密码", label: "Password", kind: "concealed", code: false }]
+    }
+}
+
+priv layer LocalKeyring(state: str): provider.Vault needs { std.sys.Fs } {
+    fn describe() -> core.ProviderInfo { local_info() }
+
+    fn connect(caller: std.os.BorrowedFd, method: str, input: sodium.Secret) -> core.Connected fails { core.Failure } {
+        if method != "key-handle" || !input.view().starts_with("handle://") { fail .Invalid }
+        .Open { scope: LOCAL_SCOPE, label: "Local keys" }
+    }
+
+    fn open(a: core.Account) fails { core.Failure } {
+        if a.binding.scope != LOCAL_SCOPE || !a.credential.view().starts_with("handle://") { fail .Unavailable }
+    }
+
+    fn list(caller: std.os.BorrowedFd, a: core.Account, until: u64) -> Vec<core.Listed> fails { core.Failure } {
+        [core.Listed { id: LOCAL_ITEM, title: "Demo", category: "key", sites: [] }]
+    }
+
+    fn inspect(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str) -> core.Inspection fails { core.Failure } {
+        if id != LOCAL_ITEM || title != "Demo" { fail .Unexpected }
+        local_item()
+    }
+
+    fn reveal(caller: std.os.BorrowedFd, a: core.Account, read: core.ReadFields, until: u64) -> core.Revealed fails { core.Failure } {
+        assert read.matches(local_item()) && read.names == ["password"]
+        write("$state/revealed", "yes", 0o600) catch { _ => fail .Unexpected }
+        let values = core.Secrets.new()
+        values.set("password", "example")
+        core.Revealed.new(local_item(), move values)
+    }
+
+    fn create(caller: std.os.BorrowedFd, a: core.Account, login: core.Login, until: u64) fails { core.Failure } {
+        write("$state/created", "yes", 0o600) catch { _ => fail .Unexpected }
+        fail .Unsupported
+    }
+}
+
+priv fn decide_for_test(h: Host, caller: std.os.BorrowedFd, answer: core.Answer) -> str needs { Work, std.tasks.Tasks } {
+    scope {
+        let reply = fork { std.text.from_utf8_lossy(answer_line(h, caller, h.settings.root_uid, LOCAL_GIVE)) }
+        let deadline = native.ticks() + 3 * core.SECOND
+        while !Desk.pending() && native.ticks() < deadline { std.sys.Clock.sleep(std.time.millis(5)) }
+        let asked = Desk.waiting()
+        if !asked.is_empty() { let _ = Desk.settle(asked[0].id, answer) }
+        reply.join_ok()
+    }
+}
+
+priv fn check_keyring(h: Host, caller: std.os.BorrowedFd) needs { Work, std.tasks.Tasks } fails { core.Failure, std.sys.IoError } {
+    let s = h.settings
+    let root = s.root_uid
+    let paired = r#"{"action":"pair","method":"key-handle","credential":"handle://local/123"}"#
+    let wrong = r#"{"action":"pair","method":"unknown","credential":"handle://local/123"}"#
+    assert std.text.from_utf8_lossy(answer_line(h, caller, root, wrong)) == r#"{"status":"unsupported"}"#
+    assert !is_paired(s)?
+    assert std.text.from_utf8_lossy(answer_line(h, caller, root, paired)) == r#"{"status":"paired","vault":"Local keys","inventory":"present"}"#
+    assert std.text.from_utf8_lossy(answer_line(h, caller, root, r#"{"action":"list"}"#)).contains("Demo")
+    assert std.text.from_utf8_lossy(answer_line(h, caller, root, r#"{"action":"username","title":"Demo"}"#)).contains("reader")
+    let create = r#"{"action":"create","title":"New","website":"https://example.org","username":"demo","password":"sample"}"#
+    for action in [create, LOCAL_GIVE.replace("password", "otp")] {
+        assert std.text.from_utf8_lossy(answer_line(h, caller, root, action)) == r#"{"status":"unsupported"}"#
+        assert !Desk.pending()
+    }
+    assert decide_for_test(h, caller, .Deny) == r#"{"status":"denied"}"#
+    assert !std.sys.Fs.exists("${s.state}/revealed")? && !std.sys.Fs.exists("${s.state}/created")?
+    assert decide_for_test(h, caller, .Allow { minutes: 0 }) == r#"{"status":"given","values":{"password":"example"}}"#
+    assert std.sys.Fs.exists("${s.state}/revealed")?
+    save_account(s, core.Binding.new("wrong", "key-handle", LOCAL_SCOPE), "handle://local/123")?
+    assert std.text.from_utf8_lossy(answer_line(h, caller, root, r#"{"action":"list"}"#)) == r#"{"status":"unavailable"}"#
+}
+
+test "a read-only keyring pairs and releases only after approval through the production gate" {
+    provide { std.os.Libc } {
+        provide { std.sys.Host, std.tasks.PoolTasks, native.Raw, native.curl.Raw, sodium.Raw, p256.Raw } {
+            sodium.start()
+            let dir = std.r#test.TempDir.new_in(temporary_root(), "keyring")?
+            defer std.r#test.TempDir.close(move dir)?
+            let s = settings(dir.path(), std.os.current_euid() ?? 0)
+            std.sys.Fs.create_dir(s.state)?
+            write("${s.root}/wrapping.key", std.text.repeat("k", 32), 0o600)?
+            write("${s.state}/passkeys.json", std.sys.Fs.read("pkg/core/vectors/files/passkeys.json")?, 0o600)?
+            let caller = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move caller)
+            let config = core.Config.read(r#"{"uid":501,"name":"Lab","origin":"https://approve.example.org","port":7790,"pins":{}}"#)?
+            let h = Host { settings: s.clone(), config }
+            let ears: Option<core.wire.HostKeys> = .None
+            let mouth: Option<core.wire.HostKeys> = .None
+            provide { Desk.Memory("Lab", core.Machines.new(), 0), Bell.Live, Roll.File(s.state), Keys.Held(move ears, move mouth), LocalKeyring(s.state) } {
+                check_keyring(h, caller.borrow())?
+            }
+        }
+    }
+}
+
+test "the compiled catalog refuses duplicate or unavailable providers and duplicate methods" {
+    let p = local_info()
+    assert core.select_provider([p.clone(), onepassword.describe()], "keyring")?.auth("key-handle")?.name == "Local key"
+    assert (try core.select_provider([p.clone()], "other")) is .Err(.Unavailable)
+    assert (try core.select_provider([p.clone(), p.clone()], "keyring")) is .Err(.Unavailable)
+    let bad = local_info()
+    let method = bad.methods[0].clone()
+    bad.methods.push(method)
+    assert (try core.select_provider([bad, onepassword.describe()], onepassword.ID)) is .Err(.Unavailable)
+}

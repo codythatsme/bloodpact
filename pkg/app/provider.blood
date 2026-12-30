@@ -1,0 +1,18 @@
+namespace app
+
+/// The installer checks each candidate independently before it can be used.
+priv fn provider_helpers(h: Here) -> str needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let info = host.catalog() catch { _ => fail unavailable() }
+    if info.helper.is_empty() { return "" }
+    let all: Vec<str> = []
+    if !h.platform.linux && std.sys.which(info.helper, .BinaryOnly) is .Some(path) { all.push(path) }
+    for path in info.locations { if std.sys.Fs.exists(path) ?? false { all.push(path.clone()) } }
+    if !h.platform.linux {
+        let local = "${h.home}/.local/bin/${info.helper}"
+        if std.sys.Fs.exists(local) ?? false { all.push(local) }
+    }
+    if std.sys.Fs.exists(h.settings.helper) ?? false { all.push(h.settings.helper.clone()) }
+    all.retain { path => path.starts_with("/") && !path.contains(":") && core.plain(path, 4096) }
+    if !h.platform.linux && all.is_empty() { fail Refused { message: info.missing.clone() } }
+    std.text.join(all, ":")
+}

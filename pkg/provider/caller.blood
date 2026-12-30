@@ -1,0 +1,25 @@
+namespace provider
+
+pub bundle Waits = { std.sys.Poll, native.Raw }
+
+/// Waits until `fd` can be read or written, or its other end has closed. False if nothing happened in `most`
+/// nanoseconds, or when this task is cancelled.
+pub fn is_ready(fd: std.os.BorrowedFd, want: std.sys.InterestFlag, most: u64) -> bool needs { Waits } fails { std.sys.IoError } {
+    let from = native.ticks()
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(want))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        // A signal can end the wait early.
+        let gone = native.ticks() - from
+        if std.sys.Poll.wait(mut poller, mut events, .Some(if gone < most { most - gone } else { 0 }))? > 0 { return true }
+        if native.ticks() - from >= most || std.tasks.scope_cancelled() { return false }
+    }
+}
+
+/// Whether the caller hung up, waiting at most `most` nanoseconds for it. Callers send nothing after their line, so
+/// anything to read means that they closed. If we can't tell, or the host is stopping, they left.
+pub fn has_left(caller: std.os.BorrowedFd, most: u64) -> bool needs { Waits } {
+    (is_ready(caller, .Readable, most) ?? true) || std.tasks.scope_cancelled()
+}

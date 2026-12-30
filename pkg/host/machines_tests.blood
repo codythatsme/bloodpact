@@ -3,7 +3,7 @@
 namespace host
 
 /// A folder like a host's, with a wrapping key.
-priv fn made_folder(dir: str) -> core.Settings needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn made_folder(dir: str) -> core.Settings needs { std.sys.Fs } fails { std.sys.IoError } {
     let s = settings(dir, std.os.current_euid() ?? 0)
     std.sys.Fs.create_dir(s.state)?
     write("${s.root}/wrapping.key", std.text.repeat("k", 32), 0o600)?

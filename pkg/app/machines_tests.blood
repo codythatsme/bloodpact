@@ -12,11 +12,12 @@ test "how long ago something was, in words" {
 priv fn failed(site: core.Origin, why: native.curl.Why, sent: bool) -> str { trouble(site, native.curl.Failed { why, sent, detail: "curl 0: why" }) }
 
 test "every way that a question can fail says what to do" {
-    let .Some(site) = core.host_address("https://host.example:17790") else { assert false; return }
+    let .Some(site) = core.host_address("https://host.example:8443") else { assert false; return }
     assert failed(site, .NoLibcurl, false).contains("Install curl")
+    assert failed(site, .OldLibcurl, false).contains("7.64.0")
     for why in [native.curl.Why.NotTrusted, .NoTls] { assert failed(site, why, false).contains("date and time") && failed(site, why, false).contains("nothing was sent") }
     for why in [native.curl.Why.SendFailed, .TimedOut, .Invalid] {
-        assert failed(site, why, false).starts_with("Can't reach the host at https://host.example:17790, so nothing was asked for.")
+        assert failed(site, why, false).starts_with("Can't reach the host at https://host.example:8443, so nothing was asked for.")
         assert failed(site, why, true).starts_with("The connection to the host broke before the answer came.")
     }
     assert (try check_code(site, 200)) is .Ok(_)

@@ -11,14 +11,15 @@ pub fn join(h: Here, address: str, code: Option<str>) -> u8 needs { Asking, std.
     if h.spot is .Host { fail Refused { message: "This computer is the host. Run this on the computer that should join it." } }
     if load_joined(h, JOINED)? is .Some(j) {
         defer core.Joined.close(move j)
-        fail Refused { message: "This computer is ${quoted(j.name)} at ${j.site.text()} already. To join again, first run: vault-approval leave" }
+        fail Refused { message: "This computer is ${quoted(j.name)} at ${j.site.text()} already. To join again, first run: bloodpact leave" }
     }
     let .Some(site) = core.host_address(address) else {
-        fail Refused { message: "That isn't the address of a host. Copy the whole command that 'vault-approval invite' printed there." }
+        fail Refused { message: "That isn't the address of a host. Copy the whole command that 'bloodpact invite' printed there." }
     }
+    require_https(false)?
     let whole = filled(code) ?? (read_secret("Code from the host: ", 100)?.to_str() ?? "").trim()
     if whole.len() != 44 || !whole.starts_with("1") {
-        fail Refused { message: "That isn't a join code. Copy the whole command again. If that doesn't help, update Vault Approval on the older of the two computers." }
+        fail Refused { message: "That isn't a join code. Run bloodpact invite on the host for a fresh code." }
     }
     let card = ask_for_card(site)?
     let (secret, host) = core.wire.trust(whole, card) catch { _ => fail Refused {
@@ -49,7 +50,7 @@ pub fn join(h: Here, address: str, code: Option<str>) -> u8 needs { Asking, std.
     forget(h, JOINING)?
     sweep(h)
     std.sys.Stdio.write_out("joined\n")?
-    std.sys.Stdio.eprintln("This computer is now ${quoted(answer.name)}. Tell the agents on it with: vault-approval skill --install")
+    std.sys.Stdio.eprintln("This computer is now ${quoted(answer.name)}. Tell the agents on it with: bloodpact skill --install")
     0
 }
 
@@ -100,7 +101,7 @@ pub fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std
     for name in [CLOCK, JOINING, JOINED] { forget(h, name)? }
     sweep(h)
     std.sys.Stdio.write_out("left\n")?
-    if !why.is_empty() { std.sys.Stdio.eprintln("The host didn't confirm it: ${why.lines()[0]}\nThis computer can't ask any more. To make sure that it is off the host's list, run there: vault-approval remove ${quoted(j.name)}") }
+    if !why.is_empty() { std.sys.Stdio.eprintln("The host didn't confirm it: ${why.lines()[0]}\nThis computer can't ask any more. To make sure that it is off the host's list, run there: bloodpact remove ${quoted(j.name)}") }
     0
 }
 
@@ -114,7 +115,7 @@ pub fn invite(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { 
     if answer.status != "invited" { return report(Answer { status: answer.status.clone() })? }
     let i = std.json.decode_bytes<Invited>(text) catch { _ => fail unavailable() }
     std.sys.Stdio.eprintln("On the new computer, which needs this program too, run this within 10 minutes:\n")
-    std.sys.Stdio.write_out("vault-approval join ${i.address} --code ${i.code}\n")?
+    std.sys.Stdio.write_out("bloodpact join ${i.address} --code ${i.code}\n")?
     std.sys.Stdio.eprintln("\nYour phone then asks whether to let ${quoted(name)} join. The code works for one computer.")
     0
 }
@@ -136,7 +137,7 @@ pub fn list_machines(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refu
         out.push("${quoted(m.name)}  joined ${ago(m.added, now)}  $used\n")
     }
     std.sys.Stdio.write_out(out)?
-    if all.is_empty() { std.sys.Stdio.eprintln("No other computer has joined. To let one in, run: vault-approval invite NAME") }
+    if all.is_empty() { std.sys.Stdio.eprintln("No other computer has joined. To let one in, run: bloodpact invite NAME") }
     0
 }
 

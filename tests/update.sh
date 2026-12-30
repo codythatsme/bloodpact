@@ -6,18 +6,20 @@ tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/test user" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/work"
-mkdir -p "$HOME/.local/bin" "$tmp/bin" "$tmp/vault-approval" "$TMPDIR"
-self=$HOME/.local/bin/vault-approval
+mkdir -p "$HOME/.local/bin" "$tmp/bin" "$tmp/bloodpact" "$TMPDIR"
+self=$HOME/.local/bin/bloodpact
 export fixture=$tmp tag=v0.10.0 commit=0123456789012345678901234567890123456789
-case $(uname -sm) in
-    'Darwin arm64') export asset=vault-approval-macos-arm64.tar.gz ;;
-    'Linux x86_64') export asset=vault-approval-linux-x64.tar.gz ;;
-    *) exit 1 ;;
-esac
+source tools/targets.sh
+platform=$(bloodpact_target "$(uname -sm)")
+export asset=bloodpact-$platform.tar.gz
+[[ $(bloodpact_target "Linux aarch64") == linux-arm64 ]]
+[[ $(bloodpact_target "Linux x86_64") == linux-x64 ]]
+[[ $(bloodpact_target "Darwin arm64") == macos-arm64 ]]
+if bloodpact_target "Linux i686" 2>/dev/null; then exit 1; fi
 cat > "$tmp/bin/gh" <<'MOCK'
 #!/bin/bash
 set -eu
-[[ $GH_REPO == github.com/codythatsme/vault-approval && $1 == release ]] || exit 1
+[[ $GH_REPO == github.com/codythatsme/bloodpact && $1 == release ]] || exit 1
 echo "$2" >> "$fixture/calls"
 case $2 in
     view) [[ ${fail:-} != view ]] || exit 1; echo "$tag" ;;
@@ -42,17 +44,17 @@ cp "$self" "$tmp/before"
 hash() { if [[ $(uname -s) == Darwin ]]; then shasum -a 256; else sha256sum; fi | cut -c1-64; }
 original=$(hash < "$self")
 package() {
-    printf '#!/bin/bash\necho executed >> "$fixture/ran"\necho "%s"\n' "$1" > "$tmp/vault-approval/vault-approval"
-    COPYFILE_DISABLE=1 tar -czf "$tmp/archive" -C "$tmp" vault-approval
+    printf '#!/bin/bash\necho executed >> "$fixture/ran"\necho "%s"\n' "$1" > "$tmp/bloodpact/bloodpact"
+    COPYFILE_DISABLE=1 tar -czf "$tmp/archive" -C "$tmp" bloodpact
     digest=$(hash < "$tmp/archive")
     export digest
 }
 update() {
-    bash -p pkg/app/update.sh "$1" "${role:-machine}" "$self" "$original" "${version:-0.9.0}" "${revision:-$commit}" https://github.com/codythatsme/vault-approval
+    bash -p -c "$(cat tools/targets.sh pkg/app/update.sh)" bloodpact "$1" "${role:-machine}" "$self" "$original" "${version:-0.9.0}" "${revision:-$commit}" https://github.com/codythatsme/bloodpact
 }
 unchanged() {
     cmp "$self" "$tmp/before"
-    [[ -z $(ls -A "$TMPDIR") && $(ls -A "$HOME/.local/bin") == vault-approval ]]
+    [[ -z $(ls -A "$TMPDIR") && $(ls -A "$HOME/.local/bin") == bloodpact ]]
 }
 refused() {
     if update install > "$tmp/output" 2>&1; then cat "$tmp/output"; exit 1; fi
@@ -60,15 +62,20 @@ refused() {
 }
 
 package "0.10.0 $commit"
+for path in /usr/bin/bloodpact /opt/homebrew/Cellar/bloodpact/0.9.0/bin/bloodpact; do
+    if self=$path update install > "$tmp/output" 2>&1; then exit 1; fi
+    grep -q 'package manager' "$tmp/output"
+    [[ ! -f $tmp/calls ]]
+done
 if [[ -n ${1:-} ]]; then
     tag=v999999999.0.0 "$1" update --check > "$tmp/cli"
     grep -Fq "This computer    $("$1" --version)" "$tmp/cli"
 fi
 update check > "$tmp/output"
-grep -q 'Mac host .*unavailable' "$tmp/output"
+grep -q 'Host .*unavailable' "$tmp/output"
 grep -q 'Update available' "$tmp/output"
 live="ready 0.8.0 $commit" update check > "$tmp/output"
-grep -q "Mac host .*ready 0.8.0 $commit" "$tmp/output"
+grep -q "Host .*ready 0.8.0 $commit" "$tmp/output"
 version=0.10.0 update install | grep -q 'up to date'
 version=0.11.0 refused
 version=0.0.0 refused
@@ -88,7 +95,7 @@ refused
 package "0.10.0 $commit"
 update install
 [[ $("$self" --version) == "0.10.0 $commit" ]]
-[[ -z $(ls -A "$TMPDIR") && $(ls -A "$HOME/.local/bin") == vault-approval ]]
+[[ -z $(ls -A "$TMPDIR") && $(ls -A "$HOME/.local/bin") == bloodpact ]]
 # On release runners, exercise the packaged executable's own self-location and replacement.
 if [[ -n ${1:-} && $("$1" --version) != "0.0.0 "* ]]; then
     cp "$1" "$self"

@@ -1,11 +1,11 @@
-namespace core
+namespace onepassword
 
 priv const VAULT: str = "vaultvaultvaultvaultvault1"
 priv const LOGIN: str = r#"{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Demo","category":"LOGIN","vault":{"id":"vaultvaultvaultvaultvault1","name":"Main"},"urls":[{"label":"website","href":"https://a.com/login?x=1"},{"href":"https://a.com"},{"href":"http://b.com:81/"},{"href":"not a site"}],
  "fields":[{"id":"username","type":"STRING","label":"username","value":"someone"},{"id":"password","type":"CONCEALED","label":"password","value":"made-up"},{"id":"TOTP_x","type":"OTP","label":"one-time password","value":"otpauth://seed","totp":"123456"},
  {"id":"notesPlain","type":"STRING","label":"notesPlain"},{"id":"x1","type":"CONCEALED","label":"Alarm PIN","value":"4321"},{"id":"x2","type":"CONCEALED","label":"É","value":"accent"}]}"#
 
-priv fn login(fields: str) -> Item fails { Failure } {
+priv fn login(fields: str) -> Item fails { core.Failure } {
     Item.read(std.bytes.of_str("{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\"title\":\"Demo\",\"category\":\"LOGIN\",\"vault\":{\"id\":\"$VAULT\"},\"fields\":$fields}"), VAULT, "Demo")?
 }
 priv fn username_of(fields: str) -> str {
@@ -17,18 +17,18 @@ priv fn username_of(fields: str) -> str {
 test "fields are found by id, then by label, and otp is the code" {
     let i = Item.read(std.bytes.of_str(LOGIN), VAULT, "Demo")?
     defer Item.close(move i)
-    for (name, want) in [("username", "someone"), ("password", "made-up"), ("otp", "123456"), ("x1", "4321"), ("alarm pin", "4321"), ("ALARM PIN", "4321"), ("é", "accent")] { assert i.has(name) && i.value(name)? == want }
+    for (name, want) in [("username", "someone"), ("password", "made-up"), ("otp", "123456"), ("x1", "4321"), ("alarm pin", "4321"), ("ALARM PIN", "4321"), ("é", "accent")] { assert (try i.metadata("Demo").index(name, false)) is .Ok(_) && i.value(name, false)? == want }
     // Neither what makes the codes nor a field that isn't there. The notes are there, but empty.
-    for name in ["TOTP_x", "one-time password", "nope", ""] { assert !i.has(name) && (try i.value(name)) is .Err(.NoField) }
-    assert i.has("notesPlain") && (try i.value("notesPlain")) is .Err(.NoField)
-    assert i.names() == ["username", "password", "otp", "Alarm PIN", "É"]
+    for name in ["TOTP_x", "one-time password", "nope", ""] { assert (try i.metadata("Demo").index(name, false)) is .Err(_) && (try i.value(name, false)) is .Err(.NoField) }
+    assert (try i.metadata("Demo").index("notesPlain", false)) is .Ok(_) && (try i.value("notesPlain", false)) is .Err(.NoField)
+    assert i.metadata("Demo").names() == ["username", "password", "otp", "Alarm PIN", "É"]
     assert i.username()? == "someone" && i.id == "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
 
 test "two fields with the same label are nobody's field" {
     let i = login(r#"[{"id":"a","type":"STRING","label":"PIN","value":"1"},{"id":"b","type":"STRING","label":"pin","value":"2"}]"#)?
     defer Item.close(move i)
-    assert !i.has("pin") && i.value("a")? == "1"
+    assert (try i.metadata("Demo").index("pin", false)) is .Err(.NoField) && i.value("a", false)? == "1"
 }
 
 test "the username is only ever the built-in one" {
@@ -43,12 +43,12 @@ test "a secret goes only to a saved site" {
     let i = Item.read(std.bytes.of_str(LOGIN), VAULT, "Demo")?
     defer Item.close(move i)
     assert [s.text() for s in i.sites] == ["https://a.com", "http://b.com:81"]
-    for (to, want) in [("https://a.com/other", "ok"), ("http://b.com:81", "ok"), ("http://a.com", "wrong_site"), ("https://a.com:444", "wrong_site"), ("https://x.a.com", "wrong_site"), ("http://b.com", "wrong_site")] {
-        let .Some(o) = Origin.read(to) else { assert false; return }
-        assert (match (try i.allow(o)) { .Ok(_) => "ok", .Err(f) => f.status() }) == want
+    for (to, want) in [("https://a.com/other", "ok"), ("http://b.com:81", "wrong_site"), ("http://a.com", "wrong_site"), ("https://a.com:444", "wrong_site"), ("https://x.a.com", "wrong_site"), ("http://b.com", "wrong_site")] {
+        let .Some(o) = core.Origin.read(to) else { assert false; return }
+        assert (match (try i.metadata("Demo").allow(o)) { .Ok(_) => "ok", .Err(f) => f.status() }) == want
         let none = login("[]")?
         defer Item.close(move none)
-        assert (try none.allow(o)) is .Err(.NoSite)
+        assert (try none.metadata("Demo").allow(o)) is .Err(.NoSite)
     }
     let key = login(r#"[{"id":"hostname","value":"api.example.org"}]"#)?
     defer Item.close(move key)
@@ -66,14 +66,16 @@ test "the answer must be about the item that was asked for" {
     assert refusal("{}", VAULT, "Demo") == "unexpected"
 }
 
-priv fn value_of(s: Secrets, name: str) -> str { if s.get(name) is .Some(v) { v.to_owned() } else { "none" } }
+priv fn value_of(s: core.Secrets, name: str) -> str { if s.get(name) is .Some(v) { v.to_owned() } else { "none" } }
 
 test "the values for a web request" {
     let i = Item.read(std.bytes.of_str(LOGIN), VAULT, "Demo")?
     defer Item.close(move i)
-    let s = i.secrets()
-    defer Secrets.close(move s)
-    for (name, want) in [("username", "someone"), ("password", "made-up"), ("otp", "123456"), ("basic", "c29tZW9uZTptYWRlLXVw"), ("credential", "none")] { assert value_of(s, name) == want }
+    let read = i.metadata("Demo").read_fields(["username", "password", "otp"], true)?
+    let r = i.reveal(read)?
+    defer core.Revealed.close(move r)
+    r.values.basic()?
+    for (name, want) in [("username", "someone"), ("password", "made-up"), ("otp", "123456"), ("basic", "c29tZW9uZTptYWRlLXVw"), ("credential", "none")] { assert value_of(r.values, name) == want }
 }
 
 priv const LIST: str = r#"[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Demo","category":"LOGIN","urls":[{"href":"https://a.com/reset?token=x"}]},{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Twin","category":"LOGIN"},{"id":"cccccccccccccccccccccccccc","title":"Twin","category":"LOGIN"},
@@ -81,20 +83,20 @@ priv const LIST: str = r#"[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Demo","ca
 
 test "a title must name exactly one item" {
     let all = listed(std.bytes.of_str(LIST))?
-    assert find(all, "Demo")? == "aaaaaaaaaaaaaaaaaaaaaaaaaa"
-    for t in ["Twin", "demo", "Odd", "nope"] { assert (try find(all, t)) is .Err(.Unknown) }
-    assert is_taken(all, "DEMO") && is_taken(all, "twin") && !is_taken(all, "Dem")
+    assert core.find(all, "Demo")? == "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    for t in ["Twin", "demo", "Odd", "nope"] { assert (try core.find(all, t)) is .Err(.Unknown) }
+    assert core.is_taken(all, "DEMO") && core.is_taken(all, "twin") && !core.is_taken(all, "Dem")
     assert listed("[]")?.is_empty()
     for bad in ["", "{}", "null", "[", "[1]", "[[]]", "[{}] x"] { assert (try listed(bad)) is .Err(.VaultError) && (try vaults(bad)) is .Err(.VaultError) }
 }
 
 test "the list shows titles, types and sites, and nothing else" {
-    let said = with_items(listed(std.bytes.of_str(LIST))?).to_str()?
-    assert said == r#"{"status":"listed","items":[{"title":"Demo","type":"LOGIN","sites":["https://a.com"]},{"title":"Twin","type":"LOGIN","sites":[]},{"title":"Twin","type":"LOGIN","sites":[]},{"title":"Odd","type":"API_CREDENTIAL","sites":[]}],"hidden":3}"#
+    let said = core.with_items(listed(std.bytes.of_str(LIST))?).to_str()?
+    assert said == r#"{"status":"listed","items":[{"title":"Demo","type":"LOGIN","sites":["https://a.com"]},{"title":"Twin","type":"LOGIN","sites":[]},{"title":"Twin","type":"LOGIN","sites":[]}],"hidden":4}"#
 }
 
 test "a new login, as the 1Password program wants it" {
-    let a = Action { kind: .Create, title: "New", username: "demo", password: "q\"\\", website: "https://example.org" }
+    let a = core.Login { title: "New", username: "demo", password: "q\"\\", website: "https://example.org" }
     assert new_item(a).to_str()? == r#"{"category":"LOGIN","title":"New","urls":[{"href":"https://example.org","primary":true}],"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"demo"},{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"password","value":"q\"\\"}]}"#
 }
 
@@ -103,4 +105,10 @@ test "which vaults a token opens" {
     assert all.len() == 2 && all[0].id == VAULT && all[0].title() == "Agents" && all[1].id == ""
     assert (Vault { id: VAULT, name: "a\u{1b}[2J" }).title() == VAULT
     assert is_id(VAULT) && !is_id("Vaultvaultvaultvaultvault1") && !is_id("vault") && !is_id("../ultvaultvaultvaultvault1")
+}
+
+test "what a token looks like" {
+    let x = std.text.repeat("x", 60)
+    assert is_token("ops_$x") && is_token("ops_${x}_.-9A") && is_token("ops_${std.text.repeat("x", 16000)}")
+    for bad in ["", "ops_", "ops_${x[1..]}", "opsx$x", "ops_$x ", "ops_$x\n", "ops_${std.text.repeat("x", 16001)}"] { assert !is_token(bad) }
 }

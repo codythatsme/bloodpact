@@ -22,17 +22,22 @@ pub fn is_paired(s: core.Settings) -> bool needs { std.sys.Fs } fails { core.Fai
     try { std.sys.Fs.exists("${s.state}/account.sealed")? } catch { std.sys.IoError { .. } => fail .Unavailable }
 }
 
-pub fn read_account(s: core.Settings) -> core.Account needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
+pub fn read_account(s: core.Settings) -> core.Account needs { std.sys.Fs, sodium.Raw, provider.Vault } fails { core.Failure } {
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
     let file: std.bytes.Bytes = std.sys.Fs.read_regular_bounded("${s.state}/account.sealed", FILE_MOST) catch { _ => fail .Unavailable }
-    core.Account.open(file, key)?
+    let a = core.Account.open(file, key)?
+    errdefer core.Account.close(move a)
+    let selected = provider.Vault.describe()
+    if selected.id != a.binding.provider_id || (try selected.auth(a.binding.method)) is .Err(_) { fail .Unavailable }
+    provider.Vault.open(a)?
+    a
 }
 
-pub fn save_account(s: core.Settings, vault: str, token: str) needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
+pub fn save_account(s: core.Settings, binding: core.Binding, credential: str) needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
-    let sealed = core.Account.seal(vault, token, key)?
+    let sealed = core.Account.seal(binding, credential, key)?
     try { staged("${s.state}/account.sealed", sealed)?.commit_durable(.Stable)? } catch { std.sys.IoError { .. } => fail .Unavailable }
 }
 
@@ -105,7 +110,7 @@ priv fn make_folders(state: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     set_mode(state, 0o711)?
     set_mode("$state/run", 0o711)?
     make_folder("$state/tmp", 0o700)?
-    make_folder("$state/op", 0o700)?
+    make_folder("$state/provider", 0o700)?
     // What a crash in the middle of a save leaves behind.
     for e in std.sys.Fs.list(state)? {
         if e.name.starts_with(".") && e.name.contains(".blood-tmp-") { std.sys.Fs.remove("$state/${e.name}")? }

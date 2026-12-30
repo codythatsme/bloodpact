@@ -1,8 +1,8 @@
 /// The phone's page. It is the same for every request: the script asks for the details and draws them.
 namespace host
 
-priv const HTML: str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Vault Approval</title><link rel="stylesheet" href="/app.css"></head>
-<body><main><p class="eyebrow" id="host">Vault Approval</p><h1 id="title">Checking…</h1><p id="check"></p><p id="lead"></p><dl id="facts"></dl><details id="more" hidden><summary>Full request</summary><pre id="raw"></pre></details></main>
+priv const HTML: str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Bloodpact</title><link rel="stylesheet" href="/app.css"></head>
+<body><main><p class="eyebrow" id="host">Bloodpact</p><h1 id="title">Checking…</h1><p id="check"></p><p id="lead"></p><dl id="facts"></dl><details id="more" hidden><summary>Full request</summary><pre id="raw"></pre></details></main>
 <footer><p id="cut"></p><label id="ask" hidden>Setup code<input id="code" maxlength="12" placeholder="ABCD-2345" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label><p id="note" role="status"></p><div id="actions"></div></footer><script src="/app.js"></script></body></html>"#
 
 priv const STYLE: str = r#":root{--bg:#f4f5f3;--card:#fff;--ink:#17201d;--soft:#5c6863;--line:#dfe4e0;--go:#0f6b55;--goink:#fff;--bad:#a4262c}
@@ -58,14 +58,13 @@ async function request(){
   const names={username:"username",password:"password",credential:"API key",otp:"one-time code",basic:"username and password"},list=f=>f.map(x=>names[x]||x).join(", ");
   $("host").textContent=o.host;
   // Never offer to sign what this page can't describe.
-  if(!type)return finish("Unknown request","Update Vault Approval on "+o.host+", then ask again.");
+  if(!type)return finish("Unknown request","Update Bloodpact on "+o.host+", then ask again.");
   // An agent can choose a title, so the type is always there to say what the request really is.
   const card=(...rows)=>facts([["Type",type],...rows]);
   if(o.kind==="use"){
     show(o.title);
     card(["From",m],["Goes to",o.site],["Sends",list(Object.keys(names).filter(f=>o.fills.includes(f)))],["Request",o.request]);
     $("raw").textContent=[...o.headers,"",o.body].join("\n").trim();$("more").hidden=!$("raw").textContent;
-    if(o.plain)warn.push("Connection not encrypted");
     if(o.cut)warn.push(o.cut===1?"Last character not shown":"Last "+o.cut.toLocaleString("en")+" characters not shown");
   }else if(o.kind==="give"){show(o.title);card(["Goes to",m],["Sends",list(o.fields)],["Agent's reason",o.purpose])}
   else if(o.kind==="create"){show(o.title);card(["From",m],["Website",o.site],["Username",o.username])}
@@ -74,6 +73,10 @@ async function request(){
     card(["Can see without asking","Login names and usernames"],["Can ask for","Any login in this vault"]);
     if(o.reused)warn.push("Name used before. Deny if you didn't just start this yourself.");
   }else{show("Approval test");card(["From",m])}
+  if(o.window){
+    const scope=o.kind==="give"?"the same fields from this login for any purpose":"web requests using this login anywhere on "+o.site;
+    $("lead").textContent="Approve once, or let "+m+" repeat without asking for "+o.minutes+" minutes. This covers "+scope+".";
+  }
   if(o.others.length)warn.push("Also requested by "+o.others.join(" and "));
   $("cut").textContent=warn.join("\n");
   const choices=[["Approve",true,()=>approve(o,o.once)]];
@@ -88,7 +91,7 @@ async function request(){
     busy(false);say("Not sent. Try again.",true);
   }]);
   buttons(choices);
-  const tick=()=>{const left=o.expires-Math.floor(Date.now()/1000);if(left<=0)return closed();document.title=left+"s left · Vault Approval"};
+  const tick=()=>{const left=o.expires-Math.floor(Date.now()/1000);if(left<=0)return closed();document.title=left+"s left · Bloodpact"};
   clock=setInterval(tick,1000);tick();
 }
 // What is waiting. It never asks for Face ID: that always means yes to the one request on the screen.
@@ -112,9 +115,9 @@ async function home(){
   }catch{drawn="";say("No connection. Retrying…",true)}
   setTimeout(home,3000);
 }
-const NOT_YOU="Not used by you? Run on the host: sudo vault-approval enroll --replace";
+const NOT_YOU="Not used by you? Run on the host: sudo bloodpact enroll --replace";
 function enroll(){
-  show("Set up this phone","No code? Run on the host: sudo vault-approval enroll");
+  show("Set up this phone","No code? Run on the host: sudo bloodpact enroll");
   $("ask").hidden=false;
   buttons([["Continue",true,async()=>{
     const t=$("code").value.toUpperCase().replace(/[^A-Z0-9]/g,""),code=t.slice(0,4)+"-"+t.slice(4);
@@ -128,15 +131,15 @@ function enroll(){
 }
 function register(code,o){
   $("host").textContent=o.host;$("ask").hidden=true;
-  show("Set up approvals","Save the passkey in "+keeper+", not 1Password.");
+  show("Set up approvals","Save the approval passkey in "+keeper+" to keep it separate from the vault.");
   buttons([["Set up",true,async()=>{
     busy(true);say("");
     try{
-      const c=await navigator.credentials.create({publicKey:{rp:{id:o.rp,name:"Vault Approval"},user:{id:bytes(o.user),name:o.host+" approvals",displayName:o.host+" approvals"},challenge:bytes(o.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],authenticatorSelection:{authenticatorAttachment:"platform",residentKey:"required",userVerification:"required"},attestation:"none",timeout:300000}});
+      const c=await navigator.credentials.create({publicKey:{rp:{id:o.rp,name:"Bloodpact"},user:{id:bytes(o.user),name:o.host+" approvals",displayName:o.host+" approvals"},challenge:bytes(o.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],authenticatorSelection:{authenticatorAttachment:"platform",residentKey:"required",userVerification:"required"},attestation:"none",timeout:300000}});
       const[ok,e]=await post("/api/enroll/"+code,{client:text(c.response.clientDataJSON),auth:text(c.response.getAuthenticatorData())});
       if(ok){finish("Phone added","Add the next page to your Home Screen.");return buttons([["Requests",true,()=>{location.href="/"}]])}
       if(e.error==="gone"){enroll();return say("Code expired or used. "+NOT_YOU,true)}
-      say(e.error==="manager"?"Saved in 1Password. Delete it there, then choose "+keeper+".":e.error==="full"?"Limit of 3 phones reached.":e.error==="unavailable"?"Not added. "+o.host+" can't read its passkeys.":"Passkey not verified. Try again.",true);
+      say(e.error==="manager"?"That password manager cannot hold the approval passkey. Delete it there, then choose "+keeper+".":e.error==="full"?"Limit of 3 phones reached.":e.error==="unavailable"?"Not added. "+o.host+" can't read its passkeys.":"Passkey not verified. Try again.",true);
     }catch(e){failed(e,"create the passkey")}
     busy(false);
   }]]);

@@ -75,5 +75,5 @@ pub fn removed_notice(name: str) -> Notice {
 
 /// Tells the owner that one more phone can approve. Whoever saw the setup code first could have been someone else.
 pub fn phone_notice(host: str) -> Notice {
-    Notice { event: "phone", title: "A phone was added on $host", message: "It can approve from now on. If you didn't add it, run this on $host: sudo vault-approval enroll --replace", path: "/" }
+    Notice { event: "phone", title: "A phone was added on $host", message: "It can approve from now on. If you didn't add it, run this on $host: sudo bloodpact enroll --replace", path: "/" }
 }

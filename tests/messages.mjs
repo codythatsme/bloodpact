@@ -62,7 +62,7 @@ const sign = (seed, ...parts) => crypto.sign(null, cat(...parts), ed25519(seed))
 const signed = (key, signature, ...parts) => crypto.verify(null, cat(...parts), crypto.createPublicKey({key: {kty: 'OKP', crv: 'Ed25519', x: b64u(key)}, format: 'jwk'}), signature);
 
 // ---- the messages. A host is {sign, seal}, its two secrets; a card is their two public keys, 64 bytes
-const QUESTION = 'vault-approval question 1\n', ANSWER = 'vault-approval answer 1\n', padded = t => { const b = Buffer.from(t); return cat(b, Buffer.alloc((256 - b.length % 256) % 256, ' ')); };
+const QUESTION = 'bloodpact question 1\n', ANSWER = 'bloodpact answer 1\n', padded = t => { const b = Buffer.from(t); return cat(b, Buffer.alloc((256 - b.length % 256) % 256, ' ')); };
 export const cardOf = host => cat(signPublic(host.sign), boxPublic(host.seal));
 
 /** A question from the machine with this seed. `inside`, `claimed` and `label` are only for making wrong ones. */
@@ -85,8 +85,8 @@ export function receive(stream, {id, reply}, card) {
 }
 
 // ---- joining
-const fingerprint = card => sha('vault-approval host 1\n', card).subarray(0, 16);
+const fingerprint = card => sha('bloodpact host 1\n', card).subarray(0, 16);
 export const codeOf = (secret, card) => '1' + b64u(cat(secret, fingerprint(card)));
 export function trust(code, card) { const b = Buffer.from(code.slice(1), 'base64url'); if (code.length !== 44 || code[0] !== '1' || !b.subarray(16).equals(fingerprint(card))) throw Error('not the host that made this code'); return b64u(b.subarray(0, 16)); }
 /** The eight characters: the first 40 bits of the hash, five at a time. */
-export const check = key => { const bits = BigInt('0x' + sha('vault-approval machine 1\n', key).subarray(0, 5).toString('hex')).toString(2).padStart(40, '0'); return bits.match(/.{5}/g).map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[parseInt(b, 2)]).join('').replace(/^..../, '$&-'); };
+export const check = key => { const bits = BigInt('0x' + sha('bloodpact machine 1\n', key).subarray(0, 5).toString('hex')).toString(2).padStart(40, '0'); return bits.match(/.{5}/g).map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[parseInt(b, 2)]).join('').replace(/^..../, '$&-'); };

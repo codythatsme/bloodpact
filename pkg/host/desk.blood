@@ -3,6 +3,10 @@
 namespace host
 
 pub shareable service Desk {
+    fn enter_vault() -> u64 fails { core.Failure }
+    fn leave_vault()
+    fn start_change() fails { core.Failure }
+    fn finish_change(committed: bool)
     fn machines() -> core.Machines
     fn set_machines(all: core.Machines)
     /// Whether a machine still is one.
@@ -59,6 +63,10 @@ priv fn new_board(name: str, machines: core.Machines, gap: u64) -> std.sync.Shar
 pub layer Desk.Memory(name: str, machines: core.Machines, gap: u64): Desk needs { native.Raw, sodium.Raw, std.sys.Clock } {
     let board: std.sync.Shared<std.sync.Mutex<core.Board>> = new_board(name, machines, gap)
 
+    fn enter_vault() -> u64 fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.enter_vault()? } }
+    fn leave_vault() { std.sync.Shared.with_mutex(board) { mut b => b.leave_vault() } }
+    fn start_change() fails { core.Failure } { std.sync.Shared.with_mutex(board) { mut b => b.start_change()? } }
+    fn finish_change(committed: bool) { std.sync.Shared.with_mutex(board) { mut b => b.finish_change(committed, native.ticks()) } }
     fn machines() -> core.Machines { std.sync.Shared.with_mutex(board) { mut b => b.machines() } }
     fn set_machines(all: core.Machines) { std.sync.Shared.with_mutex(board) { mut b => b.set_machines(all, native.ticks()) } }
     fn knows(machine: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.knows(machine) } }

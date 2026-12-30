@@ -44,7 +44,7 @@ pub fn Joined.read(file: [u8]) -> Joined needs { sodium.Raw } fails { Failure } 
         let address = c.field("address")?.as_str()?
         let name = c.field("name")?.as_str()?
         let keys = c.field("host")?
-        let code = named(c, "code")?
+        let code = match c.opt_field("code")? { .Some(v) => v.as_str()?, .None => "" }
         let .Some(site) = host_address(address) else { fail Failure.Unavailable }
         let .Some(sign) = key_bytes(keys.field("sign")?.as_str()?) else { fail Failure.Unavailable }
         let .Some(seal) = key_bytes(keys.field("seal")?.as_str()?) else { fail Failure.Unavailable }

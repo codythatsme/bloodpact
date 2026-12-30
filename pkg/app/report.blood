@@ -9,42 +9,52 @@ pub struct Refused { message: str }
 
 priv fn advice(status: str) -> str {
     match status {
-        "unavailable" => "The host can't use its own files. The owner can find out which one. On the host: sudo vault-approval host setup",
-        "unpaired" => "The host has no 1Password vault yet. The owner runs, on the host: sudo vault-approval host setup",
-        "vault_error" => "1Password didn't give the host what it asked for. Try again in a minute.",
+        "unavailable" => "The host can't use its own files. The owner can find out which one. On the host: sudo bloodpact host setup",
+        "unpaired" => "The host has no vault connection yet. The owner runs, on the host: sudo bloodpact host setup",
+        "vault_error" => "The vault provider did not answer as expected. Ask the owner to run bloodpact doctor --provider.",
         "notify_failed" => "The host couldn't send the notification, so nothing was released. The owner finds the reason in its log.",
-        "unexpected" => "The login changed in 1Password in the meantime, so nothing was released. Try again.",
+        "unexpected" => "The login or vault connection changed, so nothing was released. Try again.",
         "duplicate" => "The vault has a login with that title already, so nothing was saved.",
         "delivery_failed" => "The request to the site broke off. It may have arrived all the same, so check there before you try again.",
-        "invalid" => "The host didn't accept that. Check what you typed, and run: vault-approval status",
-        "wrong_site" => "That address isn't saved on this login in 1Password, so nothing was sent.",
-        "no_saved_website" => "This login has no website saved in 1Password, so there is nowhere it may be sent.",
+        "invalid" => "The host didn't accept that. Check what you typed, and run: bloodpact status",
+        "wrong_site" => "That address isn't saved on this login, so nothing was sent.",
+        "no_saved_website" => "This login has no website saved, so there is nowhere it may be sent.",
         "missing_field" => "This login doesn't have one of the fields you named.",
-        "unknown" => "No single login in the vault has exactly that title. Run: vault-approval list",
-        "no_passkey" => "No phone is set up yet. The owner runs, on the host: sudo vault-approval enroll",
+        "unknown" => "No single login in the vault has exactly that title. Run: bloodpact list",
+        "no_passkey" => "No phone is set up yet. The owner runs, on the host: sudo bloodpact enroll",
         "certificate_not_trusted" => "The site's certificate isn't trusted, so nothing was sent.",
-        "ambiguous_result" => "Check 1Password for the new entry before retrying. Its creation could not be confirmed.",
+        "ambiguous_result" => "Check your vault for the new entry before retrying. Its creation could not be confirmed.",
         "denied" => "The owner said no. Don't ask again for the same thing.",
         "expired" => "Nobody answered in 3 minutes.",
-        "cancelled" => "The 15 minutes ended before anything was released.",
+        "cancelled" => "The request or its approval is no longer active.",
         "rate_limited" => "Too many requests. Try again in 10 seconds, and if it says this again, in a few minutes.",
-        "used_up" => "This computer has used its share of what 1Password allows in a day. It gets it back bit by bit over the next 24 hours.",
+        "provider_limited" => "The password manager reported a rate limit. Pause requests and check usage with the owner before retrying.",
+        "unsupported" => "The connected provider does not support this operation.",
         "needs_root" => "Run it again with sudo.",
-        "busy" => "Another request is waiting for an answer.",
+        "busy" => "A request is pending or the vault is busy. Finish it before trying again.",
         "late" => "This computer and the host can't agree on the time. Check the clock of both.",
         "repeated" => "The host got this question twice and carried out only one, and that answer is lost.\nIf you were saving a login or sending something, check whether it happened before you try again.",
         "removed" => "The host has removed this computer, so it can't ask any more.",
-        "no_invite" => "The code is wrong, its 10 minutes are over, or another computer used it. Make a new one on the host: vault-approval invite NAME",
+        "no_invite" => "The code is wrong, its 10 minutes are over, or another computer used it. Make a new one on the host: bloodpact invite NAME",
         "bad_name" => "A name is ordinary text such as \"Linux box\": Latin letters, digits, spaces and a few signs, at most 30 characters.",
-        "name_taken" => "A computer with that name or one like it has joined already, or it is the host's own name.\nIf it's the same computer, first run: vault-approval remove NAME",
-        "too_many_machines" => "The host has as many computers as it can take. Remove one first: vault-approval remove NAME",
-        "too_many_phones" => "Three phones can approve already. To put a new one in their place, run: sudo vault-approval enroll --replace",
-        "no_such_machine" => "No computer has that name. Run: vault-approval machines",
+        "name_taken" => "A computer with that name or one like it has joined already, or it is the host's own name.\nIf it's the same computer, first run: bloodpact remove NAME",
+        "too_many_machines" => "The host has as many computers as it can take. Remove one first: bloodpact remove NAME",
+        "too_many_phones" => "Three phones can approve already. To put a new one in their place, run: sudo bloodpact enroll --replace",
+        "no_such_machine" => "No computer has that name. Run: bloodpact machines",
         _ => "",
     }
 }
 
 /// Prints the status, with what to do about it, and answers the exit status.
+/// Denying a test is useful feedback. Normal denials still tell an agent to stop.
+priv fn report_test(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if answer.status == "denied" {
+        std.sys.Stdio.eprintln("denied\nThe phone denied the test. No secret was requested. Wait at least 8 seconds before another prompt.")
+        return 1
+    }
+    report(answer)?
+}
+
 pub fn report(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let good = answer.status is "approved" | "created" | "paired" | "ready" | "revoked" | "sent"
     if good { std.sys.Stdio.write_out("${answer.status}\n")? } else { std.sys.Stdio.eprintln(answer.status) }
@@ -75,7 +85,7 @@ pub fn show(answer: Answer, words: Vec<str>) -> u8 needs { std.sys.Stdio } fails
     if answer.hidden > 0 {
         std.sys.Stdio.eprintln("Not shown because they can't be used here: ${answer.hidden} (documents, or titles with odd spacing or characters).")
     }
-    if out.is_empty() { 1 } else { 0 }
+    if out.is_empty() && !words.is_empty() { 1 } else { 0 }
 }
 
 /// `text` without the difference between capital and small letters.

@@ -7,7 +7,7 @@ priv fn trial() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("TRIAL"
 priv fn setup(dir: str) needs { std.sys.Host } fails { std.sys.IoError } {
     let file = File {
         root: dir.clone(), state: "$dir/state", service_uid: std.os.current_euid() ?? 0, root_uid: 0
-        op: "$dir/op", lifetime_ms: 180000, gap_ms: 0, pasteboard: "org.local.vault-approval.test.${std.sys.Process.pid()}", home: "$dir/home"
+        helper: "$dir/op", lifetime_ms: 180000, gap_ms: 0, pasteboard: "org.local.bloodpact.test.${std.sys.Process.pid()}", home: "$dir/home"
     }
     std.sys.Fs.make_dir_all("$dir/state/run")?
     std.sys.Fs.create_dir(file.home)?
@@ -78,7 +78,7 @@ priv fn denied(dir: str, listener: std.os.Fd, args: Vec<str>, input: str, want: 
 
 test "each command asks exactly its question" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -116,7 +116,7 @@ test "each command asks exactly its question" {
 
 test "a strange answer is refused and prints nothing" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -139,7 +139,7 @@ test "a strange answer is refused and prints nothing" {
 
 test "phone setup keeps asking with the code until it is used or expires" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -165,7 +165,7 @@ test "phone setup keeps asking with the code until it is used or expires" {
 
 test "create refuses control characters before asking the service" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
@@ -193,7 +193,7 @@ priv fn give(dir: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env, s
 priv fn blocked_pipe(signal: i32, script: str, code: u8)
     needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.sys.Nonzero, std.os.Errno }
 {
-    let t = std.r#test.TempDir.new_in("/tmp", "va")?
+    let t = std.r#test.TempDir.new_in("/tmp", "bp")?
     defer t.close()?
     let dir = t.path()
     setup(dir)?
@@ -235,7 +235,7 @@ test "give stops on HUP with a full pipe even when the child ignores HUP" {
 
 test "give copies both output streams and reports a changed environment variable" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         setup(dir)?
