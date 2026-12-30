@@ -89,6 +89,7 @@ test "the five notification recipes include the approval link and are accepted b
         defer t.close()?
         let dir = t.path()
         setup(dir)?
+        std.sys.write_text("$dir/wrapping.key", std.text.repeat("k", 32))?
         let docs = std.sys.Fs.read_text("docs/notifications.md")?
         let parts = std.text.split(docs, "```json\n")
         let n: u64 = 0
