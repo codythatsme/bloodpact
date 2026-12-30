@@ -26,6 +26,9 @@ pub struct Action {
     pub origin: Option<Origin> = .None
 }
 
+/// Every login we create must also be addressable by its full title.
+pub const TITLE_MOST: u64 = 100
+
 priv const METHODS: [str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 /// Headers that would change where a request goes or where it ends.
 priv const REFUSED: [str; 9] = ["host", "content-length", "connection", "transfer-encoding", "upgrade", "te", "trailer", "expect", "keep-alive"]
@@ -58,7 +61,7 @@ pub fn Action.read(from: Ask) -> Action fails { Failure } {
 priv fn new_login(from: Ask) -> Action fails { Failure } {
     let a = Action { kind: .Create, title: from.text("title").to_owned(), username: from.text("username").to_owned(), password: from.text("password").to_owned(), website: from.text("website").to_owned() }
     let t = a.title.len()
-    if t == 0 || t > 56 || !std.text.is_ascii_alnum(a.title.byte(0)) || !is_made_of(a.title, " _().@+-") || a.title.ends_with(" ") || a.title.contains("  ") { fail .Invalid }
+    if t == 0 || t > TITLE_MOST || !std.text.is_ascii_alnum(a.title.byte(0)) || !is_made_of(a.title, " _().@+-") || a.title.ends_with(" ") || a.title.contains("  ") { fail .Invalid }
     if a.username.is_empty() || a.username.len() > 96 || !is_made_of(a.username, "_+.@-") { fail .Invalid }
     if a.password.is_empty() || a.password.len() > 2048 || has_control(a.password) { fail .Invalid }
     if !is_website(a.website) { fail .Invalid }
@@ -85,7 +88,7 @@ priv fn is_website(s: str) -> bool {
 
 priv fn given(from: Ask) -> Action fails { Failure } {
     let a = Action { kind: .Give, title: from.text("title").to_owned(), purpose: from.text("purpose").to_owned(), fields: std.text.split(from.text("fields").to_owned(), "\n") }
-    if !plain(a.title, 100) || !plain(a.purpose, 300) || a.fields.len() > 6 { fail .Invalid }
+    if !plain(a.title, TITLE_MOST) || !plain(a.purpose, 300) || a.fields.len() > 6 { fail .Invalid }
     for i in 0..a.fields.len() {
         if !plain(a.fields[i], 60) { fail .Invalid }
         for j in 0..i { if a.fields[i] == a.fields[j] { fail .Invalid } }
@@ -95,7 +98,7 @@ priv fn given(from: Ask) -> Action fails { Failure } {
 
 priv fn used(from: Ask) -> Action fails { Failure } {
     let a = Action { kind: .Use, title: from.text("title").to_owned(), url: from.text("url").to_owned(), method: from.text("method").to_owned(), body: from.text("body").to_owned() }
-    if !plain(a.title, 100) || a.url.len() > 2048 || a.body.len() > 65536 || !is_url(a.url) { fail .Invalid }
+    if !plain(a.title, TITLE_MOST) || a.url.len() > 2048 || a.body.len() > 65536 || !is_url(a.url) { fail .Invalid }
     let known = false
     for m in METHODS { if m == a.method { known = true } }
     if !known { fail .Invalid }
