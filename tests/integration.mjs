@@ -253,13 +253,15 @@ await group('an unanswered request expires', {lifetime_ms: 2000}, async () => {
   const r = await client('test'); n++; assert.equal(r.code, 1); assert(r.err.includes('expired'), r.err);
 });
 
-await group('saving a new login still works', {}, async () => {
-  const p = clientWith('agent-made', 'create', '--title', 'New One', '--website', 'https://example.org', '--username', 'demo');
-  const id = await ring(++n), page = await look(id); assert(!J(page).includes('agent-made')); await post('/api/decide/' + id, me.sign(page.once)); const r = await p; assert.equal(r.code, 0, r.err);
-  const made = JSON.parse(read('items.json')).at(-1); assert.equal(made.title, 'New One'); assert.deepEqual(made.urls.map(u => u.href), ['https://example.org']);
+const recoveryTitle = 'Recovery ' + 'a'.repeat(53) + '7';
+await group('saving a new login by its full title', {}, async () => {
+  const title = recoveryTitle;
+  const p = clientWith('agent-made', 'create', '--title', title, '--website', 'https://example.org', '--username', 'demo');
+  const id = await ring(++n), page = await look(id); assert.equal(page.title, title); assert(!J(page).includes('agent-made')); await post('/api/decide/' + id, me.sign(page.once)); const r = await p; assert.equal(r.code, 0, r.err);
+  const made = JSON.parse(read('items.json')).at(-1); assert.equal(made.title, title); assert.deepEqual(made.urls.map(u => u.href), ['https://example.org']);
   assert.deepEqual(made.fields.map(f => [f.id, f.type, f.value]), [['username', 'STRING', 'demo'], ['password', 'CONCEALED', 'agent-made']]);
   // The same name again, in any case, is refused after approval.
-  assert.equal((await approve({action: 'create', title: 'NEW ONE', website: 'https://example.org', username: 'demo', password: 'agent-made'})).status, 'duplicate');
+  assert.equal((await approve({action: 'create', title: title.toUpperCase(), website: 'https://example.org', username: 'demo', password: 'agent-made'})).status, 'duplicate');
 });
 
 await group('list: titles, types and sites only, without opening an item or ringing the phone', {}, async () => {
@@ -477,7 +479,8 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   await page.tap('15 minutes'); await page.until('Approved'); page.close(); assert.equal((await p).out, '[hidden]');
   assert.equal((await client('give', '--title', 'Demo', '--for', 'more', '--', 'cat')).out, '[hidden]'); assert.equal(rings.length, n);
 
-  p = clientWith('agent-made\n', 'create', '--title', 'New One', '--website', 'https://example.org/in', '--username', 'demo'); const url = await next(); page = await visit(url); shows(page, 'New One', 'https://example.org/in', 'demo');
+  const title = 'W'.repeat(99) + '7';
+  p = clientWith('agent-made\n', 'create', '--title', title, '--website', 'https://example.org/in', '--username', 'demo'); const url = await next(); page = await visit(url); shows(page, title, 'New login', 'Mac mini', 'https://example.org/in', 'demo');
   await page.tap('Deny'); await page.until('Denied'); page.close(); r = await p; assert.equal(r.code, 1); assert(r.err.includes('denied'), r.err); assert.equal(JSON.parse(read('items.json')).length, items.length);
   page = await visit(url); shows(page, 'Already denied'); assert.deepEqual(page.buttons(), ['Requests']); page.close();
   // A no that comes too late says so. One that can't be sent can be tried again.
@@ -735,7 +738,7 @@ await group('no secret in the service log, notifications, page data, socket or c
   for (const want of ['list - names only', 'username - shown | Demo', 'revoke - all windows ended', 'enroll - opened', 'test TAG waiting', 'test TAG approved', 'enroll - a phone was added, and 1 can approve now', 'test TAG notify_failed', `notify - 127.0.0.1:${bellPort} answered 500`,
     `use TAG waiting | ${demo}`, `use TAG sent 200 | ${demo}`, `use TAG denied | ${demo}`, `use TAG expired | ${demo}`, `use TAG cancelled | ${demo}`, `use TAG sent 302 | Demo | POST ${site}/away`, `use TAG certificate_not_trusted | Demo | POST https://127.0.0.1:${noPinPort}/login`,
     `window TAG 15 minutes | Weather Key | GET ${site}/v1/items`, `use window sent 200 | Weather Key | GET ${site}/v1/report`, `give TAG waiting | Demo | password | sign in to the demo ${node}`, `give TAG released | Demo | username, password | test ${node}`, `give window released | Demo | username, password | again ${node}`,
-    `give TAG denied | Demo | otp | another field ${node}`, 'create TAG waiting | New One | https://example.org', 'create TAG created | New One | https://example.org', 'create TAG duplicate | NEW ONE | https://example.org'])
+    `give TAG denied | Demo | otp | another field ${node}`, `create TAG waiting | ${recoveryTitle} | https://example.org`, `create TAG created | ${recoveryTitle} | https://example.org`, `create TAG duplicate | ${recoveryTitle.toUpperCase()} | https://example.org`])
     assert(lines.some(l => { const s = l.slice(21).replace(/^([a-z]+) [A-F0-9]{6} /, '$1 TAG '); return want.endsWith(node) ? s.startsWith(want) : s === want; }), `no line of the log reads like "${want}"`);
   return note;
 });

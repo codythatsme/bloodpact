@@ -65,7 +65,7 @@ priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.
         }
         "username" => {
             let title = ask.text("title")
-            if ask.len() != 2 || !core.plain(title, 100) { fail .Invalid }
+            if ask.len() != 2 || !core.plain(title, core.TITLE_MOST) { fail .Invalid }
             if !is_paired(s)? { fail .Unpaired }
             Desk.count(me.key, .Username)?
             let r = username(caller, s, title) catch { f => {
