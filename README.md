@@ -1,4 +1,4 @@
-# Bloodpact
+# ![Bloodpact](docs/images/pinky-promise.png)
 
 Let an agent use a password with your approval. The agent names a login and a destination. You check the request on your iPhone, then approve with Face ID or Touch ID, or deny it.
 
