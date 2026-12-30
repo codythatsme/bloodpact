@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bloodpact Secrets"
+  short_description: "Use vault secrets with approval on the phone, without reading them"
+  default_prompt: "Use $bloodpact-secrets to sign in without reading the password."

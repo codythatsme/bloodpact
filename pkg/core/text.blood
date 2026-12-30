@@ -42,13 +42,13 @@ priv fn within(edges: [u32], c: u32) -> bool {
 }
 
 /// Whether every byte of `s` is an ASCII letter, a digit or one of `extra`.
-priv fn is_made_of(s: [u8], extra: str) -> bool {
+pub fn is_made_of(s: [u8], extra: str) -> bool {
     for c in s { if !std.text.is_ascii_alnum(c) && !has_byte(extra, c) { return false } }
     true
 }
 
 /// The same with lower-case letters only.
-priv fn is_low(s: [u8], extra: str) -> bool {
+pub fn is_low(s: [u8], extra: str) -> bool {
     for c in s { if !is_low_alnum(c) && !has_byte(extra, c) { return false } }
     true
 }

@@ -1,9 +1,9 @@
 /// How a machine asks its host: a sealed question and its answer, over HTTPS. What is in them is `core.wire`'s.
 namespace app
 
-priv const NOT_JOINED: str = "This computer hasn't joined a host yet. On the host, run: vault-approval invite NAME\nThen run here what it prints."
+priv const NOT_JOINED: str = "This computer hasn't joined a host yet. On the host, run: bloodpact invite NAME\nThen run here what it prints."
 /// This answer isn't signed, so it may not come from the host.
-priv const NOT_KNOWN: str = "The answer was that the host doesn't know this computer. Check that on the host with: vault-approval machines\nIf it isn't there, it was removed, or the host was set up again. To join again, run here: vault-approval leave\nThen on the host: vault-approval invite NAME"
+priv const NOT_KNOWN: str = "The answer was that the host doesn't know this computer. Check that on the host with: bloodpact machines\nIf it isn't there, it was removed, or the host was set up again. To join again, run here: bloodpact leave\nThen on the host: bloodpact invite NAME"
 priv const BROKE_OFF: str = "The connection to the host broke before the answer came."
 priv const CANCELLED: str = "Cancelled."
 
@@ -69,17 +69,26 @@ priv fn call(site: core.Origin, r: native.curl.Request) -> native.curl.Response 
     match move got { .Ok(answer) => move answer, .Err(e) => fail Refused { message: trouble(site, e) } }
 }
 
+priv const NEED_HTTPS: str = "Install curl with TLS-enabled libcurl 7.64.0 or newer, then try again."
+priv const NEED_PINS: str = "Certificate pins require TLS-enabled libcurl 7.80.0 or newer. Update libcurl before applying these settings."
+
+priv fn require_https(pins: bool) needs { native.curl.Raw } fails { Refused } {
+    if native.curl.library_issue(pins) is .Some(_) {
+        fail Refused { message: if pins { NEED_PINS } else { NEED_HTTPS } }
+    }
+}
+
 /// Why there is no answer, and what to do about it.
 priv fn trouble(site: core.Origin, e: native.curl.Failed) -> str {
     let where = site.text()
     match e.why {
-        .NoLibcurl | .OldLibcurl => "This computer has no libcurl, or a very old one, and Vault Approval needs it to reach the host. Install curl, then try again.",
+        .NoLibcurl | .OldLibcurl => NEED_HTTPS,
         .NotTrusted | .NoTls => "Something answered at $where but couldn't prove that it belongs there, so nothing was sent.\nCheck this computer's date and time, and the network it is on.\n(${e.detail})",
         .TooLarge => stranger(site).message,
         _ => if e.sent {
             "$BROKE_OFF\nIf you were saving a login or sending something, check whether it happened before you try again."
         } else {
-            "Can't reach the host at $where, so nothing was asked for.\nCheck that the host is on, and that this computer is on the same network, such as Tailscale.\n(${e.detail})"
+            "Can't reach the host at $where, so nothing was asked for.\nCheck that the host is running and this computer can reach its HTTPS address.\n(${e.detail})"
         },
     }
 }
@@ -87,10 +96,9 @@ priv fn trouble(site: core.Origin, e: native.curl.Failed) -> str {
 priv fn check_code(site: core.Origin, code: u64) fails { Refused } {
     match code {
         200 => (),
-        // The host's program before there were machines answers this too.
-        404 => fail Refused { message: "There's no host for other computers at ${site.text()}.\nIf the address is right, update Vault Approval on the host." },
+        404 => fail Refused { message: "There's no Bloodpact host at ${site.text()}.\nCheck the address and the proxy's forwarding rule." },
         413 => fail Refused { message: "That's more than the host takes at once, so nothing was asked for." },
-        500 | 502 | 503 | 504 => fail Refused { message: "The computer at ${site.text()} is on, but Vault Approval isn't working there.\nOn the host, run: vault-approval status" },
+        500 | 502 | 503 | 504 => fail Refused { message: "The computer at ${site.text()} is on, but Bloodpact isn't working there.\nOn the host, run: bloodpact status" },
         _ => fail stranger(site),
     }
 }

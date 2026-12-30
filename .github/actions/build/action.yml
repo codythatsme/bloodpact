@@ -1,18 +1,22 @@
 name: Build
-description: Get exactly the Blood that is pinned, then check, build and test everything
+description: Verify the pinned native Blood toolchain and test the exact target we ship
 runs:
   using: composite
   steps:
-    - shell: bash
-      env:
-        VERSION: 0.0.22
-        SHA: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24.24.0
+        package-manager-cache: false
+    - name: Install Linux build prerequisites
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y clang libcurl4t64 rpm binutils
+    - name: Install pinned toolchain
+      shell: bash
       run: |
-        curl -fsSL --proto =https -o blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
-        echo "$SHA  blood.tar.gz" | shasum -a 256 -c -
-        mkdir -p ~/.blood/toolchains/v$VERSION ~/.blood/bin
-        tar -xzf blood.tar.gz -C ~/.blood/toolchains/v$VERSION
-        rm blood.tar.gz
-        ln -s ../toolchains/v$VERSION/blood ../toolchains/v$VERSION/blood-dev ~/.blood/bin/
+        bash tools/toolchain.sh "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
     - shell: bash
-      run: ./build.sh
+      run: |
+        ./build.sh
+        git diff --exit-code

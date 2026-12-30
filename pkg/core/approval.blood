@@ -14,8 +14,10 @@ pub struct Challenge {
     pub action: Action
     /// Who asks. For a join, the machine that wants in.
     pub machine: Machine
-    /// 1Password's id of the login, if it is about one that is there already.
+    /// A structured connection and item reference. Never sent to the phone in clear text.
     pub item: str
+    pub mapping: str = ""
+    pub generation: u64 = 0
 }
 
 /// `now` is the clock that counts sleep and `wall` is seconds since 1970.
@@ -44,6 +46,7 @@ pub fn Challenge.digest(c: Challenge, minutes: u64) -> Vec<u8> needs { sodium.Ra
     w.field_str("key", c.machine.key)
     w.field_str("kind", a.kind.text())
     w.field_str("item", c.item)
+    w.field_str("mapping", c.mapping)
     w.field_str("title", a.title)
     w.field_str("url", a.url)
     w.field_str("method", a.method)
@@ -136,7 +139,6 @@ pub fn Challenge.page(c: Challenge, site: str, keys: Vec<Passkey>, around: Aroun
             w.begin_array()
             for h in a.headers { w.str("${h.name}: ${h.value}") }
             w.end_array()
-            w.field_bool("plain", if a.origin is .Some(o) { !o.secure } else { true })
         }
     }
     w.end_object()

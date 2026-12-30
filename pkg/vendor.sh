@@ -14,7 +14,8 @@ WYCHEPROOF=cb2308fa39a7451e03405ef4796d62dc9924d82d
 WYCHEPROOF_SHA=3ed3b67610083bc895eec0468fbf1cebfa12e7a2aa7607f0921187c30ebf8261
 COPIES=9a5a14e05ae3971d6ee330feab867d106e4c7c31f97e2afd5ec748a14e3a3125
 
-copies() { find sodium/vendor p256/vendor sodium/vectors p256/vectors -type f ! -name .DS_Store | sort | tr '\n' '\0' | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1; }
+if command -v sha256sum >/dev/null; then sha=sha256sum; else sha="shasum -a 256"; fi
+copies() { find sodium/vendor p256/vendor sodium/vectors p256/vectors -type f ! -name .DS_Store | sort | tr '\n' '\0' | xargs -0 $sha | $sha | cut -d' ' -f1; }
 check() {
     [ "$(copies)" = "$COPIES" ] || { echo "The files in vendor/ or vectors/ aren't the pinned ones: $(copies)" >&2; exit 1; }
 }
@@ -23,7 +24,7 @@ if [ "${1:-}" = check ]; then check; exit 0; fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 get() { # NAME SHA URL
     curl -fsSL --proto =https -o "$tmp/$1.tar.gz" "$3"
-    echo "$2  $tmp/$1.tar.gz" | shasum -a 256 -c - >/dev/null || { echo "$1: the download has the wrong hash" >&2; exit 1; }
+    echo "$2  $tmp/$1.tar.gz" | $sha -c - >/dev/null || { echo "$1: the download has the wrong hash" >&2; exit 1; }
     mkdir "$tmp/$1"; tar -xzf "$tmp/$1.tar.gz" -C "$tmp/$1" --strip-components 1
 }
 get sodium "$SODIUM_SHA" "https://download.libsodium.org/libsodium/releases/libsodium-$SODIUM.tar.gz"

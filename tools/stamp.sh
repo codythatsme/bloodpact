@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh restores the development defaults on exit. Both targets use this file.
+# build.sh restores the development defaults on exit. All targets use this file.
 set -euo pipefail
 revision=$(git rev-parse HEAD)
 if [[ -n "${RELEASE_TAG:-}" ]]; then

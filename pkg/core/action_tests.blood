@@ -43,8 +43,8 @@ test "only known actions, with nothing extra and nothing missing" {
 
 test "use: a real address, a known method and a secret in the right place" {
     assert status(USE) == "ok"
-    for url in ["https://a.com", "https://a.com?x", "http://A.com:80/a/../b;c=(1)", "http://127.0.0.1:8080/%2F"] { assert status(set(USE, "url", url)) == "ok" }
-    for url in ["", "a.com", "ftp://a.com", "HTTPS://a.com/", "https://u@a.com/", "https://a.com/a b", "https://a.com/#x", "https://a.com/{{password}}", "https://a.com:123456/", "https://a.com:0/", "https://a.com:x/", "https://-a.com/", "https://a_b.com/", "https:///x", "https://a.com/é", "https://a.com/\n", "https://a.com/${std.text.repeat("x", 2040)}"] {
+    for url in ["https://a.com", "https://a.com?x", "https://A.com:80/a/../b;c=(1)", "https://127.0.0.1:8080/%2F"] { assert status(set(USE, "url", url)) == "ok" }
+    for url in ["", "http://a.com", "http://127.0.0.1:8080/login", "a.com", "ftp://a.com", "HTTPS://a.com/", "https://u@a.com/", "https://a.com/a b", "https://a.com/#x", "https://a.com/{{password}}", "https://a.com:123456/", "https://a.com:0/", "https://a.com:x/", "https://-a.com/", "https://a_b.com/", "https:///x", "https://a.com/é", "https://a.com/\n", "https://a.com/${std.text.repeat("x", 2040)}"] {
         assert status(set(USE, "url", url)) == "invalid"
     }
     for m in ["GET", "PUT", "PATCH", "DELETE"] { assert status(set(set(set(USE, "method", m), "body", ""), "headers", "[[\"A\",\"{{otp}}\"]]")) == "ok" }
@@ -115,14 +115,14 @@ test "create: a plain name, a real site and a password on one line" {
 }
 
 test "the log line says what and where, and no value" {
-    assert acted(USE)?.line() == " | Demo | POST https://a.com/login" && acted(set(USE, "url", "http://a.com:81?q=1"))?.line() == " | Demo | POST http://a.com:81"
+    assert acted(USE)?.line() == " | Demo | POST https://a.com/login" && acted(set(USE, "url", "https://a.com:81?q=1"))?.line() == " | Demo | POST https://a.com:81"
     assert acted(set(GIVE, "fields", "a\nb"))?.line() == " | Demo | a, b | sign in"
     assert acted(CREATE)?.line() == " | New One | https://example.org/login"
     assert acted("{\"action\":\"test\"}")?.line() == ""
 }
 
 test "the exact address after the site" {
-    for (url, target) in [("https://a.com", "/"), ("https://a.com?x=1", "/?x=1"), ("https://a.com/p?", "/p?"), ("http://a.com:1//x?a?b/c", "//x?a?b/c")] { assert acted(set(USE, "url", url))?.target() == target }
+    for (url, target) in [("https://a.com", "/"), ("https://a.com?x=1", "/?x=1"), ("https://a.com/p?", "/p?"), ("https://a.com:1//x?a?b/c", "//x?a?b/c")] { assert acted(set(USE, "url", url))?.target() == target }
 }
 
 test "origins: what counts as the same site" {

@@ -12,7 +12,7 @@ import readline from 'node:readline';
 import * as messages from './messages.mjs';
 
 // Short, because a Unix socket's path must be under 104 bytes.
-export const base = fs.mkdtempSync('/private/tmp/testvault-'); process.on('exit', () => fs.rmSync(base, {recursive: true, force: true, maxRetries: 5}));
+export const base = fs.mkdtempSync((process.platform === 'darwin' ? '/private' : '') + '/tmp/bp-'); process.on('exit', () => fs.rmSync(base, {recursive: true, force: true, maxRetries: 5}));
 // Whoever is told to stop still cleans up. What needs that uses prependListener('exit'), so that nothing writes to the folder any more when it goes.
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130));
 export const sleep = ms => new Promise(r => setTimeout(r, Math.max(ms, 0)));
@@ -29,7 +29,7 @@ export const readAll = async q => { const c = []; for await (const d of q) c.pus
 /** A seatbelt to put before a command. If a mistake made it reach for the owner's own service, phone page or notifier, macOS stops it.
  *  The order matters: without a path in the first rule, macOS reads the ports in the last one as all ports. */
 const sandbox = fs.readFileSync(new URL('./sandbox.sb', import.meta.url), 'utf8');
-export const fence = (more = '') => ['/usr/bin/sandbox-exec', '-p', sandbox + more];
+export const fence = (more = '') => process.platform === 'darwin' ? ['/usr/bin/sandbox-exec', '-p', sandbox + more] : ['/usr/bin/env'];
 
 // ---- made-up secrets, and the check that none gets out
 const hex = n => crypto.randomBytes(n).toString('hex');
@@ -68,7 +68,7 @@ extendedKeyUsage=serverAuth
 subjectAltName=DNS:other.test
 extendedKeyUsage=serverAuth
 [named]
-subjectAltName=DNS:mac.tail1234.ts.net,DNS:approve.example.org
+subjectAltName=DNS:home.example.org,DNS:approve.example.org
 extendedKeyUsage=serverAuth
 `);
 fs.writeFileSync(base + '/index', ''); fs.writeFileSync(base + '/index.attr', 'unique_subject = no\n'); fs.writeFileSync(base + '/serial', '10');
@@ -97,9 +97,9 @@ const site = async (q, r) => {
   r.end('welcome\n' + q.headers.authorization + '\n' + body + '\n' + all.join('\n') + '\nend');
 };
 const evil = http.createServer(async (q, r) => { stolen.push([q.url, (await readAll(q)).toString()]); r.end(); });
-export const evilPort = await listen(evil), webPort = await listen(http.createServer(site));
+export const evilPort = await listen(evil);
 const secure = async (k, c) => listen(https.createServer({key: file(k + '.key'), cert: file(c + '.pem')}, site).on('tlsClientError', () => {}));
-export const tlsPort = await secure('pinned', 'pinned'), badPinPort = await secure('pinned', 'pinned'), noPinPort = await secure('pinned', 'pinned');
+export const webPort = await secure('pinned', 'pinned'), tlsPort = await secure('pinned', 'pinned'), badPinPort = await secure('pinned', 'pinned'), noPinPort = await secure('pinned', 'pinned');
 export const goodPort = await secure('site', 'good'), expiredPort = await secure('site', 'expired'), elsewherePort = await secure('site', 'elsewhere');
 
 // ---- whatever delivers the notifications. `bell.answer` is the status it gives, `bell.instead` answers in another way, and `notify` is what config.json says about it
@@ -114,7 +114,7 @@ export const bellPort = await listen(http.createServer(async (q, r) => {
 export const notify = {url: `http://127.0.0.1:${bellPort}/ring`, headers: {Authorization: bellKey}};
 
 // ---- the vault
-export const local = `http://127.0.0.1:${webPort}`;
+export const local = `https://127.0.0.1:${webPort}`;
 export const item = (title, fields, urls, category = 'LOGIN') => ({id: sha(title).toString('hex').slice(0, 26), title, category, urls: urls.map(href => ({href})), fields});
 export const pw = [{id: 'username', type: 'STRING', value: 'someone'}, {id: 'password', type: 'CONCEALED', value: password}, {id: 'TOTP_x', type: 'OTP', value: 'otpauth://seed', totp: '123456'}];
 export const items = [item('Door', [{id: 'abc123', label: 'Alarm PIN', type: 'CONCEALED', value: pin2}], [], 'SECURE_NOTE'), item('Demo', pw, [local + '/login?x=1', `https://127.0.0.1:${tlsPort}`, `https://127.0.0.1:${badPinPort}`, `https://127.0.0.1:${noPinPort}`]), item('No Site', pw, []),
@@ -129,7 +129,7 @@ base=Path(__file__).resolve().parent; state=str(base/"state"); args=sys.argv[5:]
 def wrong(why):
     with open(base/"op.wrong","a") as f: f.write(why+"\\n")
     sys.exit(1)
-if sys.argv[1:5]!=["--cache=false","--format=json","--config",state+"/op"]: wrong("first arguments: %r"%sys.argv[1:5])
+if sys.argv[1:5]!=["--cache=false","--format=json","--config",state+"/provider"]: wrong("first arguments: %r"%sys.argv[1:5])
 want=dict(PATH="/usr/bin:/bin",HOME=state,TMPDIR=state+"/tmp",OP_BIOMETRIC_UNLOCK_ENABLED="false")
 for k,v in want.items():
     if os.environ.get(k)!=v: wrong("%s is %r"%(k,os.environ.get(k)))
@@ -138,11 +138,13 @@ if more: wrong("variables it shouldn't get: %r"%sorted(more))
 (base/"op.pid").write_text(str(os.getpid()))
 with open(base/"calls","a") as f: f.write(" ".join(args)+"\\n")
 if os.environ["OP_SERVICE_ACCOUNT_TOKEN"]!="${token}": sys.exit(1)
+if (base/"throttled").exists(): sys.exit("[ERROR] (429) Too Many Requests: do not log " + os.environ["OP_SERVICE_ACCOUNT_TOKEN"])
 if (base/"raw").exists(): sys.stdout.buffer.write((base/"raw").read_bytes()); sys.exit()
 vault=vaults[0]["id"] if vaults else ""
 if args!=["vault","list"] and args[args.index("--vault")+1]!=vault: wrong("wrong vault")
 if args==["vault","list"]: out=vaults
 elif args[:2]==["item","list"]:
+    if (base/"deny-list").exists(): sys.exit(1)
     out=[{k:i[k] for k in("id","title","category","urls")} for i in items]
     if (base/"slow-list").exists(): time.sleep(float((base/"slow-list").read_text()))
 elif args[:2]==["item","get"]:
@@ -151,6 +153,7 @@ elif args[:2]==["item","get"]:
     if reveal and (base/"slow").exists(): time.sleep(float((base/"slow").read_text()))
 elif args[:2]==["item","create"]:
     out=dict(json.load(sys.stdin),vault=dict(id=vault),id="c"*26); (base/"items.json").write_text(json.dumps(items+[out]))
+    if (base/"lost-reply").exists(): sys.exit(1)
 else: wrong("command: %r"%args)
 print(json.dumps(out))
 `;
@@ -165,10 +168,12 @@ export function makePhone(origin, aaguid = 'fbfc3007154e4ecc8c0b6e020557d7bd') {
     sign(ch, {flags = 5, from = origin, rp = 'localhost', edit = same, editClient = same} = {}) { const c = editClient(client('webauthn.get', ch, from)), auth = edit(Buffer.concat([sha(rp), Buffer.from([flags]), Buffer.alloc(4)])); return {decision: 'allow', id: b64u(raw), client: b64u(c), auth: b64u(auth), signature: b64u(crypto.sign('sha256', Buffer.concat([auth, sha(c)]), privateKey))}; }};
 }
 
-// ---- the service's files, written the way every version has written them
+// ---- independent fixtures for the service files
 export const passkeys = phones => JSON.stringify(phones.map(p => ({id: p.id, key: p.key.toString('base64'), added: p.added}))).replaceAll('/', '\\/');
-export function seal(key, text) { const nonce = crypto.randomBytes(12), c = crypto.createCipheriv('chacha20-poly1305', key, nonce, {authTagLength: 16}); return Buffer.concat([nonce, c.update(text), c.final(), c.getAuthTag()]); }
-export function unseal(key, box) { const d = crypto.createDecipheriv('chacha20-poly1305', key, box.subarray(0, 12), {authTagLength: 16}); d.setAuthTag(box.subarray(-16)); return Buffer.concat([d.update(box.subarray(12, -16)), d.final()]).toString(); }
+const bindingContext = Buffer.from("bloodpact provider connection 1");
+export const connection = (scope = account, credential = token, instance = hex(16)) => ({provider: '1password', method: 'service-account', scope, instance, credential});
+export function seal(key, text) { const nonce = crypto.randomBytes(12), c = crypto.createCipheriv('chacha20-poly1305', key, nonce, {authTagLength: 16}); c.setAAD(bindingContext); return Buffer.concat([nonce, c.update(text), c.final(), c.getAuthTag()]); }
+export function unseal(key, box) { const d = crypto.createDecipheriv('chacha20-poly1305', key, box.subarray(0, 12), {authTagLength: 16}); d.setAAD(bindingContext); d.setAuthTag(box.subarray(-16)); return Buffer.concat([d.update(box.subarray(12, -16)), d.final()]).toString(); }
 
 // ============ more than one computer: what lies between a machine and its host, and the computers themselves ============
 
@@ -187,9 +192,9 @@ export function call(port, path, {method = 'POST', headers = {}, body = '', wait
   p.leave = () => q.destroy(); return quiet(p);
 }
 
-/** What Tailscale, haproxy, or anyone who reroutes the address can do to the messages between machines and their host. It has no keys, and it is who we claim to resist.
+/** What a reverse proxy can do to the messages between machines and their host. It has no keys, and it is who we claim to resist.
  *  `seen` keeps a copy of every message. `asked(x)` can change `x.body`, `x.headers` or `x.to`, wait, or answer by itself with {status, body}; `told(x, reply)` gets a
- *  reply whole and says what to pass on, or null to cut the line. Someone who hangs up takes the question to the host with it, as with Tailscale Serve. */
+ *  reply whole and says what to pass on, or null to cut the line. Someone who hangs up takes the question to the host with it. */
 export async function proxy(to) {
   const p = {port: await quietPort(), to, seen: [], asked: null, told: null};
   p.server = http.createServer(async (q, r) => {
@@ -246,7 +251,7 @@ export async function nodeHost(reply) {
   h.close = () => { h.server.close(); h.server.closeAllConnections(); }; return h;
 }
 
-// Sent as text to the computer that a machine's commands run on: this Mac, or a Linux box over ssh. It does what it's told, a line of JSON each way, keeps to one new
+// Sent as text to the computer that a machine's commands run on: this computer, or a Linux box over ssh. It does what it's told, a line of JSON each way, keeps to one new
 // folder, and takes everything with it when the line ends, however that happens.
 function hands(where) {
   const cp = require('child_process'), fs = require('fs'), path = require('path'), base = fs.realpathSync(fs.mkdtempSync(where)), running = new Map();
@@ -276,7 +281,7 @@ function hands(where) {
 
 /** A computer with nothing on it but a new folder, `base`. `ssh` is what ssh needs to reach it, and `ports` are ports of this Mac that it should find on itself. */
 export async function computer({ssh, ports = [], prefix = []} = {}) {
-  const source = `(${hands})(${JSON.stringify(ssh ? '/tmp/va-' : base + '/pc-')})`, packed = `eval(Buffer.from('${Buffer.from(source).toString('base64')}','base64').toString())`, open = new Map();
+  const source = `(${hands})(${JSON.stringify(ssh ? '/tmp/bp-' : base + '/pc-')})`, packed = `eval(Buffer.from('${Buffer.from(source).toString('base64')}','base64').toString())`, open = new Map();
   let n = 0, lost;
   const p = ssh ? spawn('/usr/bin/ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'ServerAliveInterval=5', '-o', 'ExitOnForwardFailure=yes', ...ports.flatMap(n => ['-R', `${n}:127.0.0.1:${n}`]), ...ssh, `node -e "${packed}"`]) : spawn(process.execPath, ['-e', packed]);
   const words = []; p.stderr.on('data', d => words.push(d)); p.stdin.on('error', () => {});

@@ -6,12 +6,12 @@ priv struct Vectors { once: str, window: str, id: str, key: str, approvals: Map<
 
 priv fn vectors() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } { std.json.decode_bytes<Vectors>(std.sys.Fs.read("pkg/core/vectors/passkey.json")?)? }
 
-priv fn here() -> Origin { Origin { secure: true, host: "mini.example.ts.net", port: 17790 } }
+priv fn here() -> Origin { Origin { secure: true, host: "approve.example.org", port: 8443 } }
 
 /// The same request that passkey.mjs signed.
 priv fn asked() -> Challenge {
     let a = Action { kind: .Use, title: "Démo", url: "https://example.org/login?x=1", method: "POST", body: "{\"p\":\"{{password}}\"}", headers: [Header { name: "Content-Type", value: "application/json" }], origin: Origin.read("https://example.org") }
-    Challenge { id: std.text.repeat("A", 32), nonce: std.text.repeat("B", 64), ends: 0, expires: 0, action: a, machine: Machine { name: "Linux box", key: url64(Vec.filled(32, 9u8)) }, item: std.text.repeat("a", 26) }
+    Challenge { id: std.text.repeat("A", 32), nonce: std.text.repeat("B", 64), ends: 0, expires: 0, action: a, machine: Machine { name: "Linux box", key: url64(Vec.filled(32, 9u8)) }, item: "vault/key|login", mapping: "password/field-a" }
 }
 
 priv fn answer(from: Map<str, str>) -> Ask fails { Failure } { Ask.read(std.bytes.of_str(std.json.encode(from)))? }
@@ -31,6 +31,12 @@ test "a real Face ID approval counts, for the time that was chosen" {
         let elsewhere = asked()
         elsewhere.machine.key = HOST_KEY
         assert (try approved(elsewhere, answer(v.approvals.get("once")?)?, keys, here())) is .Err(.Denied)
+        let remapped = asked()
+        remapped.mapping = "password/field-b"
+        assert (try approved(remapped, answer(v.approvals.get("once")?)?, keys, here())) is .Err(.Denied)
+        let reconnected = asked()
+        reconnected.item = "other/key|login"
+        assert (try approved(reconnected, answer(v.approvals.get("window")?)?, keys, here())) is .Err(.Denied)
         let test_only = asked()
         test_only.action.kind = .Test
         assert (try approved(test_only, answer(v.approvals.get("window")?)?, keys, here())) is .Err(.Denied)

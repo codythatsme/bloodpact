@@ -40,7 +40,7 @@ pub fn Ask.text(a: Ask, name: str) -> view str {
 pub fn Ask.has(a: Ask, name: str) -> bool { a.names.contains(name) }
 pub fn Ask.len(a: Ask) -> u64 { a.names.len() }
 
-/// A request can hold a new password, or a token.
+/// A request can hold a new password or a provider credential.
 pub fn Ask.wipe(mut a: Ask) { for v in mut a.values { std.text.zeroize(mut v) } }
 
 /// What is inside a machine's question: a request, and what shows that it was made just now for the host as it runs now.
@@ -59,4 +59,13 @@ pub fn Dated.read(from: [u8]) -> Dated fails { Failure } {
         let c = whole(from)?
         Dated { at: c.field("at")?.as_u64()?, start: c.field("start")?.as_str()?, ask: Ask.read(c.field("ask")?.raw()?)? }
     } catch { _ => fail Failure.NotKnown }
+}
+
+/// All of `from`, which must be one JSON value and nothing else.
+pub fn whole(from: [u8]) -> std.json.Cursor fails { std.json.Bad } {
+    let at: u64 = 0
+    std.json.skip_value(from, mut at)?
+    let end = std.json.skip_ws(from, at)
+    if end != from.len() { fail std.json.Bad { at: end, expected: "the end", found: std.json.lex(from, mut end) } }
+    std.json.Cursor.new(from)
 }

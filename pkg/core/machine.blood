@@ -23,7 +23,7 @@ priv fn key_bytes(key: str) -> Option<Vec<u8>> {
 
 /// What a machine may be called: ordinary text such as "Linux box", with something in it besides punctuation. Only
 /// Latin letters, because others have some that look just like them and some that nobody can see. Setup
-/// leaves the same characters in the Mac's own name.
+/// uses the same rules for the host name.
 pub fn is_name(s: str) -> bool {
     for c in s.chars() { if letter(c) is .None && c != 0x2019 && (c >= 0x80 || !has_byte(" -_.,'()&+", c.to_u8())) { return false } }
     plain(s, 30) && !bare(s).is_empty()

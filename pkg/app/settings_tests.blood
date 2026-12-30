@@ -1,13 +1,19 @@
 namespace app
 
-test "the real host and installer have fixed settings" {
-    let name = "org.local.vault-approval"
-    assert REAL.root == "/Library/PrivilegedHelperTools/$name" && REAL.state == "/private/var/db/$name"
-    assert REAL.service_uid == 457 && REAL.root_uid == 0 && REAL.op == "${REAL.root}/op"
-    assert REAL.lifetime_ms == 180_000 && REAL.gap_ms == 8_000 && REAL.pasteboard is .General
-    assert MAC.plist == "/Library/LaunchDaemons/$name.plist" && MAC.client == "/usr/local/bin/vault-approval"
-    assert MAC.lock == "/private/var/root" && MAC.path == "/usr/bin:/bin:/usr/sbin:/sbin"
-    assert MAC.program.is_empty() && MAC.port == 7790 && MAC.outside == 17790
-    // NSPasteboardContentsCurrentHostOnly keeps the copy on this computer.
+test "fixed installation roots, platform services and loopback port" {
+    for linux in [false, true] {
+        let (s, p) = paths(linux)
+        assert s.root_uid == 0 && s.service_uid == 0 && s.helper == "${s.root}/provider"
+        assert s.lifetime_ms == 180_000 && s.gap_ms == 8_000 && s.pasteboard is .General
+        assert p.client == "/usr/local/bin/bloodpact" && p.path == "/usr/bin:/bin:/usr/sbin:/sbin"
+        assert p.program.is_empty() && p.port == 7790
+        if linux {
+            assert s.root == "/opt/bloodpact" && s.state == "/var/lib/bloodpact"
+            assert p.unit == "/etc/systemd/system/bloodpact.service" && p.lock == "/run/bloodpact-setup"
+        } else {
+            assert s.root == "/Library/PrivilegedHelperTools/org.local.bloodpact" && s.state == "/private/var/db/org.local.bloodpact"
+            assert p.unit == "/Library/LaunchDaemons/org.local.bloodpact.plist" && p.lock == "/private/var/root"
+        }
+    }
     assert COPY.contains("p.prepareForNewContentsWithOptions(1);")
 }

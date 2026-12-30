@@ -7,11 +7,11 @@
 /// The JSON ends in spaces, up to a multiple of 256 bytes, so that its length says little.
 namespace core.wire
 
-priv const HOST: str = "vault-approval host 1\n"
-priv const MACHINE: str = "vault-approval machine 1\n"
-priv const ASKED: str = "vault-approval question 1\n"
-priv const TOLD: str = "vault-approval answer 1\n"
-priv const CODE: str = "vault-approval code 1\n"
+priv const HOST: str = "bloodpact host 1\n"
+priv const MACHINE: str = "bloodpact machine 1\n"
+priv const ASKED: str = "bloodpact question 1\n"
+priv const TOLD: str = "bloodpact answer 1\n"
+priv const CODE: str = "bloodpact code 1\n"
 priv const PAD: u64 = 256
 priv const KEY: u64 = 32
 priv const SIGNATURE: u64 = 64
@@ -49,7 +49,7 @@ pub fn HostKeys.close(move k: HostKeys) needs { sodium.Raw } {
 }
 
 /// So that no other sealed file can be passed off as this one.
-priv const FILE: str = "vault-approval host keys 1"
+priv const FILE: str = "bloodpact host keys 1"
 
 /// What to store as host.sealed for a host that has no keys yet: 64 new secret bytes, sealed like account.sealed under
 /// the 32 bytes of `wrapping.key`.
@@ -199,7 +199,7 @@ pub fn code_id(code: str) -> str needs { sodium.Raw } { core.url64(sodium.sha256
 /// None of them looks like another: no I, O, 0 or 1.
 priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-/// Eight characters for a person to compare, such as "2ZQR-GCW8": on the new machine's own screen and on the phone.
+/// Eight characters for a person to compare, such as "3GJ7-WXEG": on the new machine's own screen and on the phone.
 pub fn check(machine: [u8]) -> str needs { sodium.Raw } { eight(sodium.sha256(bound(MACHINE, machine, [], []))) }
 
 /// The first five bytes as such characters.

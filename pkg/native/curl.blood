@@ -1,25 +1,25 @@
 /// One HTTP request over the system's libcurl, through http.c. It follows no redirects, uses no proxy, keeps no
 /// cookies and reads no settings. Nothing here looks at what is sent.
 ///
-/// A site is trusted if both libcurl and macOS trust it, or, when it is pinned, if it shows exactly the pinned
-/// certificate. That is decided before any of the request leaves this computer.
+/// Ordinary HTTPS uses libcurl's trust checks and, on macOS, an additional system trust check.
+/// A pinned site must show exactly the pinned certificate before any request is sent.
 namespace native.curl
 
 /// The functions in http.c. Only this file can call them; `main` provides them.
 pub shareable extern service Raw {
-    priv fn state() -> i32 = "va_http_state"
-    priv fn version(mut out: [u8]) -> std.ffi.CSize = "va_http_version"
-    priv fn open(method: [u8], url: [u8], pin: [u8], most: u64, idle_ms: u64) -> u64 = "va_http_new"
-    priv fn header(id: u64, line: [u8]) -> i32 = "va_http_header"
-    priv fn start(id: u64, body: [u8], connect_ms: u64, total_ms: u64) -> i32 = "va_http_start"
-    priv fn stop(id: u64) = "va_http_stop"
-    priv fn finish(id: u64, fd: i32) -> i32 = "va_http_finish"
-    priv fn curl_code(id: u64) -> i32 = "va_http_curl_code"
-    priv fn sent(id: u64) -> i32 = "va_http_sent"
-    priv fn status(id: u64) -> i32 = "va_http_status"
-    priv fn size(id: u64, which: u32) -> std.ffi.CSize = "va_http_size"
-    priv fn read(id: u64, which: u32, mut out: [u8]) -> std.ffi.CSize = "va_http_read"
-    priv fn free(id: u64) = "va_http_free"
+    priv fn state(pins: i32) -> i32 = "bp_http_state"
+    priv fn version(mut out: [u8]) -> std.ffi.CSize = "bp_http_version"
+    priv fn open(method: [u8], url: [u8], pin: [u8], most: u64, idle_ms: u64) -> u64 = "bp_http_new"
+    priv fn header(id: u64, line: [u8]) -> i32 = "bp_http_header"
+    priv fn start(id: u64, body: [u8], connect_ms: u64, total_ms: u64) -> i32 = "bp_http_start"
+    priv fn stop(id: u64) = "bp_http_stop"
+    priv fn finish(id: u64, fd: i32) -> i32 = "bp_http_finish"
+    priv fn curl_code(id: u64) -> i32 = "bp_http_curl_code"
+    priv fn sent(id: u64) -> i32 = "bp_http_sent"
+    priv fn status(id: u64) -> i32 = "bp_http_status"
+    priv fn size(id: u64, which: u32) -> std.ffi.CSize = "bp_http_size"
+    priv fn read(id: u64, which: u32, mut out: [u8]) -> std.ffi.CSize = "bp_http_read"
+    priv fn free(id: u64) = "bp_http_free"
 }
 
 pub struct Header { pub name: str, pub value: Vec<u8> }
@@ -60,6 +60,12 @@ priv const REFUSED: [str; 9] = ["host", "content-length", "connection", "transfe
 /// curl 8.5.0, which Ubuntu 24.04 has, hangs on much longer headers.
 priv const HEADERS_MOST: u64 = 65536
 
+/// Whether the runtime supplies all required HTTPS options. No network request is made.
+pub fn library_issue(pins: bool) -> Option<Why> needs { Raw } {
+    let state = Raw.state(if pins { 1 } else { 0 })
+    if state == 0 { .None } else { .Some(why(state)) }
+}
+
 /// Which libcurl and TLS library this computer has. Empty if there is none.
 pub fn version() -> str needs { Raw } {
     let out = Vec.filled<u8>(256, 0)
@@ -74,8 +80,7 @@ pub fn fetch(r: Request) -> Response needs { Raw, std.sys.Poll } fails { Failed 
 /// The same, but it also ends, within about two seconds, once `go_on` says no.
 pub fn fetch_while(r: Request, go_on: || -> bool from { go_on }) -> Response needs { Raw, std.sys.Poll } fails { Failed } {
     check(r)?
-    let state = Raw.state()
-    if state != 0 { fail Failed { why: why(state), sent: false, detail: version() } }
+    if library_issue(r.pin is .Some(_)) is .Some(problem) { fail Failed { why: problem, sent: false, detail: version() } }
     let pin: Vec<u8> = if r.pin is .Some(p) { p.clone() } else { [] }
     let id = Raw.open(r.method, r.url, pin, r.most, r.idle_ms)
     if id == 0 { fail invalid("request") }
@@ -170,7 +175,7 @@ priv fn is_blank(v: [u8]) -> bool {
 priv fn own(headers: [Header]) -> Vec<str> {
     let out: Vec<str> = ["Expect:"]
     if !has(headers, "content-type") { out.push("Content-Type:") }
-    if !has(headers, "user-agent") { out.push("User-Agent: vault-approval") }
+    if !has(headers, "user-agent") { out.push("User-Agent: bloodpact") }
     out
 }
 

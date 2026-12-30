@@ -6,12 +6,12 @@ pub struct Settings {
     pub root: str
     /// Belongs to the service user: account.sealed, passkeys.json and run/request.sock.
     pub state: str
-    /// The user that the host must run as, and that must own its socket.
+    /// The user that the host must run as, and that must own its socket. Zero selects the installed identity.
     pub service_uid: u32
     /// Who may register a phone and pair a vault.
     pub root_uid: u32
-    /// The 1Password program.
-    pub op: str
+    /// The root-installed provider helper.
+    pub helper: str
     /// How long the phone has to answer.
     pub lifetime_ms: u64
     /// The least time between two prompts on the phone.

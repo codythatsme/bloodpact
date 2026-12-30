@@ -1,0 +1,11 @@
+/// The trusted, statically bound vault interface and caller cancellation.
+Package {
+    name: "provider"
+    caps: [.Clock, .Net, .Scheduler]
+    deps: [
+        Dep { name: "core", allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sodium", allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

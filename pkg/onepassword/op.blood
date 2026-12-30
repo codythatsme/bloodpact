@@ -1,0 +1,149 @@
+/// Runs the 1Password program, with nothing of ours in its environment but the token.
+namespace onepassword
+
+pub shareable service Op {
+    /// What it wrote for `args`, given `input` on standard input. Wipe it if it may hold a secret. Fails with
+    /// `Cancelled` if it never ran, because `caller` had left.
+    fn run(caller: std.os.BorrowedFd, until: u64, args: Vec<str>, input: [u8], token: sodium.Secret) -> std.bytes.Bytes fails { core.Failure }
+}
+
+priv const LIMIT: u64 = 15 * core.SECOND
+/// Far more than any vault's list.
+priv const OUTPUT_MOST: u64 = 32 * 1024 * 1024
+
+/// The numbers of those who wait, in the order they came.
+priv struct Queue {
+    last: u64
+    waiting: Vec<u64>
+    limited_vault: str = ""
+    vault_retry: u64 = 0
+    connect_retry: u64 = 0
+}
+
+/// Only the provider knows the account-wide quota. After an explicit refusal, suppress
+/// another burst for a minute. The next request still has to come from the caller.
+priv const COOLDOWN: u64 = 60 * core.SECOND
+
+priv fn target(args: Vec<str>) -> str {
+    for i in 1..args.len() { if args[i - 1] == "--vault" { return args[i].clone() } }
+    ""
+}
+
+priv fn is_paused(q: Queue, vault: str, now: u64) -> bool {
+    if vault.is_empty() { now < q.connect_retry } else { vault == q.limited_vault && now < q.vault_retry }
+}
+
+priv fn pause_queue(mut q: Queue, vault: str, now: u64) {
+    if vault.is_empty() { q.connect_retry = now + COOLDOWN }
+    else { q.limited_vault = vault.clone(); q.vault_retry = now + COOLDOWN }
+}
+
+priv fn new_queue() -> std.sync.Shared<std.sync.Mutex<Queue>> { std.sync.Shared.new_mutex<Queue>(Queue { last: 0, waiting: [] }) }
+
+/// One at a time, as always: nobody has said that two may share a settings folder. It has to be in order, because a
+/// lock lets one that asks again and again go before all others.
+pub layer Op.Cli(program: str, state: str): Op needs { std.sys.Process, provider.Waits } {
+    let queue: std.sync.Shared<std.sync.Mutex<Queue>> = new_queue()
+
+    fn run(caller: std.os.BorrowedFd, until: u64, args: Vec<str>, input: [u8], token: sodium.Secret) -> std.bytes.Bytes fails { core.Failure } {
+        let deadline = std.num.min(until, native.ticks() + 2 * LIMIT)
+        let me = std.sync.Shared.with_mutex(queue) { mut q =>
+            q.last += 1
+            q.waiting.push(q.last)
+            q.last
+        }
+        defer std.sync.Shared.with_mutex(queue) { mut q => q.waiting.retain { n => n != me } }
+        // Those behind it shouldn't wait for an answer that nobody wants any more.
+        let first = false
+        while !first {
+            if native.ticks() >= deadline { fail .Expired }
+            first = std.sync.Shared.with_mutex(queue) { mut q => q.waiting[0] == me }
+            if provider.has_left(caller, if first { 0 } else { 20_000_000 }) { fail .Cancelled }
+        }
+        let now = native.ticks()
+        if now >= deadline { fail .Expired }
+        let vault = target(args)
+        let paused = std.sync.Shared.with_mutex(queue) { mut q => is_paused(q, vault, now) }
+        if paused { fail .ProviderLimited }
+        run_with(program, state, args, input, token, std.num.min(LIMIT, deadline - now)) catch {
+            core.Failure.ProviderLimited => {
+                std.sync.Shared.with_mutex(queue) { mut q => pause_queue(mut q, vault, native.ticks()) }
+                // A write command might have consumed the request and failed while retrieving its reply.
+                if !input.is_empty() { fail .Ambiguous }
+                fail .ProviderLimited
+            }
+            _ => ?
+        }
+    }
+}
+
+priv fn run_with(program: str, state: str, args: Vec<str>, input: [u8], token: sodium.Secret, limit: u64) -> std.bytes.Bytes needs { std.sys.Process, native.Raw } fails { core.Failure } {
+    let all: Vec<str> = ["--cache=false", "--format=json", "--config", "$state/provider"]
+    for a in args { all.push(a.clone()) }
+    let env: Vec<str> = ["PATH=/usr/bin:/bin", "HOME=$state", "TMPDIR=$state/tmp", "OP_BIOMETRIC_UNLOCK_ENABLED=false"]
+    let ours = std.text.with_capacity(32 + token.view().len())
+    ours.push("OP_SERVICE_ACCOUNT_TOKEN=")
+    ours.push_utf8(token.view()) catch { _ => fail .Error }
+    env.push(move ours)
+    run_program(program, move all, move env, state, input, limit, OUTPUT_MOST)?
+}
+
+/// Never print or return diagnostic text. Recognize only a specific vendor error on failure.
+priv fn throttled(b: [u8]) -> bool {
+    std.bytes.find(b, 0, b.len(), "(429) Too Many Requests") < b.len() ||
+        std.bytes.find(b, 0, b.len(), "(429) (Too Many Requests)") < b.len()
+}
+
+/// Drain both pipes and bound diagnostics separately. A timed poll on one pipe lets the other progress.
+priv fn read_pipe(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, err: bool, wait: u64) -> bool fails { std.sys.IoError } {
+    let n = try {
+        if err { child.read_stderr_within(mut bytes, wait)? } else { child.read_stdout_within(mut bytes, wait)? }
+    } catch { std.sys.IoError { kind, path } => if kind is .TimedOut { return true } else { fail std.sys.io(kind, path) } }
+    n > 0
+}
+
+/// Runs the helper with exactly the given environment, input, time and output limits.
+priv fn run_program(program: str, move args: Vec<str>, move env: Vec<str>, dir: str, input: [u8], limit: u64, most: u64) -> std.bytes.Bytes
+    needs { std.sys.Process, native.Raw } fails { core.Failure }
+{
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.env = .Some(move env)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = limit
+    let how = std.sys.SpawnOptions.piped()
+    let deadline = native.ticks() + limit
+    let started = try std.sys.spawn_io(cmd, how)
+    // One of them is the token.
+    let used: Vec<str> = std.mem.take(mut cmd.env) ?? []
+    for e in mut used { std.text.zeroize(mut e) }
+    let child: std.sys.IoChild = match move started { .Ok(c) => move c, .Err(_) => fail .Error }
+    // Usually big enough, because growing would leave a copy behind.
+    let out = std.bytes.Bytes.with_capacity(256 * 1024)
+    let diagnostic = std.bytes.Bytes.with_capacity(65536)
+    defer diagnostic.zeroize()
+    let done: bool = try {
+        // A program that doesn't read its input closes it, which isn't a failure of its own.
+        if (try child.write_all(input)) is .Err(e) && !(e.kind is .BrokenPipe) { fail e }
+        child.close_stdin()
+        let stdout = true
+        let stderr = true
+        let pause: u64 = 10_000_000
+        while (stdout || stderr) && native.ticks() < deadline && out.len() <= most && diagnostic.len() <= 32_768 {
+            if stdout { stdout = read_pipe(mut child, mut out, false, pause)? }
+            if stderr { stderr = read_pipe(mut child, mut diagnostic, true, if stdout { 0 } else { pause })? }
+        }
+        !stdout && !stderr && out.len() <= most && diagnostic.len() <= 32_768
+    } catch { std.sys.IoError { .. } => false }
+    if !done {
+        child.abort()
+        out.zeroize()
+        fail .VaultError
+    }
+    if (try child.close_exit()) is .Ok(std.sys.Exit.Code { code }) {
+        if code == 0 { return out }
+        if throttled(diagnostic) { out.zeroize(); fail .ProviderLimited }
+    }
+    out.zeroize()
+    fail .VaultError
+}

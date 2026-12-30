@@ -5,7 +5,7 @@
 static void drop(CFTypeRef x) { if (x) CFRelease(x); }
 
 /* `der[0]` is the site's own certificate. On a refusal, `why` gets macOS's words for it. */
-int va_trusted(const char *host, uint8_t *const *der, const size_t *len, int n, char *why, size_t room) {
+int bp_trusted(const char *host, uint8_t *const *der, const size_t *len, int n, char *why, size_t room) {
     CFMutableArrayRef certs = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
     CFStringRef name = CFStringCreateWithCString(NULL, host, kCFStringEncodingUTF8);
     SecPolicyRef policy = name ? SecPolicyCreateSSL(true, name) : NULL;

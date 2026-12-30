@@ -1,0 +1,13 @@
+/// The only interface the broker uses to access a password manager. A compiled implementation is trusted.
+namespace provider
+
+pub shareable service Vault {
+    fn describe() -> core.ProviderInfo
+    fn connect(caller: std.os.BorrowedFd, method: str, input: sodium.Secret) -> core.Connected fails { core.Failure }
+    /// Validate the sealed method, scope and credential without network access.
+    fn open(a: core.Account) fails { core.Failure }
+    fn list(caller: std.os.BorrowedFd, a: core.Account, until: u64) -> Vec<core.Listed> fails { core.Failure }
+    fn inspect(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str) -> core.Inspection fails { core.Failure }
+    fn reveal(caller: std.os.BorrowedFd, a: core.Account, read: core.ReadFields, until: u64) -> core.Revealed fails { core.Failure }
+    fn create(caller: std.os.BorrowedFd, a: core.Account, login: core.Login, until: u64) fails { core.Failure }
+}

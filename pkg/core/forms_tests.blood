@@ -38,7 +38,7 @@ test "a value that isn't there, or can't go in a header, stops the request" {
 priv fn hides(echo: str) -> bool {
     let s = filled()
     defer Secrets.close(move s)
-    shown(s.hide(std.bytes.of_str("before $echo after"))) == "before [hidden by vault-approval] after"
+    shown(s.hide(std.bytes.of_str("before $echo after"))) == "before [hidden by bloodpact] after"
 }
 
 test "hidden: the value itself" { assert hides(PASSWORD) && hides("123456") && hides("c29tZW9uZTp4") }
@@ -62,7 +62,7 @@ test "hidden: base64 of something longer that has the value inside" {
             for after in ["", "x", "yz"] {
                 let whole = std.enc.base64_str("$before$PASSWORD$after", alphabet)
                 let out = shown(s.hide(std.bytes.of_str(whole)))
-                assert out.contains("[hidden by vault-approval]") && !out.contains(whole[8..whole.len() - 8])
+                assert out.contains("[hidden by bloodpact]") && !out.contains(whole[8..whole.len() - 8])
                 // At most the characters it shares with its neighbours are left.
                 assert out.len() <= 26 + (before.len() + after.len() + 5) / 3 * 4 + 8
             }
@@ -75,9 +75,9 @@ test "hidden wherever it is, also where copies touch or overlap" {
     defer Secrets.close(move s)
     s.set("password", "abab")
     s.set("username", "someone")
-    assert shown(s.hide(b"xababy ababab ababababz")) == "x[hidden by vault-approval]y [hidden by vault-approval] [hidden by vault-approval]z"
+    assert shown(s.hide(b"xababy ababab ababababz")) == "x[hidden by bloodpact]y [hidden by bloodpact] [hidden by bloodpact]z"
     assert shown(s.hide(b"someone")) == "someone" && s.hide("").is_empty()
-    assert s.hide(b"\x00\xffabab\xfe") == b"\x00\xff[hidden by vault-approval]\xfe".to_vec()
+    assert s.hide(b"\x00\xffabab\xfe") == b"\x00\xff[hidden by bloodpact]\xfe".to_vec()
 }
 
 priv fn sent(kind: str, body: str) -> str fails { Failure } {
