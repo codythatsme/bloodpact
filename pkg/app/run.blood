@@ -11,16 +11,16 @@ pub bundle Parts = { std.os.ExitCleanup, std.tasks.Tasks, native.Raw, native.Pee
 @derive(Copy, Eq, Show)
 pub enum Spot { Host, Machine, Neither }
 
-pub struct Here { settings: core.Settings, mac: Mac, home: str, spot: Spot }
+pub struct Here { settings: core.Settings, platform: Platform, home: str, spot: Spot }
 
 @derive(std.Json)
 priv struct Plain { action: str }
 
 /// Does what `args` ask for and answers the exit status. `home` is the folder of the user who runs it.
-pub fn run(s: core.Settings, mac: Mac, home: str, args: [std.bytes.Bytes]) -> u8 needs { std.sys.Host, std.os.Libc, Parts } {
-    let command = try { cli.parse_versioned_bytes<Command>("vault-approval", core.BUILD, args)? } catch { usage => return cli.report(usage) }
+pub fn run(s: core.Settings, platform: Platform, home: str, args: [std.bytes.Bytes]) -> u8 needs { std.sys.Host, std.os.Libc, Parts } {
+    let command = try { cli.parse_versioned_bytes<Command>("bloodpact", core.BUILD, args)? } catch { usage => return cli.report(usage) }
     sodium.start()
-    let here = Here { settings: s.clone(), mac: mac.clone(), home: home.clone(), spot: .Neither }
+    let here = Here { settings: s.clone(), platform: platform.clone(), home: home.clone(), spot: .Neither }
     let h = Here { spot: spot(here), ..here.clone() }
     try { act(h, command)? } catch {
         Usage { message } => { std.sys.Stdio.eprintln("error: $message\n\nFor more information, try '--help'."); 2 },
@@ -40,11 +40,12 @@ priv const ON_THE_HOST: str = "Run this on the host."
 priv const OTHERS_LEFT_OUT: str = "Other computers get no answer, because host.sealed or machines.json is damaged. What to do: ${core.DAMAGED}"
 
 priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, Parts } fails { Usage, Refused, std.sys.IoError } {
-    let is_for_host = command is .Invite { .. } | .Machines | .Remove { .. } | .Enroll { .. } | .Pair
+    let is_for_host = command is .Invite { .. } | .Machines | .Remove { .. } | .Enroll { .. } | .Pair { .. }
     if is_for_host && !(h.spot is .Host) { fail Refused { message: ON_THE_HOST } }
-    let asks = !(command is .Skill { .. } | .Update { .. } | .Join { .. } | .Leave | .Host(_))
+    let asks = !(command is .Doctor { .. } | .Skill { .. } | .Update { .. } | .Join { .. } | .Leave | .Host(_))
     if asks && h.spot is .Neither { fail Refused { message: not_joined(h)? } }
     match command {
+        .Doctor { provider } => doctor(h, provider)?,
         .Update { check } => update(h, check)?,
         .Status { build } => {
             let answer = ask(h, plain("status"))?
@@ -56,16 +57,18 @@ priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, 
             } else { report(answer)? }
             if answer.version == core.VERSION && !answer.revision.is_empty() && answer.revision != core.REVISION {
                 std.sys.Stdio.eprintln("The host and this program have the same version but different revisions.")
-            } else if h.spot is .Machine && core.plain(answer.version, 32) { compare_versions(answer.version) }
+            } else if h.spot is .Machine && answer.version != core.VERSION {
+                std.sys.Stdio.eprintln("The host and client are running different builds. Run bloodpact status --build on both computers.")
+            }
             if answer.others == "unavailable" { std.sys.Stdio.eprintln(OTHERS_LEFT_OUT) }
-            if answer.rings == "no" { std.sys.Stdio.eprintln("Nothing rings the owner's phone. Ask them to open ${answer.address} on it before you ask for a login.") }
+            if answer.rings == "no" { std.sys.Stdio.eprintln("Notifications are off. Open ${answer.address} on the approval phone to see requests.") }
             code
         },
         .Revoke => report(ask(h, plain("revoke"))?)?,
         .Enroll { replace } => enroll(h, replace)?,
         .Test => {
             std.sys.Stdio.eprintln(WAITING)
-            report(ask(h, plain("test"))?)?
+            report_test(ask(h, plain("test"))?)?
         },
         .List { words } => {
             let answer = ask(h, plain("list"))?
@@ -86,10 +89,15 @@ priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, 
         .Invite { name } => invite(h, name)?,
         .Machines => list_machines(h)?,
         .Remove { name } => remove(h, name)?,
-        .Pair => pair(h)?,
+        .Pair { method } => pair(h, method)?,
         .Host(what) => {
-            if !(std.os.target() is .MacOs) { fail Refused { message: "Only a Mac can be the host for now. This computer can join one with: vault-approval join" } }
-            match what { .Setup { change } => set_up(h, change)?, .Uninstall => uninstall(h)?, .Serve => host.serve(h.settings), .Check => host.check(h.settings) }
+            match what {
+                .Setup { change, origin, port } => set_up(h, change, origin, port, .None)?,
+                .Notifications { off } => notifications(h, off)?,
+                .Uninstall => uninstall(h)?,
+                .Serve => host.serve(h.settings),
+                .Check => host.check(h.settings),
+            }
         },
     }
 }
@@ -101,7 +109,7 @@ priv struct EnrollRequest { action: str = "enroll", @std.Json(omit_empty) replac
 priv fn enroll(h: Here, replace: bool) -> u8 needs { Asking } fails { Refused, std.sys.IoError } {
     let answer = ask(h, std.json.encode(EnrollRequest { replace: if replace { "yes" } else { "" } }))?
     // The host has read nothing else yet.
-    if answer.status == "unavailable" { fail Refused { message: "unavailable\nThe host can't read its list of phones. To start a new list with only one phone, run: sudo vault-approval enroll --replace" } }
+    if answer.status == "unavailable" { fail Refused { message: "unavailable\nThe host can't read its list of phones. To start a new list with only one phone, run: sudo bloodpact enroll --replace" } }
     if answer.status != "open" || answer.address.is_empty() || answer.setup.is_empty() { return report(answer)? }
     let instead = if replace { " It takes the place of every phone that can approve now." } else { "" }
     // The code goes after a #, which a browser never sends to a server.
@@ -117,19 +125,9 @@ priv fn enroll(h: Here, replace: bool) -> u8 needs { Asking } fails { Refused, s
     if answer.status != "enrolled" { return report(answer)? }
     std.sys.Stdio.write_out("enrolled\n")?
     let others = if answer.phones == "1" { "and no other" } else { "and with it ${answer.phones} can" }
-    std.sys.Stdio.eprintln("The phone that typed the code can approve now, $others. If yours doesn't say that it is set up, or you know of fewer, run: sudo vault-approval enroll --replace")
-    if replace { std.sys.Stdio.eprintln("If somebody else's phone could approve before, also look at which computers it may have let in: vault-approval machines") }
+    std.sys.Stdio.eprintln("The phone that typed the code can approve now, $others. If yours doesn't say that it is set up, or you know of fewer, run: sudo bloodpact enroll --replace")
+    if replace { std.sys.Stdio.eprintln("If somebody else's phone could approve before, also look at which computers it may have let in: bloodpact machines") }
     0
-}
-
-/// A machine and its host are updated separately, and a newer one can ask for what an older one doesn't know.
-priv fn compare_versions(host: str) needs { std.sys.Stdio } {
-    if host.is_empty() { return }
-    match core.older_side(host) {
-        .Some(.Host) => std.sys.Stdio.eprintln("The host has version $host of Vault Approval and this computer has ${core.VERSION}. Update the host."),
-        .Some(.Machine) => std.sys.Stdio.eprintln("The host has version $host of Vault Approval and this computer has ${core.VERSION}. Update this computer."),
-        .None => (),
-    }
 }
 
 priv fn plain(action: str) -> str { std.json.encode(Plain { action: action.clone() }) }

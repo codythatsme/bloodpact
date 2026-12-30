@@ -1,0 +1,54 @@
+/// Descriptors are data. Building a catalog cannot open the vault or run a program.
+namespace core
+
+pub const CREDENTIAL_MOST: u64 = 16_384
+pub fn identifier(id: str) -> bool { !id.is_empty() && id.len() <= 48 && is_low(id, "-") && is_low_alnum(id.byte(0)) }
+pub fn opaque(id: str) -> bool { !id.is_empty() && id.len() <= 1024 && !has_control(id) }
+
+pub struct AuthMethod {
+    pub id: str
+    pub name: str
+    pub instructions: str
+    pub prompt: str
+    pub retry: str
+    pub revoke: str
+}
+pub struct ProviderInfo {
+    pub id: str
+    pub name: str
+    pub methods: Vec<AuthMethod>
+    pub helper: str = ""
+    pub locations: Vec<str> = []
+    pub missing: str = ""
+    pub can_create: bool
+    pub can_otp: bool
+}
+
+pub fn ProviderInfo.auth(p: ProviderInfo, method: str) -> AuthMethod fails { Failure } {
+    for m in p.methods { if method == m.id { return m.clone() } }
+    fail .Unsupported
+}
+
+/// Reject the whole catalog when an ID collides, even if one entry is not selected.
+pub fn select_provider(all: Vec<ProviderInfo>, id: str) -> ProviderInfo fails { Failure } {
+    let ids: Vec<str> = []
+    let selected: Option<ProviderInfo> = .None
+    for p in all {
+        if !identifier(p.id) || ids.contains(p.id) || !plain(p.name, 80) || p.methods.is_empty() { fail .Unavailable }
+        ids.push(p.id.clone())
+        let methods: Vec<str> = []
+        for m in p.methods {
+            if !identifier(m.id) || methods.contains(m.id) || !plain(m.name, 80) { fail .Unavailable }
+            methods.push(m.id.clone())
+        }
+        if p.id == id { selected = .Some(p.clone()) }
+    }
+    selected ?? { fail .Unavailable }
+}
+
+pub enum Connected { Open { scope: str, label: str }, WrongScope { labels: Vec<str> } }
+
+/// Creation never gives a provider access to the CLI, destination process, approval board or request headers.
+pub struct Login { pub title: str, pub website: str, pub username: str, pub password: str }
+
+pub fn Login.wipe(mut login: Login) { std.text.zeroize(mut login.password) }

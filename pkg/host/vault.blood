@@ -1,69 +1,97 @@
-/// The one vault that the host can read, through the 1Password program.
+/// The host owns authorization, storage, item selection and all external delivery.
 namespace host
 
-pub bundle Vault = { Op, std.sys.Fs, sodium.Raw }
+pub bundle Vault = { provider.Vault, std.sys.Fs, sodium.Raw }
 
-/// Every item, without anything secret.
-priv fn list_items(caller: std.os.BorrowedFd, s: core.Settings) -> Vec<core.Listed> needs { Vault } fails { core.Failure } {
+/// Explicit registration and selection happen only at the composition root.
+pub fn catalog() -> core.ProviderInfo fails { core.Failure } {
+    core.select_provider([onepassword.describe()], onepassword.ID)?
+}
+
+priv fn list_items(caller: std.os.BorrowedFd, s: core.Settings) -> Vec<core.Listed> needs { Vault, Desk } fails { core.Failure } {
+    let _ = Desk.enter_vault()?
+    defer Desk.leave_vault()
     let a = read_account(s)?
     defer core.Account.close(move a)
-    list_with(caller, a)?
+    provider.Vault.list(caller, a, std.u64.MAX)?
 }
 
-priv fn list_with(caller: std.os.BorrowedFd, a: core.Account) -> Vec<core.Listed> needs { Op } fails { core.Failure } {
-    core.listed(Op.run(caller, ["item", "list", "--vault", a.vault.clone()], "", a.token)?)?
-}
-
-/// The one item with this exact title, without its secrets.
-priv fn find_item(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> core.Item needs { Vault } fails { core.Failure } {
-    let a = read_account(s)?
-    defer core.Account.close(move a)
-    let id = core.find(list_with(caller, a)?, title)?
-    read_item(caller, a, id, title, [])?
-}
-
-/// An item that was found before, now with its secrets. It must still have this title.
-priv fn reveal_item(caller: std.os.BorrowedFd, s: core.Settings, id: str, title: str) -> core.Item needs { Vault } fails { core.Failure } {
-    let a = read_account(s)?
-    defer core.Account.close(move a)
-    read_item(caller, a, id, title, ["--reveal"])?
-}
-
-priv fn read_item(caller: std.os.BorrowedFd, a: core.Account, id: str, title: str, more: [str]) -> core.Item needs { Op } fails { core.Failure } {
-    let args: Vec<str> = ["item", "get", id.clone(), "--vault", a.vault.clone()]
-    for m in more { args.push(m.clone()) }
-    let raw = Op.run(caller, args, "", a.token)?
-    defer raw.zeroize()
-    let i = core.Item.read(raw, a.vault, title)?
-    if i.id != id {
-        core.Item.close(move i)
-        fail .Unexpected
-    }
+priv fn find_item(caller: std.os.BorrowedFd, a: core.Account, title: str) -> core.Inspection needs { provider.Vault } fails { core.Failure } {
+    let id = core.find(provider.Vault.list(caller, a, std.u64.MAX)?, title)?
+    let i = provider.Vault.inspect(caller, a, id, title)?
+    if i.id != id || i.title != title { fail .Unexpected }
     i
 }
 
-/// Saves a new login, if whoever asked is still there, may still ask, and there is still time.
-priv fn save_item(s: core.Settings, w: core.Action, caller: std.os.BorrowedFd, c: core.Challenge) needs { Vault, Desk, Waits } fails { core.Failure } {
-    still(caller, c.ends)?
+/// Stays in the broker while waiting for the owner. No credential is retained across an approval.
+priv struct Access {
+    connection: str = ""
+    item: str = ""
+    generation: u64 = 0
+    read: Option<core.ReadFields> = .None
+}
+
+priv fn open_access(access: Access, s: core.Settings, generation: u64) -> core.Account needs { Vault } fails { core.Failure } {
+    if access.generation != generation { fail .Cancelled }
     let a = read_account(s)?
-    defer core.Account.close(move a)
-    if core.is_taken(list_with(caller, a)?, w.title) { fail .Duplicate }
-    let input = core.new_item(w)
-    defer input.zeroize()
-    still(caller, c.ends)?
-    if !Desk.holds(c.id) { fail .Removed }
-    match (try is_saved(caller, a, w, input)) {
-        .Ok(true) => ()
-        .Err(.Cancelled) => fail .Cancelled
-        // It may have been saved, whatever went wrong.
-        _ => fail .Ambiguous
+    errdefer core.Account.close(move a)
+    if a.binding.key() != access.connection { fail .Unexpected }
+    a
+}
+
+/// A visible scope alone does not prove that the service can read its inventory.
+/// Validate the candidate through the same provider path as an ordinary list.
+priv fn empty_inventory(caller: std.os.BorrowedFd, binding: core.Binding, credential: str) -> bool needs { provider.Vault, sodium.Raw } fails { core.Failure } {
+    let candidate = core.Account.new(binding, credential)?
+    defer core.Account.close(move candidate)
+    provider.Vault.open(candidate)?
+    provider.Vault.list(caller, candidate, std.u64.MAX)?.is_empty()
+}
+
+/// Validate a candidate before preventing new reads. A bad credential cannot cancel a prompt or clear a window.
+priv fn pair(caller: std.os.BorrowedFd, s: core.Settings, ask: core.Ask) -> std.bytes.Bytes needs { Vault, Desk, Waits } fails { core.Failure } {
+    let method = ask.text("method").to_owned()
+    let credential = ask.text("credential")
+    if ask.len() != 3 || !ask.has("credential") || credential.len() > core.CREDENTIAL_MOST { fail .Invalid }
+    let info = provider.Vault.describe()
+    let _ = info.auth(method)?
+    let connected = {
+        let copy = std.bytes.of_str(credential)
+        let secret = sodium.Secret.take(mut copy)
+        defer sodium.Secret.close(move secret)
+        provider.Vault.connect(caller, method, secret)?
+    }
+    match connected {
+        .WrongScope { labels } => core.with_texts("wrong_scope", "vaults", [label.clone() for label in labels if core.plain(label, 100)])
+        .Open { scope, label } => {
+            if !core.opaque(scope) || !core.plain(label, 100) { fail .Unexpected }
+            let binding = core.Binding.new(info.id, method, scope)
+            let empty = empty_inventory(caller, binding, credential)?
+            if has_left(caller, 0) { fail .Cancelled }
+            Desk.start_change()?
+            errdefer Desk.finish_change(false)
+            save_account(s, binding, credential)?
+            Desk.finish_change(true)
+            core.with_pairs("paired", [("vault", label), ("inventory", if empty { "empty" } else { "present" })])
+        }
     }
 }
 
-priv fn is_saved(caller: std.os.BorrowedFd, a: core.Account, w: core.Action, input: [u8]) -> bool needs { Op } fails { core.Failure } {
-    let raw = Op.run(caller, ["item", "create", "--vault", a.vault.clone(), "-"], input, a.token)?
-    defer raw.zeroize()
-    let i = core.Item.read(raw, a.vault, w.title)?
-    defer core.Item.close(move i)
-    i.value("password")? == w.password
+priv fn save_item(s: core.Settings, access: Access, w: core.Action, caller: std.os.BorrowedFd, c: core.Challenge) needs { Vault, Desk, Waits } fails { core.Failure } {
+    let generation = Desk.enter_vault()?
+    defer Desk.leave_vault()
+    still(caller, c.ends)?
+    let a = open_access(access, s, generation)?
+    defer core.Account.close(move a)
+    if !provider.Vault.describe().can_create { fail .Unsupported }
+    let all = provider.Vault.list(caller, a, c.ends) catch { f => {
+        still(caller, c.ends)?
+        fail f
+    } }
+    if core.is_taken(all, w.title) { fail .Duplicate }
+    let login = core.Login { title: w.title.clone(), website: w.website.clone(), username: w.username.clone(), password: w.password.clone() }
+    defer login.wipe()
+    still(caller, c.ends)?
+    if !Desk.holds(c.id) { fail .Removed }
+    provider.Vault.create(caller, a, login, c.ends)?
 }

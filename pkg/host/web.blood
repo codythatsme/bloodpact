@@ -147,7 +147,7 @@ priv fn waiting(s: core.Settings, name: str, cookies: str) -> http.Response need
         .Ok(true) => {
             // From their file, so a restart doesn't hide a phone that somebody else added.
             let .Ok(phones) = try read_passkeys(s.state) else { return refused(500, "unavailable") }
-            let news = [core.News { title: "A phone was added that can approve. If you don't know it, run this on $name: sudo vault-approval enroll --replace", at: p.added } for p in phones]
+            let news = [core.News { title: "A phone was added that can approve. If you don't know it, run this on $name: sudo bloodpact enroll --replace", at: p.added } for p in phones]
             for n in Desk.news() { news.push(n.clone()) }
             http.Response.json(200, Rows { host: name.clone(), waiting: [Row { id: c.id.clone(), title: c.notice().title } for c in Desk.waiting()], news })
         }

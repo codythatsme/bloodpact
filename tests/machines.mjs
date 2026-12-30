@@ -2,6 +2,7 @@
 //   node tests/machines.mjs                  everything, on a fresh build
 //   node tests/machines.mjs TEXT             only the tests with TEXT in their name
 //   TRIAL=PATH node tests/machines.mjs       this program instead of a fresh build. PARTS=1 runs one at a time, TIMES=1 says how long each took
+//   TRIAL_CLIENT=PATH                       use a distinct local client program, e.g. an ARM64 test binary under an emulator
 //   LINUX=1 TRIAL_LINUX=PATH BOX='-o HostKeyAlias=NAME USER@ADDRESS' node tests/machines.mjs
 //     runs the machines on a real Linux box: BOX is what ssh needs to reach it, and TRIAL_LINUX the test program for it. The host, the vault and the phone stay here.
 //     There it keeps to one new folder in /tmp, which it removes, and never comes near the real clipboard. Tests that need no real machine are left out.
@@ -13,7 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, fork, spawn} from 'node:child_process';
-import {NodeMachine, account, apiKey, base, b64u, bell, call, clean, computer, fence, forms, got, item, items, local, makePhone, nodeHost, notify, op, passkeys, password, pin2, proxy, pw, quietPort, readAll, rings, seal, sleep, stolen, token} from './fakes.mjs';
+import {NodeMachine, account, connection, apiKey, base, b64u, bell, call, clean, computer, fence, forms, got, item, items, local, makePhone, nodeHost, notify, op, passkeys, password, pin, webPort, pin2, proxy, pw, quietPort, readAll, rings, seal, sleep, stolen, token} from './fakes.mjs';
 import * as messages from './messages.mjs';
 import {openPage} from './page.mjs';
 
@@ -22,9 +23,10 @@ const J = JSON.stringify, uid = process.getuid(), only = process.argv.slice(2).j
 if (linux && !(process.env.BOX && process.env.TRIAL_LINUX)) { console.error('LINUX=1 also needs BOX and TRIAL_LINUX. The first lines of tests/machines.mjs say what they are.'); process.exit(2); }
 
 // ---- the program under test, and a library that lets a host's clocks jump
+const mac = process.platform === 'darwin', preload = mac ? 'DYLD_INSERT_LIBRARIES=' : 'LD_PRELOAD=';
 const {TRIAL: trial, CLOCK: clock} = worker ? process.env : {
   TRIAL: path.resolve(process.env.TRIAL || (execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', base + '/trial'], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.22'}, stdio: ['ignore', 'ignore', 'inherit']}), base + '/trial')),
-  CLOCK: (execFileSync('/usr/bin/clang', ['-dynamiclib', 'tests/clock.c', '-o', base + '/clock.dylib']), base + '/clock.dylib')};
+  CLOCK: (execFileSync(process.env.CC || 'clang', [...(mac ? ['-dynamiclib'] : ['-fPIC', '-shared']), 'tests/clock.c', '-o', base + '/clock', ...(mac ? [] : ['-ldl'])]), base + '/clock')};
 
 // ---- one test's hosts and computers
 let hosts = [], computers = [], others = [], trail = [], folders = 0;
@@ -35,14 +37,14 @@ const count = (text, part) => String(text).split(part).length - 1, flip = (b, i)
 /** A host with a fake vault, notifier and phone, behind a proxy. It is called Studio, so that a name written into the program itself shows. */
 async function newHost({name = 'Studio', ...settings} = {}) {
   const at = `${base}/${++folders}`, port = await quietPort(), way = await proxy(port), desk = 'h' + folders, origin = `http://localhost:${way.port}`, me = makePhone(origin), wrapping = crypto.randomBytes(32), heard = new Set();
-  const h = {at, port, way, origin, me, wrapping, called: name ?? 'Mac', log: '', direct: {port, headers: {host: `localhost:${way.port}`}}}; hosts.push(h);
+  const h = {at, port, way, origin, me, wrapping, called: name, log: '', direct: {port, headers: {host: `localhost:${way.port}`}}}; hosts.push(h);
   h.write = (file, data, mode = 0o600) => { fs.writeFileSync(`${at}/${file}`, data, {mode}); fs.chmodSync(`${at}/${file}`, mode); };
   h.read = file => fs.existsSync(`${at}/${file}`) ? fs.readFileSync(`${at}/${file}`) : null; h.reads = () => String(h.read('reads') ?? '');
   for (const f of ['/state', '/home']) fs.mkdirSync(at + f, {recursive: true, mode: 0o700});
-  h.settings = {root: at, state: at + '/state', service_uid: uid, root_uid: 0, op: at + '/op', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.vault-approval.test.${process.pid}`, home: at + '/home', ...settings};
+  h.settings = {root: at, state: at + '/state', service_uid: uid, root_uid: 0, helper: at + '/op', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.bloodpact.test.${process.pid}`, home: at + '/home', ...settings};
   h.write('settings.json', J(h.settings)); h.write('op', op, 0o700); h.write('items.json', J(items)); h.write('vaults.json', J([{id: account, name: 'Main'}])); h.write('wrapping.key', wrapping);
   h.write('clock', Buffer.alloc(24));
-  h.write('config.json', J({uid, origin, port, notify, pins: {}, ...(name && {name})})); h.write('state/account.sealed', seal(wrapping, J({id: account, token})));
+  h.write('config.json', J({uid, origin, port, notify, pins: {[`127.0.0.1:${webPort}`]: pin}, name})); h.write('state/account.sealed', seal(wrapping, J(connection())));
   h.write('state/passkeys.json', passkeys([me]));
 
   // The clocks. `later` lets seconds pass at once, and `clock` sets what people set. The second is only read when the host starts.
@@ -51,7 +53,7 @@ async function newHost({name = 'Studio', ...settings} = {}) {
 
   h.socket = at + '/state/run/request.sock'; h.over = () => h.daemon.exitCode !== null || h.daemon.signalCode !== null;
   h.start = async () => {
-    const [sandbox, ...rest] = fence(), command = ['/usr/bin/env', 'DYLD_INSERT_LIBRARIES=' + clock, `TEST_CLOCK=${at}/clock`, trial, at + '/settings.json', 'host', 'serve'];
+    const [sandbox, ...rest] = fence(), command = ['/usr/bin/env', preload + clock, `TEST_CLOCK=${at}/clock`, trial, at + '/settings.json', 'host', 'serve'];
     const d = h.daemon = spawn(sandbox, [...rest, ...command], {cwd: at + '/state', env: {PATH: '/usr/bin:/bin'}, stdio: ['ignore', 'inherit', 'pipe']});
     d.stderr.on('data', x => { h.log += x; });
     await until(() => `the host's start (it ${h.over() ? `ended with ${d.exitCode ?? d.signalCode}` : 'is running'})`, async () => { if (h.over()) throw Error(`the host ended with ${d.exitCode ?? d.signalCode} while it started`); return fs.existsSync(h.socket) && fetch(origin + '/').then(r => r.ok, () => false); });
@@ -78,7 +80,7 @@ async function newHost({name = 'Studio', ...settings} = {}) {
   h.approved = async (who, o, minutes, how) => { const p = who.ask(o, how); await h.yes(await h.ring(who.called), minutes); return p; };
   h.denied = async (who, o) => { const p = who.ask(o); await h.no(await h.ring(who.called)); assert.equal((await p).status, 'denied'); };
 
-  h.invite = async (who = 'Linux box') => { const r = await h.cli('invite', who); assert.equal(r.code, 0, r.err); const [, address, code] = /vault-approval join (\S+) --code (\S+)/.exec(r.out) ?? assert.fail(`"invite" printed no join command: ${r.out}${r.err}`); assert.equal(address, origin); return code; };
+  h.invite = async (who = 'Linux box') => { const r = await h.cli('invite', who); assert.equal(r.code, 0, r.err); const [, address, code] = /bloodpact join (\S+) --code (\S+)/.exec(r.out) ?? assert.fail(`"invite" printed no join command: ${r.out}${r.err}`); assert.equal(address, origin); return code; };
   h.removed = async who => { const r = await h.cli('remove', who); assert.equal(r.code, 0, r.err); await h.ring('can no longer ask'); };
   /** A machine in node that has joined. */
   h.joined = async (who = 'Linux box', m = new NodeMachine(way)) => { const p = m.join(await h.invite(who)); await h.yes(await h.ring('Let a new computer join?')); assert.equal((await p).status, 'joined'); m.called = who; return m; };
@@ -89,12 +91,16 @@ async function newHost({name = 'Studio', ...settings} = {}) {
 }
 const named = (where, args, p) => { p.then(r => did(where + args.join(' ').slice(0, 120), `${r.code ?? r.signal}, printed ${J(r.out.slice(0, 80))} and ${J(r.err.slice(0, 120))}`), e => did(where + args.join(' ').slice(0, 120), e.message)); return p; };
 
-let mac; const here = () => mac ??= computer({prefix: fence()});   // where the hosts' own commands run
-/** The computer for a test's machines: this Mac or the Linux box, which finds these hosts under the same address. */
+let hostComputer; const here = () => hostComputer ??= computer({prefix: fence()});   // where the hosts' own commands run
+/** Clients may run locally or on a remote Linux computer over the forwarded test ports. */
 async function newComputer(...near) {
-  const pc = await computer(linux ? {ssh: process.env.BOX.split(' '), ports: near.map(h => h.way?.port ?? h.port)} : {prefix: fence()}); computers.push(pc); pc.trial = trial;
+  const pc = await computer(linux ? {ssh: process.env.BOX.split(' '), ports: near.map(h => h.way?.port ?? h.port)} : {prefix: fence()}); computers.push(pc);
+  pc.trial = process.env.TRIAL_CLIENT ? path.resolve(process.env.TRIAL_CLIENT) : trial;
   if (linux) {
-    pc.trial = pc.base + '/trial'; await pc.write('trial', fs.readFileSync(process.env.TRIAL_LINUX), 0o700); await pc.folder('run');
+    pc.trial = pc.base + '/trial'; await pc.write('trial', fs.readFileSync(process.env.TRIAL_LINUX), 0o700);
+  }
+  if (pc.linux) {
+    await pc.folder('run');
     // A desktop and a clipboard that stand in for the real ones, which a test must not reach. It keeps what it was given and how.
     await pc.socket('run/wayland-1');
     await pc.write('bin/wl-copy', '#!/bin/sh\necho "$@" >> "$HOME/clip.args"\ncase "$*" in *clear*) ;; *) cat > "$HOME/clip" ;; esac\n', 0o700);
@@ -104,9 +110,9 @@ async function newComputer(...near) {
 }
 /** A user on that computer, with a folder of their own as home. Nothing has joined yet. */
 async function newMachine(pc, user = 'm' + ++folders) {
-  const home = `${pc.base}/${user}`, folder = pc.linux ? '.config/vault-approval' : 'Library/Application Support/vault-approval', m = {pc, home, folder, file: `${user}/${folder}/host.json`};
+  const home = `${pc.base}/${user}`, folder = pc.linux ? '.config/bloodpact' : 'Library/Application Support/bloodpact', m = {pc, home, folder, file: `${user}/${folder}/host.json`};
   await pc.folder(pc.linux ? user : `${user}/Library/Application Support`);
-  await pc.write(user + '.json', J({root: pc.base + '/none', state: pc.base + '/none/state', service_uid: 457, root_uid: 0, op: pc.base + '/none/op', doorbell: 'http://127.0.0.1:9', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.vault-approval.test.${process.pid}`, home}));
+  await pc.write(user + '.json', J({root: pc.base + '/none', state: pc.base + '/none/state', service_uid: 457, root_uid: 0, helper: pc.base + '/none/op', doorbell: 'http://127.0.0.1:9', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.bloodpact.test.${process.pid}`, home}));
   const env = {HOME: home, PATH: `${pc.base}/bin:${pc.node}:/usr/bin:/bin`, ...(pc.linux && {XDG_CONFIG_HOME: home + '/.config', XDG_CACHE_HOME: home + '/.cache', XDG_DATA_HOME: home + '/.local/share', XDG_STATE_HOME: home + '/.local/state', XDG_RUNTIME_DIR: pc.base + '/run', WAYLAND_DISPLAY: 'wayland-1'})};
   m.command = [pc.trial, `${pc.base}/${user}.json`]; m.start = (command, o) => named(`on ${user}: `, command.slice(command.lastIndexOf(m.command[1]) + 1), pc.run(command, {cwd: user, env, ...o}));
   m.run = (...args) => { const o = typeof args.at(-1) === 'object' ? args.pop() : {}; return m.start([...m.command, ...args], o); };
@@ -133,7 +139,7 @@ const tests = [], group = (name, run) => tests.push({name, run, real: true}), no
 group('a new computer joins, from the invite to its first question', async () => {
   const h = await newHost(), pc = await newComputer(h), m = await newMachine(pc), invited = await h.cli('invite', 'Linux box'); assert.equal(invited.code, 0, invited.err);
   assert.match(invited.out + invited.err, /\b(10|ten) minutes/);
-  const [, address, code] = /vault-approval join (\S+) --code (\S+)/.exec(invited.out) ?? assert.fail('no join command in ' + invited.out); assert.equal(address, h.origin); assert.match(code, /^1[\w-]{43}$/);
+  const [, address, code] = /bloodpact join (\S+) --code (\S+)/.exec(invited.out) ?? assert.fail('no join command in ' + invited.out); assert.equal(address, h.origin); assert.match(code, /^1[\w-]{43}$/);
   // It must work whatever the user's umask is, and still be private.
   const p = m.start(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', ...m.command, 'join', address, '--code', code]), r = await h.ring('Let a new computer join?');
   // The computer itself shows the characters before anyone is asked to say yes, and they are those of the key that it really used.
@@ -246,7 +252,7 @@ nodeOnly('names are ordinary text, no two alike, and the phone says if a differe
   const h = await newHost(), a = await h.joined('Linux box'), invite = async who => (await h.cli('invite', who)).code;
   for (const bad of ['', '   ', '...', '-', 'a'.repeat(31), 'two\nlines', 'a\tb', 'a\u202eb', 'Studio', 'STU-DIO', 'Studіo', 'Ｓtudio', 'Studioㅤ', 'ㅤ', 'Stud1o', 'Lіnux box', 'Línux b0x', 'Linux box', 'linux BOX', 'Linux-box', 'linuxbox.']) assert.notEqual(await invite(bad), 0, `${J(bad)} was accepted as a name`);
   for (const good of ['a'.repeat(30), 'Büro 2', "Ada's laptop", 'Linux box 2']) assert.equal(await invite(good), 0, `${J(good)} was refused as a name`);
-  assert.match((await h.cli('invite', 'linux box')).err, /vault-approval remove/, 'it doesn\'t say what to do if it is the same computer');
+  assert.match((await h.cli('invite', 'linux box')).err, /bloodpact remove/, 'it doesn\'t say what to do if it is the same computer');
   const warns = async (m, who) => { const p = m.join(await h.invite(who)), r = await h.ring('Let a new computer join?'), page = await h.page(r), text = page.text(); page.close(); assert(text.includes(messages.check(m.key).slice(0, 4)), text); await h.yes(r); assert.equal((await p).status, 'joined'); return text.includes("Name used before. Deny if you didn't just start this yourself."); };
   await h.removed('LINUX-BOX'); refused(await a.ask(status)); h.later(301);
   assert.equal(await warns(new NodeMachine(h.way), 'linux box'), true, 'another computer took the name and the phone doesn\'t say so'); await h.removed('linux box');
@@ -314,8 +320,6 @@ nodeOnly('the phone names the machine and the type in every request', async () =
     if (o.action === 'use') assert.equal(row('Goes to'), new URL(o.url).origin, where + text);
     assert(o.action === 'give' || !/can no longer|before/.test(text), text); page.close(); await h.no(r); assert.equal((await p).status, 'denied');
   }
-  // Without a name in config.json the host is what it always was.
-  const old = await newHost({name: null}), p = old.ask(giving()), page = await old.page(await old.ring('Demo')); assert(page.text().includes('Goes to\nMac\n'), page.text()); page.close(); p.leave();
 });
 
 group('the host\'s own agents and two machines wait at the same time, and each gets its own answer', async () => {
@@ -365,7 +369,7 @@ nodeOnly('every machine has its own limits, and four questions at once', async (
   assert.equal((await b.ask(status)).status, 'ready'); assert.equal((await h.ask(status)).status, 'ready'); h.later(602); assert.equal((await direct.ask(status)).status, 'ready');
 });
 
-nodeOnly('one machine can\'t use up what 1Password allows, and the log says who tried', async () => {
+nodeOnly('a machine that hits a short-term limit stops before touching the vault', async () => {
   const h = await newHost(), a = await h.joined('Linux box'), b = await h.joined('Laptop'), calls = () => String(h.read('calls') ?? '').split('\n').filter(Boolean), nope = giving({fields: 'nope'});
   const without = async (why, all, want) => { const n = calls().length; for (const o of all) assert.equal((await a.ask(o)).status, want, `${why}: ${o.action}`); assert.equal(calls().length, n, why + ': the vault was read all the same'); };
   for (let i = 0; i < 30; i++) assert.equal((await a.ask(nope)).status, 'missing_field'); assert.equal(calls().length, 60); await without('after thirty that led to nothing', [nope, use(), giving({title: 'Nobody'})], 'rate_limited');
@@ -373,12 +377,8 @@ nodeOnly('one machine can\'t use up what 1Password allows, and the log says who 
   // What can only be refused is refused without a look.
   h.later(301); const p = a.ask(giving()), r = await h.ring('Linux box'); await without('while one waits', [voice, use(), door], 'busy'); await h.no(r); await p;
   for (let i = 0; i < 5; i++) await h.denied(a, test); await without('after six prompts', [door, use()], 'rate_limited');
-  // Two machines share 600 requests a day, by 1Password's own prices: two for a list, and one for an item.
-  let said; for (let i = 0; i < 12 && said !== 'used_up'; i++) { h.later(301); for (let j = 0; j < 30 && said !== 'used_up'; j++) said = (await a.ask(list)).status; }
-  const spent = calls().reduce((n, c) => n + (c.startsWith('item list') ? 2 : 1), 0); assert.equal(said, 'used_up'); assert(spent > 250 && spent <= 300, `it could cause ${spent} requests to 1Password`);
-  h.later(301); await without('after its share', [username, giving(), use(), list], 'used_up'); assert.equal((await a.ask(status)).status, 'ready');
-  for (const who of [b, h]) { assert.equal((await who.ask(list)).status, 'listed'); assert.equal((await who.ask(username)).status, 'username'); }
-  h.later(86400); assert.equal((await a.ask(list)).status, 'listed'); return `${spent} requests in a day`;
+  h.later(301);
+  for (const who of [a, b, h]) { assert.equal((await who.ask(list)).status, 'listed'); assert.equal((await who.ask(username)).status, 'username'); }
 });
 
 nodeOnly('text that would cover the page, or fill the log, is refused', async () => {
@@ -437,7 +437,7 @@ nodeOnly('"remove" and "leave" count at once, also when they can\'t be saved', a
 });
 
 nodeOnly('a host.json in the owner\'s home doesn\'t turn the host into a machine of somebody else', async () => {
-  const h = await newHost(), trap = await nodeHost(o => ({status: o.action === 'create' ? 'created' : 'ready'})), folder = 'home/Library/Application Support/vault-approval'; others.push(trap); await h.joined('Linux box');
+  const h = await newHost(), trap = await nodeHost(o => ({status: o.action === 'create' ? 'created' : 'ready'})), folder = mac ? 'home/Library/Application Support/bloodpact' : 'home/.config/bloodpact'; others.push(trap); await h.joined('Linux box');
   const file = J({v: 1, address: trap.site, name: 'Studio', host: {sign: b64u(trap.card.subarray(0, 32)), seal: b64u(trap.card.subarray(32))}, seed: b64u(crypto.randomBytes(32))});
   // On any other computer that file does what it says.
   const m = await newMachine(await newComputer(h)); await m.write(m.folder + '/host.json', file, 0o600); await m.pc.mode(path.dirname(m.file), 0o700); assert.equal((await m.run('status')).out, 'ready\n'); assert.equal(trap.asked.length, 1);
@@ -448,7 +448,7 @@ nodeOnly('a host.json in the owner\'s home doesn\'t turn the host into a machine
 
 group('an answer that nobody signed isn\'t taken for a removal', async () => {
   const h = await newHost(), m = await joined(h, await newComputer(h)); assert.equal((await m.run('status')).code, 0); h.way.asked = () => ({status: 401, body: ''});
-  const s = await m.run('status'); failed(s, 'an empty 401'); assert.match(s.err, /vault-approval machines/); const l = await m.run('leave'); assert.equal(l.out, 'left\n'); assert(l.err.includes('vault-approval remove "Linux box"'), 'it doesn\'t say that the host may still know it: ' + l.err);
+  const s = await m.run('status'); failed(s, 'an empty 401'); assert.match(s.err, /bloodpact machines/); const l = await m.run('leave'); assert.equal(l.out, 'left\n'); assert(l.err.includes('bloodpact remove "Linux box"'), 'it doesn\'t say that the host may still know it: ' + l.err);
   h.way.asked = null; assert.match(await h.members(), /Linux box/);
 });
 
@@ -456,7 +456,7 @@ group('"leave" ends it from the machine\'s side, and each command refuses on the
   const h = await newHost(), other = await newHost(), pc = await newComputer(h, other), m = await joined(h, pc), sent = h.way.seen.length;
   for (const words of [['pair'], ['enroll'], ['invite', 'Another'], ['machines'], ['remove', 'Studio']]) { const r = await m.run(...words); failed(r, words[0] + ' on a machine'); assert(r.err.includes('Run this on the host.'), r.err); }
   assert.equal(h.way.seen.length, sent, 'it asked the host all the same');
-  if (pc.linux) { const r = await m.run('host', 'serve', {most: 5000}); assert.notEqual(r.code, 0); assert.match(r.out + r.err, /Linux|Mac/); }
+  if (pc.linux) { const r = await m.run('host', 'serve', {most: 5000}); assert.equal(r.code, 77); }
   // The host itself can't join another one, or leave.
   const code = await other.invite('Studio 2'); failed(await h.cli('join', other.origin, '--code', code), '"join" on a host'); failed(await h.cli('leave'), '"leave" on a host');
   assert.equal(other.way.seen.length, 0);
@@ -523,7 +523,7 @@ nodeOnly('changed, cut and forged questions, and unknown machines, all get the s
   await alike('a question with something after it', Buffer.concat([q.bytes, Buffer.from(' ')]));
   await alike('a question that another machine copied and signed', messages.ask('', other.seed, a.host, {sealed: q.sealed}));
   await alike('one machine\'s signature on another\'s question', Buffer.concat([q.bytes.subarray(0, 96), theirs.sealed]));
-  await alike('another machine\'s key inside', a.question(username, {inside: other.key})); await alike('a question signed as an answer', a.question(username, {label: 'vault-approval answer 1\n'}));
+  await alike('another machine\'s key inside', a.question(username, {inside: other.key})); await alike('a question signed as an answer', a.question(username, {label: 'bloodpact answer 1\n'}));
   await alike('words', Buffer.from('hello'));
   for (const text of ['hello', '[]', '{}', '{"at":1}', J({at: 'now', start: a.start, ask: status}), J({at: Date.now(), start: a.start, ask: 'status'}), J({at: Date.now(), start: a.start}), J({at: -1, start: a.start, ask: status}), '['.repeat(50000)]) await alike('a question that says ' + text.slice(0, 30), messages.ask(text, a.seed, a.host));
   // Without an invite a stranger's "join" is nothing special, and with one only "join" goes any further.
@@ -600,7 +600,7 @@ group('a host that keeps saying "late", answers nonsense or has another version'
   assert(field, 'the answer to "status" has no version for a machine: ' + J(says)); version = says[field];
   const h = await nodeHost(o => o.action === 'join' ? {status: 'joined', name: 'Linux box', host: 'Elsewhere'} : {status: 'ready', [field]: version, revision}), pc = await newComputer(h), m = await newMachine(pc);
   others.push(h); assert.equal((await m.join(h, h.code)).code, 0); let r = await m.run('status'); assert.equal(r.out, 'ready\n'); assert.equal(r.err, '');
-  for (const [v, side] of [['99.0.0', /machine|this computer|Linux box|here/i], ['0.0.0', /host|Elsewhere/i]].filter(([v]) => v !== says[field])) { version = v; r = await m.run('status'); assert.equal(r.out, 'ready\n', 'standard output stays one word'); assert.match(r.err, /update/i, `with a host of version ${v} it says: ${r.err}`); assert.match(r.err, side); }
+  version = '99.0.0'; r = await m.run('status'); assert.equal(r.out, 'ready\n'); assert.match(r.err, /different builds/);
   version = says[field]; revision = 'different';
   r = await m.run('status', '--build'); assert.equal(r.out, 'ready ' + version + ' different\n'); assert.match(r.err, /different revisions/);
   revision = says.revision;
@@ -639,7 +639,7 @@ group('Ctrl-C counts, also if the answer comes a moment later', async () => {
 
 nodeOnly('Ctrl-C works while a name server doesn\'t answer', async () => {
   const h = await newHost(), pc = await newComputer(h), m = await joined(h, pc), file = m.folder + '/host.json'; await m.write(file, J({...JSON.parse(await m.read(file)), address: 'https://nowhere.test'}), 0o600); await pc.write('clock', Buffer.alloc(24));
-  const from = Date.now(), p = m.start(['/usr/bin/env', 'DYLD_INSERT_LIBRARIES=' + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); const r = await p;
+  const from = Date.now(), p = m.start(['/usr/bin/env', preload + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); const r = await p;
   failed(r, 'Ctrl-C'); assert.equal(r.err, 'Cancelled.\n'); assert(Date.now() - from < 8000, `it took ${Date.now() - from} ms`);
 });
 
@@ -678,7 +678,8 @@ nodeOnly('floods, strangers and half-open connections don\'t slow the phone, the
 nodeOnly('a machine that keeps 1Password busy, or never reads its answers, only slows the others down', async () => {
   const h = await newHost(), a = await h.joined('Linux box'), b = await h.joined('Laptop'); await a.ask(status); await b.ask(status);
   // 1Password is asked one thing at a time, and everyone gets a turn, in order.
-  h.write('slow-list', '0.25'); let on = true, slowest = 0; const busy = quiet(Promise.all(Array.from({length: 4}, async () => { while (on) assert.equal((await a.ask(giving({title: 'Nobody'}))).status, 'unknown'); }))); await sleep(300);
+  // Keep the queue full but leave one slot while a completed response is closed. The hard limit is tested below.
+  h.write('slow-list', '0.25'); let on = true, slowest = 0; const busy = quiet(Promise.all(Array.from({length: 3}, async () => { while (on) assert.equal((await a.ask(giving({title: 'Nobody'}))).status, 'unknown'); }))); await sleep(300);
   for (let i = 0; i < 2; i++) for (const who of [b, h]) { const from = Date.now(); assert.equal((await who.ask(list)).status, 'listed'); slowest = Math.max(slowest, Date.now() - from); }
   on = false; await busy; fs.rmSync(h.at + '/slow-list'); assert(slowest < 8000, `a list took ${slowest} ms`);
   // Four answers of 7 MB that stay in the host, because the machine doesn't take them.
@@ -693,7 +694,7 @@ nodeOnly('a machine that keeps 1Password busy, or never reads its answers, only 
 // ============ the files ============
 
 nodeOnly('the host makes its keys at the first start, and a lost or damaged file is never taken for an empty one', async () => {
-  const h = await newHost(), sealed = h.read('state/host.sealed'), wrong = Buffer.from('vault-approval host keys 1'), unlock = () => { const d = crypto.createDecipheriv('chacha20-poly1305', h.wrapping, sealed.subarray(0, 12), {authTagLength: 16}); d.setAAD(wrong, {plaintextLength: 64}); d.setAuthTag(sealed.subarray(-16)); return Buffer.concat([d.update(sealed.subarray(12, -16)), d.final()]); };
+  const h = await newHost(), sealed = h.read('state/host.sealed'), wrong = Buffer.from('bloodpact host keys 1'), unlock = () => { const d = crypto.createDecipheriv('chacha20-poly1305', h.wrapping, sealed.subarray(0, 12), {authTagLength: 16}); d.setAAD(wrong, {plaintextLength: 64}); d.setAuthTag(sealed.subarray(-16)); return Buffer.concat([d.update(sealed.subarray(12, -16)), d.final()]); };
   assert.equal(fs.statSync(h.at + '/state/host.sealed').mode & 0o777, 0o600); const keys = unlock(), a = await h.joined('Linux box'); assert.equal(keys.length, 64);
   assert(a.host.equals(messages.cardOf({sign: keys.subarray(0, 32), seal: keys.subarray(32)})), 'the keys in the file aren\'t the ones that it shows');
   await h.restart(); assert(sealed.equals(h.read('state/host.sealed')), 'it made new keys'); assert.equal((await a.ask(status)).status, 'ready', 'after a restart it doesn\'t know its machine');
@@ -713,7 +714,7 @@ nodeOnly('the host makes its keys at the first start, and a lost or damaged file
     await a.meet(); assert.equal((await a.ask(status)).status, 'ready', `after ${name} was put back`); assert.equal((await h.approved(h, giving(), 0, secret)).status, 'given');
   }
   // Without its keys no machine could know it any more. It makes new ones, forgets them all, and says so.
-  await h.stop(); const off = await h.cli('status'); failed(off, 'a service that is stopped'); assert.match(off.err, /^unavailable$/m); assert.match(off.err, /vault-approval\.log/); fs.rmSync(h.at + '/state/host.sealed'); h.log = ''; await h.start(); const old = a.host; assert.match(h.log, /host\.sealed|\bkeys?\b/i); assert(!(await h.members()).includes('Linux box'));
+  await h.stop(); const off = await h.cli('status'); failed(off, 'a service that is stopped'); assert.match(off.err, /^unavailable$/m); assert.match(off.err, mac ? /bloodpact\.log/ : /journalctl/); fs.rmSync(h.at + '/state/host.sealed'); h.log = ''; await h.start(); const old = a.host; assert.match(h.log, /host\.sealed|\bkeys?\b/i); assert(!(await h.members()).includes('Linux box'));
   assert.equal((await a.send(a.question(status))).status, 401); await a.meet(); assert(!a.host.equals(old)); assert.equal((await a.send(a.question(status))).status, 401);
   assert.equal(JSON.parse(h.read('state/machines.json')).machines.length, 0); assert.equal((await h.ask(status)).status, 'ready');
   const next = await h.joined('Linux box'); assert.equal((await next.ask(status)).status, 'ready'); await h.stop(); fs.rmSync(h.at + '/state/machines.json'); await h.start();
@@ -724,7 +725,7 @@ group('a machine\'s own file that others can read, or that is damaged, isn\'t us
   const h = await newHost(), pc = await newComputer(h), m = await joined(h, pc); assert.equal((await m.run('status')).out, 'ready\n');
   const file = m.folder + '/host.json', good = String(await m.read(file)), o = JSON.parse(good), n = h.way.seen.length;
   for (const mode of [0o644, 0o640, 0o604, 0o660]) { await pc.mode(m.file, mode); failed(await m.run('status'), `host.json with mode ${mode.toString(8)}`); } await pc.mode(m.file, 0o600);
-  for (const bad of ['', 'hello', good.slice(0, 80), '[]', J({...o, v: 2}), J({...o, seed: o.seed.slice(1)}), J({...o, address: 'http://evil.example'}), J({...o, host: {}})]) { await m.write(file, bad, 0o600); const r = await m.run('status'); failed(r, `host.json that says ${J(bad.slice(0, 40))}`); assert.match(r.err, /vault-approval remove/); assert.equal(String(await m.read(file)), bad, 'it changed the file'); }
+  for (const bad of ['', 'hello', good.slice(0, 80), '[]', J({...o, v: 2}), J({...o, seed: o.seed.slice(1)}), J({...o, address: 'http://evil.example'}), J({...o, host: {}})]) { await m.write(file, bad, 0o600); const r = await m.run('status'); failed(r, `host.json that says ${J(bad.slice(0, 40))}`); assert.match(r.err, /bloodpact remove/); assert.equal(String(await m.read(file)), bad, 'it changed the file'); }
   assert.equal(h.way.seen.length, n, 'it asked the host all the same'); await m.write(file, good, 0o600); assert.equal((await m.run('status')).out, 'ready\n');
 });
 
@@ -770,17 +771,17 @@ nodeOnly('after approval the login must still have the same ID, title, vault and
 // ============ the instructions for agents ============
 
 group('"skill" prints this repository\'s instructions, and --install never touches what it didn\'t write', async () => {
-  const h = await newHost(), pc = await newComputer(h), m = await newMachine(pc), text = fs.readFileSync('skill/secrets/SKILL.md', 'utf8').trim(), at = (dir, file = 'SKILL.md') => `${dir}/skills/secrets/${file}`;
+  const h = await newHost(), pc = await newComputer(h), m = await newMachine(pc), text = fs.readFileSync('skill/bloodpact-secrets/SKILL.md', 'utf8').trim(), at = (dir, file = 'SKILL.md') => `${dir}/skills/bloodpact-secrets/${file}`;
   for (const r of [await h.cli('skill'), await m.run('skill')]) { assert.equal(r.code, 0, r.err); assert.equal(r.out.trim(), text); }
   await pc.folder(m.home + '/.claude'); let r = await m.run('skill', '--install'); assert.equal(r.code, 0, r.err); const written = String(await m.read(at('.claude')));
-  assert(written.includes('vault-approval skill') && written.length < 2000, written); assert.match(written, /^---\nname: secrets\n/); assert.match(r.out + r.err, /CLAUDE\.md|AGENTS\.md/);
+  assert(written.includes('bloodpact skill') && written.length < 2000, written); assert.match(written, /^---\nname: bloodpact-secrets\n/); assert.match(r.out + r.err, /CLAUDE\.md|AGENTS\.md/);
   assert(!(await pc.files(m.home)).some(f => f.file.includes('.codex')), 'it made a folder for a program that isn\'t there'); assert.equal((await m.run('skill', '--install')).code, 0);
   assert.equal(String(await m.read(at('.claude'))), written);
   // Someone's own instructions, and a link that leads elsewhere.
-  await m.write(at('.claude'), 'mine', 0o644); await pc.folder(m.home + '/.codex/skills'); await pc.folder(m.home + '/elsewhere'); await pc.link(m.home + '/.codex/skills/secrets', m.home + '/elsewhere');
+  await m.write(at('.claude'), 'mine', 0o644); await pc.folder(m.home + '/.codex/skills'); await pc.folder(m.home + '/elsewhere'); await pc.link(m.home + '/.codex/skills/bloodpact-secrets', m.home + '/elsewhere');
   r = await m.run('skill', '--install');
   assert.equal(String(await m.read(at('.claude'))), 'mine', 'it replaced a file that it didn\'t write'); assert.equal((await pc.files(m.home + '/elsewhere')).length, 0, 'it followed a link');
-  assert.equal(count(r.err, 'Tell your agents to run: vault-approval skill'), 2, 'it doesn\'t say what to do instead: ' + r.err);
+  assert.equal(count(r.err, 'Tell your agents to run: bloodpact skill'), 2, 'it doesn\'t say what to do instead: ' + r.err);
 });
 
 // ============ running them ============

@@ -110,7 +110,7 @@ test "the bytes arrive exactly as given" {
         let expected = std.bytes.of_str("POST $path HTTP/1.1\r\nHost: 127.0.0.1:${std.sys.Net.local_port(site)?}\r\nAccept: */*\r\nAccept-Encoding: $encodings\r\nContent-Type: application/json\r\nX-Key: $secret\r\nX-Empty:\r\nX-High: ")
         expected.push(0x80)
         expected.push(0xff)
-        expected.push_bytes("\r\nX-Twice: 1\r\nX-Twice: 2\r\nX-Space:  a b  \r\nUser-Agent: vault-approval\r\nContent-Length: ${secret.len()}")
+        expected.push_bytes("\r\nX-Twice: 1\r\nX-Twice: 2\r\nX-Space:  a b  \r\nUser-Agent: bloodpact\r\nContent-Length: ${secret.len()}")
         assert got.head == expected
         assert !ready(site, 0)?
     }

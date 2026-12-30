@@ -2,8 +2,8 @@
 namespace app
 
 priv fn at_home(home: str) -> Here {
-    let nothing = core.Settings { root: "", state: "", service_uid: 1, root_uid: 1, op: "", lifetime_ms: 1, gap_ms: 1, pasteboard: .Private { name: "org.local.vault-approval.test.files" } }
-    Here { settings: nothing, mac: MAC, home: home.clone(), spot: .Machine }
+    let nothing = core.Settings { root: "", state: "", service_uid: 1, root_uid: 1, helper: "", lifetime_ms: 1, gap_ms: 1, pasteboard: .Private { name: "org.local.bloodpact.test.files" } }
+    Here { settings: nothing, platform: paths(false).1, home: home.clone(), spot: .Machine }
 }
 
 priv fn change_mode(mode: str, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -18,7 +18,7 @@ priv fn why_not(h: Here, name: str) -> str needs { std.os.Libc, std.sys.Fs } {
 
 test "a file is private from the start, comes back, is replaced and goes" {
     provide { std.os.Libc, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-files")?
+        let t = std.r#test.TempDir.with_prefix("bp-files")?
         defer t.close()?
         let h = at_home(t.path())
         let dir = folder(h)?
@@ -36,7 +36,7 @@ test "a file is private from the start, comes back, is replaced and goes" {
 
 test "a file or folder that isn't this user's alone is refused, and so is a link" {
     provide { std.os.Libc, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-files")?
+        let t = std.r#test.TempDir.with_prefix("bp-files")?
         defer t.close()?
         let h = at_home(t.path())
         let dir = folder(h)?
@@ -67,7 +67,7 @@ priv fn with_root(root: str, home: str) -> Here { Here { settings: core.Settings
 
 test "a computer is what it has files for" {
     provide { std.os.Libc, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-files")?
+        let t = std.r#test.TempDir.with_prefix("bp-files")?
         defer t.close()?
         let root = t.path()
         assert spot(with_root(root, root)) is .Neither && spot(with_root(root, "")) is .Neither
@@ -81,7 +81,7 @@ test "a computer is what it has files for" {
 
 test "what a save that was cut off left behind goes, and nothing else" {
     provide { std.os.Libc, std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-files")?
+        let t = std.r#test.TempDir.with_prefix("bp-files")?
         defer t.close()?
         let h = at_home(t.path())
         sweep(h)

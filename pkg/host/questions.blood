@@ -4,8 +4,7 @@ namespace host
 
 /// How many questions may be on their way in at once. The other connections stay free for the phone's page.
 priv const ARRIVING_MOST: u64 = 256
-/// The same for one address, if whatever serves HTTPS says which it is. Tailscale does, so one computer that sends
-/// slowly on purpose can't keep the others out.
+/// Per-address limit when the HTTPS proxy supplies a client address.
 priv const ARRIVING_EACH: u64 = 16
 /// Longer than the web server lets one take. It doesn't say so when it gives up on one.
 priv const ARRIVING_FOR: u64 = 12 * core.SECOND

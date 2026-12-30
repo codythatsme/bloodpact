@@ -1,4 +1,4 @@
-/// `vault-approval skill`: what agents are told. The text itself is skill/secrets/SKILL.md.
+/// `bloodpact skill`: what agents are told. The text itself is skill/bloodpact-secrets/SKILL.md.
 namespace app
 
 /// An agent program, its folder in the user's home, and the file there with what it should always remember.
@@ -7,15 +7,15 @@ priv struct Agent { name: str, folder: str, notes: str }
 priv fn agents() -> Vec<Agent> { [Agent { name: "Claude Code", folder: ".claude", notes: "CLAUDE.md" }, Agent { name: "Codex", folder: ".codex", notes: "AGENTS.md" }] }
 
 /// By this we know our own file again.
-priv const MARK: str = "<!-- Written by: vault-approval skill --install -->"
-priv const NOTE: str = "For any password, API key, token or sign-in, use the `secrets` skill first. Send a secret straight to where it is used, and never read, print or screenshot it."
+priv const MARK: str = "<!-- Written by: bloodpact skill --install -->"
+priv const NOTE: str = "For any password, API key, token or sign-in, use the `bloodpact-secrets` skill first. Send a secret straight to where it is used, and never read, print or screenshot it."
 
-priv const TELL_THEM: str = "Tell your agents to run: vault-approval skill"
+priv const TELL_THEM: str = "Tell your agents to run: bloodpact skill"
 
 /// The name and description of the whole text, and then only where to find it. So it can't get old.
 priv fn short_skill() -> str {
     let head = SKILL[..std.bytes.find(SKILL, 4, SKILL.len(), "---\n") + 4].clone()
-    "$head\n$MARK\n\nRun `vault-approval skill` and follow all of what it prints before you ask for anything.\n"
+    "$head\n$MARK\n\nRun `bloodpact skill` and follow all of what it prints before you ask for anything.\n"
 }
 
 /// Writes the short text for each agent program that is used here, and says what to add to its notes. Those are the
@@ -30,7 +30,7 @@ priv fn install_skill(h: Here) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
         used += 1
         try {
             install_in(folder)?
-            std.sys.Stdio.eprintln("${a.name} has it: $folder/skills/secrets/SKILL.md")
+            std.sys.Stdio.eprintln("${a.name} has it: $folder/skills/bloodpact-secrets/SKILL.md")
             notes.push("$folder/${a.notes}")
         } catch {
             LeftAlone { why } => std.sys.Stdio.eprintln("${a.name}: $why, so it was left alone. $TELL_THEM")
@@ -49,7 +49,7 @@ priv struct LeftAlone { why: str }
 /// Fails rather than follow a link or replace what somebody else wrote.
 priv fn install_in(folder: str) needs { std.sys.Fs } fails { LeftAlone, std.sys.IoError } {
     let at = folder.clone()
-    for name in ["", "/skills", "/secrets"] {
+    for name in ["", "/skills", "/bloodpact-secrets"] {
         at.push(name)
         match kind_of(at)? {
             .Some(.Dir) => ()

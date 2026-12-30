@@ -1,14 +1,14 @@
-/// `host serve`, which launchd runs, and `host check`.
+/// `host serve`, started by the operating system, and `host check`.
 namespace host
 
-pub bundle System = { std.sys.Host, std.tasks.Tasks, native.Raw, native.Peers, native.curl.Raw, sodium.Raw, p256.Raw }
+pub bundle System = { std.os.Libc, std.sys.Host, std.tasks.Tasks, native.Raw, native.Peers, native.curl.Raw, sodium.Raw, p256.Raw }
 
-/// What launchd sees: the wrong user, something wrong at the start, and something wrong later.
+/// What the service manager sees: the wrong user, something wrong at the start, and something wrong later.
 priv const WRONG_USER: u8 = 77
 priv const NO_START: u8 = 78
 priv const STOPPED: u8 = 70
 
-/// Runs the host until the computer or launchd stops it. The answer is the program's exit status.
+/// Runs the host until the computer or service manager stops it. The answer is the program's exit status.
 pub fn serve(s: core.Settings) -> u8 needs { System } {
     if !is_service(s) { return WRONG_USER }
     sodium.start()
@@ -18,7 +18,8 @@ pub fn serve(s: core.Settings) -> u8 needs { System } {
         log("start - config.json ${f.status()}")
         return NO_START
     } }
-    if config.notify is .None { log("start - nothing rings the phone, because config.json has no notify") }
+    if config.notify is .None { log("start - notifications disabled") }
+    if (try catalog()) is .Err(_) { log("start - invalid password provider catalog"); return NO_START }
     let h = Host { settings: s.clone(), config }
     let door = open_door(s.state) catch { std.sys.IoError { path, kind } => {
         log("start - $path $kind")
@@ -37,7 +38,23 @@ pub fn serve(s: core.Settings) -> u8 needs { System } {
     STOPPED
 }
 
-priv fn is_service(s: core.Settings) -> bool { s.service_uid > 0 && std.os.current_euid() == Option<u32>.Some(s.service_uid) }
+/// Only the installer writes this public identity, inside the protected installation directory.
+/// A test supplies its own nonzero UID and never touches the production directory.
+pub fn service_user(s: core.Settings) -> Option<u32> needs { std.os.Libc, std.sys.Fs } {
+    if s.service_uid != 0 { return .Some(s.service_uid) }
+    let path = "${s.root}/service.uid"
+    let folder = std.os.lstat_bytes(std.bytes.of_str(s.root)) ?? { return .None }
+    let file = std.os.lstat_bytes(std.bytes.of_str(path)) ?? { return .None }
+    if std.sys.stat_uid(folder) != 0 || std.sys.stat_mode(folder) & 0o170022 != 0o040000 { return .None }
+    if std.sys.stat_uid(file) != 0 || std.sys.stat_mode(file) & 0o170022 != 0o100000 { return .None }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 16) ?? { return .None }
+    let n = std.num.parse_u64((raw.to_str() ?? "").trim()) ?? 0
+    if n == 0 || n >= 4294967295 { .None } else { .Some(n.to_u32()) }
+}
+
+priv fn is_service(s: core.Settings) -> bool needs { std.os.Libc, std.sys.Fs } {
+    if service_user(s) is .Some(uid) { std.os.current_euid() == Option<u32>.Some(uid) } else { false }
+}
 
 /// One request on each connection, and ten seconds to make it. At most half of the connections can be questions that are
 /// still coming in and 68 wait for an answer, so the phone's page always finds one. If all are taken, the next has to
@@ -63,7 +80,7 @@ priv fn run(h: Host, door: std.os.Fd, move server: http.BoundServer) needs { Sys
     let s = h.settings.clone()
     let (ears, mouth, machines) = open_machines(s)
     provide {
-        Desk.Memory(h.config.name.clone(), machines, s.gap_ms * 1_000_000), Bell.Live, Roll.File(s.state), Keys.Held(move ears, move mouth), Lines.Live(server.handle()), Op.Cli(s.op, s.state)
+        Desk.Memory(h.config.name.clone(), machines, s.gap_ms * 1_000_000), Bell.Live, Roll.File(s.state), Keys.Held(move ears, move mouth), Lines.Live(server.handle()), onepassword.Op.Cli(s.helper, s.state), onepassword.Adapter
         http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.None
     } {
         scope {
@@ -117,6 +134,10 @@ priv fn open_machines(s: core.Settings) -> (Option<core.wire.HostKeys>, Option<c
 
 /// Opens the files that are there and changes nothing. Prints "ok", or each one that can't be used.
 pub fn check(s: core.Settings) -> u8 needs { System } {
+    provide { onepassword.Op.Cli(s.helper, s.state), onepassword.Adapter } { check_files(s) }
+}
+
+priv fn check_files(s: core.Settings) -> u8 needs { System, provider.Vault } {
     if !is_service(s) {
         std.sys.Stdio.eprintln("Run this as the service user.")
         return WRONG_USER

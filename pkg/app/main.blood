@@ -1,32 +1,45 @@
+/// Fixed installation paths. Host code never consults a caller's environment for the service identity or program.
 namespace app
 
-/// Fixed. No flag, variable or file changes any of it. HOME only says where a machine keeps its own key.
-priv const REAL: core.Settings = core.Settings {
-    root: "/Library/PrivilegedHelperTools/org.local.vault-approval"
-    state: "/private/var/db/org.local.vault-approval"
-    // _vaultapproval, which install.sh makes with this number.
-    service_uid: 457
-    root_uid: 0
-    op: "/Library/PrivilegedHelperTools/org.local.vault-approval/op"
-    lifetime_ms: 180_000
-    gap_ms: 8_000
-    pasteboard: .General
+pub struct Platform {
+    pub unit: str
+    pub client: str
+    pub lock: str
+    pub path: str
+    pub program: str
+    pub port: u64
+    pub linux: bool
 }
 
-priv const MAC: Mac = Mac {
-    plist: "/Library/LaunchDaemons/org.local.vault-approval.plist"
-    client: "/usr/local/bin/vault-approval"
-    lock: "/private/var/root"
-    path: "/usr/bin:/bin:/usr/sbin:/sbin"
-    program: ""
-    port: 7790
-    outside: 17790
+priv fn paths(linux: bool) -> (core.Settings, Platform) {
+    let root = if linux { "/opt/bloodpact" } else { "/Library/PrivilegedHelperTools/org.local.bloodpact" }
+    let settings = core.Settings {
+        root: root.clone()
+        state: if linux { "/var/lib/bloodpact" } else { "/private/var/db/org.local.bloodpact" }
+        service_uid: 0
+        root_uid: 0
+        helper: "$root/provider"
+        lifetime_ms: 180_000
+        gap_ms: 8_000
+        pasteboard: .General
+    }
+    let platform = Platform {
+        unit: if linux { "/etc/systemd/system/bloodpact.service" } else { "/Library/LaunchDaemons/org.local.bloodpact.plist" }
+        client: "/usr/local/bin/bloodpact"
+        lock: if linux { "/run/bloodpact-setup" } else { "/private/var/root" }
+        path: "/usr/bin:/bin:/usr/sbin:/sbin"
+        program: ""
+        port: 7790
+        linux
+    }
+    (settings, platform)
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.os.Libc } {
         provide { std.os.ExitCleanup, std.tasks.PoolTasks, native.Raw, native.Peers.Live, native.curl.Raw, sodium.Raw, p256.Raw } {
-            run(REAL, MAC, std.sys.home_dir() ?? "", std.os.args_bytes())
+            let (settings, platform) = paths(std.os.target() is .Linux)
+            run(settings, platform, std.sys.home_dir() ?? "", std.os.args_bytes())
         }
     }
 }

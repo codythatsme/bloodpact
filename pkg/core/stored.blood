@@ -4,27 +4,27 @@ namespace core
 // ---- config.json, written by the installer
 
 @derive(std.Json)
-priv struct Written { uid: u32, origin: str, port: u16, pins: Map<str, str>, name: str = "Mac", notify: std.json.Value = .Null }
+priv struct Written { uid: u32, origin: str, port: u16, pins: Map<str, str>, name: str, notify: std.json.Value = .Null }
 
 pub struct Pin { pub site: str, pub hash: Vec<u8> }
 
 pub struct Config {
     /// The only user, besides root, whose programs may ask.
     pub uid: u32
-    /// Where notifications go. Without it nothing rings, and the owner looks at the page.
+    /// Where notifications go. When absent the owner opens the page directly.
     pub notify: Option<Doorbell>
     /// The address the phone opens.
     pub site: Origin
     pub port: u16
     pub pins: Vec<Pin>
-    /// What this host is called, on the phone and among its machines. Files from before there were machines don't say.
+    /// What this host is called, on the phone and among its machines.
     pub name: str
 }
 
 pub fn Config.read(file: [u8]) -> Config fails { Failure } {
     let c: Written = std.json.decode_bytes<Written>(file) catch { _ => fail .Invalid }
     let .Some(site) = Origin.read(c.origin) else { fail .Invalid }
-    if c.uid < 501 || c.port < 1024 { fail .Invalid }
+    if c.uid == 0 || c.uid == 4294967295 || c.port < 1024 { fail .Invalid }
     if !is_name(c.name) { fail .Invalid }
     if site.text() != c.origin || !site.can_be_home() { fail .Invalid }
     let pins: Vec<Pin> = []
@@ -48,44 +48,70 @@ pub fn Config.pin(c: Config, site: Origin) -> Option<Vec<u8>> {
 
 // ---- account.sealed
 
-/// The 1Password token and the vault it opens. On disk it is nonce (12), ciphertext, tag (16): ChaCha20-Poly1305 with
-/// no extra data, under the 32 bytes of `wrapping.key`.
-pub linear struct Account { pub vault: str, pub token: sodium.Secret }
+/// A fresh host-generated instance distinguishes a reconnection to the very same scope.
+@derive(Eq, Show)
+pub struct Binding { pub provider_id: str, pub method: str, pub scope: str, pub instance: str }
 
-pub fn Account.close(move a: Account) needs { sodium.Raw } {
-    let Account { token, .. } = move a
-    sodium.Secret.close(move token)
+pub fn Binding.new(provider_id: str, method: str, scope: str) -> Binding needs { sodium.Raw } {
+    Binding { provider_id: provider_id.clone(), method: method.clone(), scope: scope.clone(), instance: std.enc.hex_str(sodium.random(16)) }
 }
 
-pub fn is_token(s: [u8]) -> bool { s.len() >= 64 && s.len() <= 16004 && s.starts_with("ops_") && is_made_of(s, "_.-") }
+priv fn Binding.valid(b: Binding) -> bool {
+    identifier(b.provider_id) && identifier(b.method) && opaque(b.scope) &&
+        b.instance.len() == 32 && is_low(b.instance, "") && std.bytes.of_str(b.instance).all { c => std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f') }
+}
 
-/// Every way that it can be damaged is the same to us: it can't be used.
+/// A structured identifier. Provider and item identifiers may contain delimiters.
+pub fn Binding.key(b: Binding) -> str { std.json.encode([b.provider_id.clone(), b.method.clone(), b.scope.clone(), b.instance.clone()].to_vec()) }
+
+/// Only the adapter interprets the credential. Keep the connection separate from the host's machine keys.
+pub linear struct Account { pub binding: Binding, pub credential: sodium.Secret }
+priv const ACCOUNT_CONTEXT: str = "bloodpact provider connection 1"
+
+pub fn Account.close(move a: Account) needs { sodium.Raw } {
+    let Account { credential, .. } = move a
+    sodium.Secret.close(move credential)
+}
+
+/// Build an in-memory candidate for a read check before persisting it, or reopen a sealed connection.
+pub fn Account.new(b: Binding, credential: str) -> Account needs { sodium.Raw } fails { Failure } {
+    if !b.valid() || credential.len() > CREDENTIAL_MOST { fail .Unavailable }
+    let copy = std.bytes.of_str(credential)
+    Account { binding: b.clone(), credential: sodium.Secret.take(mut copy) }
+}
+
 pub fn Account.open(file: [u8], key: sodium.Secret) -> Account needs { sodium.Raw } fails { Failure } {
-    let text = sodium.unlock(file, "", key) catch { _ => fail .Unavailable }
+    let text = sodium.unlock(file, ACCOUNT_CONTEXT, key) catch { _ => fail .Unavailable }
     defer sodium.Secret.close(move text)
     try {
         let c = whole(text.view())?
-        let vault = c.field("id")?.as_str()?
-        let copy = c.field("token")?.as_str()?
-        let token = std.bytes.of_str(copy)
-        std.text.zeroize(mut copy)
-        if !is_id(vault) || !is_token(token) { fail Failure.Unavailable }
-        Account { vault, token: sodium.Secret.take(mut token) }
+        let binding = Binding {
+            provider_id: c.field("provider")?.as_str()?, method: c.field("method")?.as_str()?
+            scope: c.field("scope")?.as_str()?, instance: c.field("instance")?.as_str()?
+        }
+        let copy = c.field("credential")?.as_str()?
+        defer std.text.zeroize(mut copy)
+        Account.new(binding, copy)?
     } catch {
         std.json.Bad { .. } => fail .Unavailable
         _ => ?
     }
 }
 
-pub fn Account.seal(vault: str, token: str, key: sodium.Secret) -> Vec<u8> needs { sodium.Raw } fails { Failure } {
-    let w = std.json.Writer.with_capacity(token.len() + 128)
+pub fn Account.seal(b: Binding, credential: str, key: sodium.Secret) -> Vec<u8> needs { sodium.Raw } fails { Failure } {
+    if !b.valid() || credential.len() > CREDENTIAL_MOST { fail .Unavailable }
+    let w = std.json.Writer.with_capacity((credential.len() + b.scope.len()) * 6 + 512)
     w.begin_object()
-    w.field_str("id", vault)
-    w.field_str("token", token)
+    w.field_str("provider", b.provider_id)
+    w.field_str("method", b.method)
+    w.field_str("scope", b.scope)
+    w.field_str("instance", b.instance)
+    w.field_str("credential", credential)
     w.end_object()
     let text = w.finish_bytes()
     defer text.zeroize()
-    try { sodium.lock(text, "", key)? } catch { sodium.Refused.Forged => fail .Unavailable }
+    if text.len() > 65508 { fail .Unavailable }
+    try { sodium.lock(text, ACCOUNT_CONTEXT, key)? } catch { sodium.Refused.Forged => fail .Unavailable }
 }
 
 // ---- passkeys.json

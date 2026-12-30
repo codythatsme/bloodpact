@@ -19,7 +19,7 @@
 /* From libsodium, which pkg/sodium builds. */
 int crypto_hash_sha256(unsigned char *out, const unsigned char *in, unsigned long long n);
 #if defined(__APPLE__)
-int va_trusted(const char *host, uint8_t *const *der, const size_t *len, int n, char *why, size_t room); /* trust.c */
+int bp_trusted(const char *host, uint8_t *const *der, const size_t *len, int n, char *why, size_t room); /* trust.c */
 enum { ASKS_SYSTEM = 1 };
 #else
 enum { ASKS_SYSTEM = 0 };
@@ -205,7 +205,7 @@ static int system_trusts(Http *h, const struct curl_certinfo *info) {
     /* curl.blood's check leaves only a plain name or address here, with no user name or brackets. */
     const char *from = strstr(h->url, "://") + 3;
     char *host = strndup(from, strcspn(from, ":/?"));
-    ok = ok && host && va_trusted(host, der, len, n, h->refused, sizeof h->refused);
+    ok = ok && host && bp_trusted(host, der, len, n, h->refused, sizeof h->refused);
     free(host);
     while (n) free(der[--n]);
     return ok;
@@ -234,17 +234,23 @@ static char *text(const uint8_t *d, size_t n) {
     return s;
 }
 
-int32_t va_http_state(void) { pthread_once(&once, load); return C.state; }
-size_t va_http_version(uint8_t *out, size_t n) {
-    if (va_http_state() == NO_LIBCURL) return 0;
+int32_t bp_http_state(int32_t pins) {
+    pthread_once(&once, load);
+    if (C.state != OK) return C.state;
+    /* HTTP09_ALLOWED needs 7.64.0. Checking the certificate before sending needs PREREQFUNCTION (7.80.0). */
+    unsigned int minimum = (pins || ASKS_SYSTEM) ? 0x075000 : 0x074000;
+    return C.version(0)->version_num >= minimum ? OK : TOO_OLD;
+}
+size_t bp_http_version(uint8_t *out, size_t n) {
+    if (bp_http_state(0) == NO_LIBCURL) return 0;
     version_info *v = C.version(0); char s[256];
     int k = snprintf(s, sizeof s, "%s %s", v->version, v->ssl_version ? v->ssl_version : "no TLS");
     size_t m = k < 0 ? 0 : (size_t)k; if (m > n) m = n;
     memcpy(out, s, m); return m;
 }
 
-uint64_t va_http_new(const uint8_t *method, size_t mn, const uint8_t *url, size_t un, const uint8_t *pin, size_t pn, uint64_t most, uint64_t idle_ms) {
-    if (va_http_state() != OK || (pn != 0 && pn != 32)) return 0;
+uint64_t bp_http_new(const uint8_t *method, size_t mn, const uint8_t *url, size_t un, const uint8_t *pin, size_t pn, uint64_t most, uint64_t idle_ms) {
+    if (bp_http_state(pn != 0) != OK || (pn != 0 && pn != 32)) return 0;
     Http *h = calloc(1, sizeof *h);
     if (!h) return 0;
     h->method = text(method, mn); h->url = text(url, un); h->most = most; h->idle_ms = idle_ms;
@@ -253,7 +259,7 @@ uint64_t va_http_new(const uint8_t *method, size_t mn, const uint8_t *url, size_
     return (uint64_t)(uintptr_t)h;
 }
 
-int32_t va_http_header(uint64_t id, const uint8_t *line, size_t n) {
+int32_t bp_http_header(uint64_t id, const uint8_t *line, size_t n) {
     Http *h = (Http *)(uintptr_t)id; char *s = text(line, n);
     if (!s) return INVALID;
     struct curl_slist *l = C.append(h->lines, s);
@@ -300,8 +306,8 @@ static int run(Http *h) {
 
 static void *work(void *p) { Http *h = p; h->result = run(h); close(h->done); return NULL; }
 /* Runs the request on a thread of its own, so it holds none of the caller's task slots. Answers a
- * descriptor that reads end-of-file once it's done, or -1. Always follow it with va_http_finish. */
-int32_t va_http_start(uint64_t id, const uint8_t *body, size_t n, uint64_t connect_ms, uint64_t total_ms) {
+ * descriptor that reads end-of-file once it's done, or -1. Always follow it with bp_http_finish. */
+int32_t bp_http_start(uint64_t id, const uint8_t *body, size_t n, uint64_t connect_ms, uint64_t total_ms) {
     Http *h = (Http *)(uintptr_t)id; int ends[2]; sigset_t all, old;
     h->connect_ms = connect_ms; h->total_ms = total_ms;
     if (!put(&h->send, body, n) || pipe(ends) != 0) return -1;
@@ -316,12 +322,12 @@ int32_t va_http_start(uint64_t id, const uint8_t *body, size_t n, uint64_t conne
 }
 
 /* Ends a running request within about a second. */
-void va_http_stop(uint64_t id) { ((Http *)(uintptr_t)id)->stop = 1; }
-int32_t va_http_finish(uint64_t id, int32_t fd) { Http *h = (Http *)(uintptr_t)id; pthread_join(h->thread, NULL); close(fd); return h->result; }
-int32_t va_http_curl_code(uint64_t id) { return ((Http *)(uintptr_t)id)->code; }
+void bp_http_stop(uint64_t id) { ((Http *)(uintptr_t)id)->stop = 1; }
+int32_t bp_http_finish(uint64_t id, int32_t fd) { Http *h = (Http *)(uintptr_t)id; pthread_join(h->thread, NULL); close(fd); return h->result; }
+int32_t bp_http_curl_code(uint64_t id) { return ((Http *)(uintptr_t)id)->code; }
 /* Whether any of the request left this computer, so a caller can tell "not sent" from "no answer". */
-int32_t va_http_sent(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_REQUEST_SIZE, &n); return n > 0; }
-int32_t va_http_status(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_RESPONSE_CODE, &n); return (int32_t)n; }
+int32_t bp_http_sent(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_REQUEST_SIZE, &n); return n > 0; }
+int32_t bp_http_status(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_RESPONSE_CODE, &n); return (int32_t)n; }
 static Buf pick(uint64_t id, uint32_t which) {
     Http *h = (Http *)(uintptr_t)id;
     if (which == 0) return h->head;
@@ -329,9 +335,9 @@ static Buf pick(uint64_t id, uint32_t which) {
     return (Buf){(uint8_t *)h->error, strlen(h->error), 0};
 }
 
-size_t va_http_size(uint64_t id, uint32_t which) { return pick(id, which).len; }
-size_t va_http_read(uint64_t id, uint32_t which, uint8_t *out, size_t n) { Buf b = pick(id, which); if (n > b.len) n = b.len; if (n) memcpy(out, b.at, n); return n; }
-void va_http_free(uint64_t id) {
+size_t bp_http_size(uint64_t id, uint32_t which) { return pick(id, which).len; }
+size_t bp_http_read(uint64_t id, uint32_t which, uint8_t *out, size_t n) { Buf b = pick(id, which); if (n > b.len) n = b.len; if (n) memcpy(out, b.at, n); return n; }
+void bp_http_free(uint64_t id) {
     Http *h = (Http *)(uintptr_t)id;
     for (struct curl_slist *s = h->lines; s; s = s->next) { size_t n = strlen(s->data); wipe(s->data, n); }
     C.cleanup(h->curl); C.free_all(h->lines); drop(&h->head); drop(&h->body); drop(&h->send); free(h->method); free(h->url); free(h);

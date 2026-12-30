@@ -135,7 +135,7 @@ test "a code finds its own host and no other" {
 
 test "the eight characters of a key" {
     provide { sodium.Raw } {
-        assert check(Vec.filled(32, 0u8)) == "2ZQR-GCW8"
+        assert check(Vec.filled(32, 0u8)) == "3GJ7-WXEG"
         for n in 0..50 {
             let c = check(Vec.filled(32, n.to_u8()))
             assert c.len() == 9 && c.byte(4) == '-'

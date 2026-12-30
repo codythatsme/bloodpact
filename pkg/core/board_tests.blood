@@ -99,7 +99,7 @@ test "every machine has its own limits" {
     }
 }
 
-test "a look at the vault that can lead nowhere isn't taken, and one machine can't use up what 1Password allows" {
+test "short-term limits apply independently to each machine and expire after five minutes" {
     provide { sodium.Raw } {
         let b = board(8 * SECOND, 0)?
         let (box, laptop) = (named_machine("Linux box", 1), named_machine("Laptop", 2))
@@ -125,19 +125,13 @@ test "a look at the vault that can lead nowhere isn't taken, and one machine can
             b.count(from.key, .Look, t)?
             assert (try b.count(from.key, .Look, t + 299 * SECOND)) is .Err(.RateLimited)
         }
-        // Two machines have 300 requests to 1Password a day each. The laptop's 32 looks were 128 of them.
-        let later = t + 300 * SECOND
-        for _ in 0..13 { b.count(laptop.key, .Look, later)? }
-        for _ in 0..30 { b.count(laptop.key, .List, later)? }
-        for _ in 0..20 { b.count(laptop.key, .Username, later)? }
-        for what in [Lookup.Look, .List, .Username] { assert (try b.count(laptop.key, what, later + 300 * SECOND)) is .Err(.UsedUp) }
-        // What is covered was counted when it was looked at.
-        b.count(laptop.key, .Covered, later)?
-        // The others aren't touched by it, and the host's own agents have no such limit.
-        b.count(box.key, .Look, later)?
-        for n in 1..40 { for _ in 0..30 { b.count(HOST_KEY, .List, later + n * 300 * SECOND)? } }
-        assert (try b.count(laptop.key, .List, 86_400 * SECOND)) is .Err(.UsedUp)
-        b.count(laptop.key, .List, t + 86_400 * SECOND)?
+        for machine in [laptop.key.clone(), box.key.clone(), HOST_KEY] {
+            for n in 1..40 {
+                let at = t + n * 300 * SECOND
+                for _ in 0..30 { b.count(machine, .List, at)? }
+                assert (try b.count(machine, .List, at)) is .Err(.RateLimited)
+            }
+        }
     }
 }
 
@@ -431,5 +425,36 @@ test "the page's list has what can be answered now, and shows that the owner is 
         assert b.settle(mine.id, .Deny, t) && b.waiting(t).len() == 1 && b.waiting(t + 180 * SECOND).is_empty()
         for n in 1..8 { b.add_news("$n", n) }
         assert [n.title.clone() for n in b.news()] == ["7", "6", "5", "4", "3"] && b.news()[0].at == 7
+    }
+}
+
+test "a replacement waits for active deliveries and cancels only vault approvals on commit" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let active = b.enter_vault()?
+        assert (try b.start_change()) is .Err(.Busy)
+        b.leave_vault()
+        let w = request(mini(), "x", 0, 120 * SECOND)
+        let t = Challenge.new(Action { kind: .Test }, named_machine("Laptop", 2), "", 0, 0, 120 * SECOND)
+        let c = Challenge.new(Action { kind: .Create }, named_machine("Linux box", 1), "create", 0, 0, 120 * SECOND)
+        b.post(w, 0)?
+        b.post(t, 0)?
+        b.post(c, 0)?
+        assert w.generation == active
+        for key in [HOST_KEY, key_of(1)] { assert b.allow(key, "w", 15, 1, 1) }
+        b.start_change()?
+        assert (try b.enter_vault()) is .Err(.Busy) && (try b.start_change()) is .Err(.Busy)
+        b.finish_change(false, 2)
+        assert b.holds(w.id) && b.holds(c.id) && b.holds(t.id) && b.covers(key_of(1), "w", 2)
+        assert b.enter_vault()? == active
+        b.leave_vault()
+        b.start_change()?
+        b.finish_change(true, 3)
+        assert !b.holds(w.id) && !b.holds(c.id) && b.holds(t.id)
+        assert !b.covers(key_of(1), "w", 3) && !b.covers(HOST_KEY, "w", 3)
+        assert !b.allow(key_of(1), "w", 15, 2, 4)
+        assert (try b.post(w, 4)) is .Err(.Cancelled) && (try b.post(c, 4)) is .Err(.Cancelled)
+        assert b.enter_vault()? != active
+        b.leave_vault()
     }
 }

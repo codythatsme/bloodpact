@@ -4,12 +4,11 @@ namespace core
 @derive(Copy, Eq, Show)
 pub enum Failure {
     Invalid, Denied, Expired, Busy, Cancelled, Unavailable, Unexpected, Duplicate, Unknown, Unpaired
-    RateLimited, WrongScope, Ambiguous, VaultError, NotRung, BadNotify, NoPasskey, WrongSite, NoSite, NoField, NotTrusted
+    RateLimited, ProviderLimited, WrongScope, Ambiguous, VaultError, NotRung, BadNotify, NoPasskey, WrongSite, NoSite, NoField, NotTrusted
     SendFailed, NeedsRoot
     /// About machines. `NotKnown` is never said: the answer to a question from nobody we know is an empty 401.
     NotKnown, Late, Repeated, Removed, HostOnly, MachineOnly, NoInvite, BadName, NameTaken, TooMany, NoMachine, TooManyPhones
-    /// A machine has read the vault as often as it may in a day.
-    UsedUp
+    Unsupported
     /// Something that shouldn't happen: a damaged file, or text that isn't JSON.
     Error
 }
@@ -27,6 +26,7 @@ pub fn Failure.status(f: Failure) -> str {
         .Unknown => "unknown"
         .Unpaired => "unpaired"
         .RateLimited => "rate_limited"
+        .ProviderLimited => "provider_limited"
         .WrongScope => "wrong_scope"
         .Ambiguous => "ambiguous_result"
         .VaultError => "vault_error"
@@ -52,7 +52,7 @@ pub fn Failure.status(f: Failure) -> str {
         .TooMany => "too_many_machines"
         .NoMachine => "no_such_machine"
         .TooManyPhones => "too_many_phones"
-        .UsedUp => "used_up"
+        .Unsupported => "unsupported"
         .Error => "error"
     }
 }

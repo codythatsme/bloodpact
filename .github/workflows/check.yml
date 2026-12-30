@@ -9,7 +9,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  title:
+  plan:
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the squash commit title
@@ -18,12 +20,29 @@ jobs:
         run: |
           pattern='^(feat|fix|perf|revert|docs|ci|build|test|style|chore|refactor)(\([^)]+\))?!?: [^[:space:]]'
           [[ "$TITLE" =~ $pattern ]] || { echo "Use a Conventional Commit title such as 'fix(phone): show the request'"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: targets
+        run: echo "matrix=$(bash tools/matrix.sh)" >> "$GITHUB_OUTPUT"
+      - run: bash tests/download.sh
 
   build:
-    needs: title
-    runs-on: macos-15
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: ./.github/actions/build
+      - run: ./tools/pack.sh --local && bash tests/packages.sh
+      - name: Exercise a clean installation
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then brew install --cask 1password-cli; fi
+          tar xzf "build/release/bloodpact-$TARGET.tar.gz"
+          bash tests/real-install.sh "$PWD/bloodpact/bloodpact"
+          bash tests/native-package.sh

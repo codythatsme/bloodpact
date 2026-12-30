@@ -1,4 +1,4 @@
-/// `vault-approval give`: one approval, one delivery.
+/// `bloodpact give`: one approval, one delivery.
 namespace app
 
 @derive(std.Json)

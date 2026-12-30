@@ -3,7 +3,6 @@ namespace core
 
 pub const SECOND: u64 = 1_000_000_000
 priv const SPAN: u64 = 300 * SECOND
-priv const DAY: u64 = 86_400 * SECOND
 priv const WINDOW_MOST: u64 = 15
 
 /// `most` uses in five minutes, at least `gap` apart.
@@ -30,12 +29,12 @@ priv struct Window { key: str, until: u64 }
 
 pub fn Windows.new() -> Windows { Windows { open: [], cleared: 0 } }
 
-pub fn site_key(item: str, site: Origin) -> str { "$item|${site.text()}" }
+pub fn site_key(item: str, site: Origin) -> str { std.json.encode(["site", item.clone(), site.text()].to_vec()) }
 
 pub fn fields_key(item: str, fields: Vec<str>) -> str {
     let all = fields.clone()
     all.sort()
-    "$item|give|${std.text.join(all, "\n")}"
+    std.json.encode(["give", item.clone(), std.json.encode(all)].to_vec())
 }
 
 /// Opens a window for an answer that came at `answered`. False if every window was ended after that.

@@ -5,7 +5,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     deps: [Dep { name: "sodium", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["clock_gettime", "umask", "va_http_*"]
+        symbols: ["clock_gettime", "umask", "bp_http_*"]
         common: Link { c_sources: ["http.c"], c_flags: ["-std=gnu11", "-O2", "-Wall", "-Wextra"] }
         macos: Link { c_sources: ["trust.c"], frameworks: ["CoreFoundation", "Security"] }
         linux: Link { libs: ["dl", "pthread"] }

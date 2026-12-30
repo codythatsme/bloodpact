@@ -1,4 +1,4 @@
-# Only the release job writes tags. Compute the version before compiling either binary.
+# Only the release job writes tags. Compute the version before compiling any release target.
 [bump]
 initial_tag = "v0.4.0"
 

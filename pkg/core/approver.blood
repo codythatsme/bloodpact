@@ -1,0 +1,5 @@
+/// Approval devices are independent of the active password provider. The known 1Password
+/// authenticator can sync its passkey to an agent computer. An unknown ID cannot prove custody.
+namespace core
+
+priv fn blocked_authenticator(aaguid: str) -> bool { aaguid == "bada5566a7aa401fbd9645619a55120d" }

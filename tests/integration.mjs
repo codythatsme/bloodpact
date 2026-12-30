@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
-import {account, apiKey, badPinPort, base, b64u, bell, bellPort, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
+import {account, connection, apiKey, badPinPort, base, b64u, bell, bellPort, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
 import {openPage} from './page.mjs';
 
 process.chdir(path.join(import.meta.dirname, '..'));
@@ -28,11 +28,11 @@ let at, set, daemon, log = '', everything = '', trail = [], n = 0, folders = 0, 
 const socket = () => at + '/state/run/request.sock', write = (name, data, mode = 0o600) => fs.writeFileSync(`${at}/${name}`, data, {mode}), read = name => fs.existsSync(`${at}/${name}`) ? fs.readFileSync(`${at}/${name}`) : null;
 const reads = () => String(read('reads') ?? ''), did = (what, answer) => trail.push(`${what}  ->  ${answer}`.slice(0, 300));
 const settle = more => { set = {...set, ...more}; write('settings.json', J(set)); };
-const wrapping = () => read('wrapping.key'), pairing = (c = {id: account, token}) => write('state/account.sealed', seal(wrapping(), J(c)));
-const config = more => write('config.json', J({uid, origin, port, name: 'Mac mini', notify, pins: {[`127.0.0.1:${tlsPort}`]: pin, [`127.0.0.1:${badPinPort}`]: '0'.repeat(64)}, ...more}));
+const wrapping = () => read('wrapping.key'), pairing = (c = connection()) => write('state/account.sealed', seal(wrapping(), J(c)));
+const config = more => write('config.json', J({uid, origin, port, name: 'Mac mini', notify, pins: {[`127.0.0.1:${webPort}`]: pin, [`127.0.0.1:${tlsPort}`]: pin, [`127.0.0.1:${badPinPort}`]: '0'.repeat(64)}, ...more}));
 function folder({paired = true, phones = [me], start, ...settings}) {
   at = `${base}/${++folders}`; fs.mkdirSync(at + '/state', {recursive: true, mode: 0o700});
-  set = {root: at, state: at + '/state', service_uid: uid, root_uid: 0, op: at + '/op', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.vault-approval.test.${process.pid}`}; settle(settings);
+  set = {root: at, state: at + '/state', service_uid: uid, root_uid: 0, helper: at + '/op', lifetime_ms: 180000, gap_ms: 0, pasteboard: `org.local.bloodpact.test.${process.pid}`}; settle(settings);
   write('op', op, 0o700); write('items.json', J(items)); write('vaults.json', J([{id: account, name: 'Main'}])); write('wrapping.key', crypto.randomBytes(32));
   config({});
   if (paired) pairing();
@@ -78,7 +78,11 @@ async function group(name, setup, run) {
     clean('the service log', log); assert.equal(read('op.wrong'), null, 'op was called in another way than always');
     console.log(`ok  ${name}${note ? ` (${note})` : ''}${process.env.TIMES ? `  ${Date.now() - from} ms` : ''}`);
   } catch (e) { failed++; process.exitCode = 1; await explain(name, e); }
-  finally { daemon?.kill('SIGKILL'); }
+  finally {
+    if (daemon && !over(daemon)) {
+      const done = new Promise(resolve => daemon.once('exit', resolve)); daemon.kill('SIGKILL'); await done;
+    }
+  }
 }
 
 // ---- talking to it: the socket, the command, the phone's pages
@@ -91,7 +95,7 @@ const say = bytes => quiet(new Promise((res, rej) => {
   s.write(bytes);
 }));
 const ask = (o, {secret = false} = {}) => quiet((async () => {
-  const raw = await say(J(o) + '\n'); if (!secret) clean('the socket reply', raw); did('ask ' + J(o).slice(0, 140), String(raw).slice(0, 140).trim() || '(closed without a word)');
+  const raw = await say(J(o) + '\n'); if (!secret) clean('the socket reply', raw); did('ask ' + (o.action === 'pair' || o.action === 'create' ? o.action : J(o).slice(0, 140)), secret ? '[protected]' : String(raw).slice(0, 140).trim() || '(closed without a word)');
   const r = JSON.parse(raw); if (r.body) { const b = Buffer.from(r.body, 'base64'); clean('the decoded reply', b); r.text = b.toString(); } return r;
 })());
 const open = o => { const s = net.connect(socket()); s.on('error', () => {}); s.write(J(o) + '\n'); return s; };
@@ -128,8 +132,8 @@ const register = async (code, p, ...how) => { const {challenge} = await (await f
 await group('pairing is sealed, and only root can pair or open phone setup', {paired: false, phones: []}, async () => {
   assert.equal((await ask({action: 'status'})).status, 'unpaired');
   assert.equal((await ask({action: 'list'})).status, 'unpaired');
-  assert.equal((await ask({action: 'pair', token})).status, 'needs_root');
-  assert.equal((await ask({action: 'pair', token, id: account})).status, 'needs_root');
+  assert.equal((await ask({action: 'pair', method: 'service-account', credential: token})).status, 'needs_root');
+  assert.equal((await ask({action: 'pair', method: 'service-account', credential: token, id: account})).status, 'needs_root');
   let r = await clientWith(token + '\n', 'pair'); assert.notEqual(r.code, 0, 'the command paired without root');
   assert(!read('state/account.sealed')); assert.equal(read('op.pid'), null, 'the vault was asked for someone who is not root');
   await restart({root_uid: uid});
@@ -138,7 +142,7 @@ await group('pairing is sealed, and only root can pair or open phone setup', {pa
   assert.equal((await ask({action: 'status'})).status, 'no_passkey');
   assert(!fs.readFileSync(at + '/state/account.sealed').includes(token));
   assert.equal((await ask({action: 'enroll'})).status, 'needs_root');
-  assert.equal((await ask({action: 'pair', token})).status, 'needs_root');
+  assert.equal((await ask({action: 'pair', method: 'service-account', credential: token})).status, 'needs_root');
   r = await client('enroll'); assert.equal(r.code, 1); assert(r.err.includes('needs_root'), r.err);
   assert.equal((await ask(use())).status, 'no_passkey');
   assert.equal(rings.length, 0);
@@ -153,7 +157,7 @@ await group('phone setup needs Face ID, works once, and refuses a passkey kept i
   assert.equal((await post('/api/enroll/' + code, me.enroll(challenge)))[0], 200);
   assert.equal((await post('/api/enroll/' + code, other.enroll(challenge)))[0], 404);
   assert.equal(await status(), 'ready'); await ring(++n);
-  assert.deepEqual(rings.at(-1), {v: 1, event: 'phone', title: 'A phone was added on Mac mini', message: 'It can approve from now on. If you didn\'t add it, run this on Mac mini: sudo vault-approval enroll --replace', link: origin + '/'});
+  assert.deepEqual(rings.at(-1), {v: 1, event: 'phone', title: 'A phone was added on Mac mini', message: 'It can approve from now on. If you didn\'t add it, run this on Mac mini: sudo bloodpact enroll --replace', link: origin + '/'});
 });
 
 await group('three phones is the most, a new code ends the one before it, and --replace leaves only the new phone', {phones: [], root_uid: uid}, async () => {
@@ -182,7 +186,7 @@ await group('the site received the exact password; the agent got the reply and s
   const r = await running; assert.equal(r.code, 0, r.err);
   assert.deepEqual(JSON.parse(got[0].body), {username: 'someone', password, code: '123456'});
   assert.equal(got[0].headers['x-both'], 'Basic ' + Buffer.from('someone:' + password).toString('base64'));
-  assert(r.out.startsWith('welcome') && r.out.trim().endsWith('end') && r.out.includes('[hidden by vault-approval]'));
+  assert(r.out.startsWith('welcome') && r.out.trim().endsWith('end') && r.out.includes('[hidden by bloodpact]'));
   assert(r.err.includes('set-cookie: session=abc123'));
 });
 
@@ -209,7 +213,7 @@ await group('nine kinds of forged or replayed approval were refused; the real on
 });
 
 await group('wrong sites, lookalikes and the old "read" command are refused without ringing the phone', {}, async () => {
-  for (const [o, want] of [[{url: `http://127.0.0.1:${evilPort}/login`}, 'wrong_site'], [{url: `http://localhost:${webPort}/login`}, 'wrong_site'], [{url: `https://127.0.0.1:${webPort}/login`}, 'wrong_site'], [{title: 'No Site'}, 'no_saved_website'], [{title: 'demo'}, 'unknown'],
+  for (const [o, want] of [[{url: `https://127.0.0.1:${evilPort}/login`}, 'wrong_site'], [{url: `https://localhost:${webPort}/login`}, 'wrong_site'], [{url: `http://127.0.0.1:${webPort}/login`}, 'invalid'], [{title: 'No Site'}, 'no_saved_website'], [{title: 'demo'}, 'unknown'],
     [{body: '{"p":"{{pasword}}"}'}, 'invalid'], [{body: 'nothing secret'}, 'invalid'], [{url: local + '/?p={{password}}'}, 'invalid'], [{url: `http://a@127.0.0.1:${webPort}/`}, 'invalid'], [{headers: '[["Host","evil.example"]]'}, 'invalid'], [{headers: '[["X-A","b\\r\\nHost: evil"]]'}, 'invalid'], [{vault: 'Private'}, 'invalid']])
     assert.equal((await ask(use(o))).status, want, J(o));
   assert.equal((await ask({action: 'read', title: 'Demo'})).status, 'invalid');
@@ -274,7 +278,7 @@ await group('list: titles, types and sites only, without opening an item or ring
   assert.equal((await ask({action: 'list', title: 'Demo'})).status, 'invalid');
   r = await client('list'); assert.equal(r.code, 0); assert(r.out.includes('"Weather Key"  api credential\n') && r.out.split('DUPLICATE').length === 3 && !r.out.includes('Passport') && r.err.includes('can\'t be used here: 2'), r.out + r.err);
   r = await client('list', 'weather'); assert.equal(r.out, '"Weather Key"  api credential\n');
-  r = await client('list', '127.0.0.1', 'DEMO'); assert(r.out.startsWith('"Demo"  login  http://127.0.0.1:') && r.out.trim().split('\n').length === 1, r.out);
+  r = await client('list', '127.0.0.1', 'DEMO'); assert(r.out.startsWith('"Demo"  login  https://127.0.0.1:') && r.out.trim().split('\n').length === 1, r.out);
   r = await client('list', 'zebra'); assert.equal(r.code, 1); assert(r.err.includes('Nothing matches'));
   assert.equal(rings.length, 0); assert.equal(reads(), '');
 });
@@ -327,10 +331,10 @@ await group('give: named fields on any kind of item work, and a window covers on
 
 // ============ new: the clipboard. It starts here, and the last groups see it cleared ============
 
-const board = `$.NSPasteboard.pasteboardWithName("org.local.vault-approval.test.${process.pid}")`;
+const board = `$.NSPasteboard.pasteboardWithName("org.local.bloodpact.test.${process.pid}")`;
 const peek = x => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import("AppKit");const p=${board};${x}`]).toString().trim();
 let copied = 0;
-await group('the clipboard gets the exact value, marked as concealed', {}, async () => {
+if (process.platform === 'darwin') await group('the clipboard gets the exact value, marked as concealed', {}, async () => {
   const [r] = await given(['--title', 'Demo', '--for', 'test', '--clipboard']); copied = Date.now();
   assert.equal(r.code, 0, r.err); assert.equal(r.out, ''); assert(r.err.includes('60 seconds'), r.err);
   assert.equal(peek('ObjC.unwrap(p.stringForType("public.utf8-plain-text"))'), password);
@@ -392,6 +396,64 @@ await group('what is released is still what was approved, however the vault chan
   write('slow-list', '2.5'); await restart({lifetime_ms: 2000}); assert.equal((await approve(make)).status, 'expired'); await sleep(500); assert(!saved(), 'it was saved too late');
 });
 
+await group('reconnecting invalidates pending approvals and windows even with identical vault and login identifiers', {root_uid: uid}, async () => {
+  const pair = async () => clientWith(token + '\n', 'pair', '--method', 'service-account');
+  const stored = () => JSON.parse(unseal(wrapping(), read('state/account.sealed')));
+  const before = stored();
+  assert.equal((await approve(giving(), true, {secret: true})).status, 'given');
+  assert.equal((await clientWith('wrong\n', 'pair')).code, 1);
+  assert.deepEqual(stored(), before);
+  assert.equal((await ask(giving(), {secret: true})).status, 'given');
+  const pending = ask(use()), id = await ring(++n), page = await look(id);
+  const connected = await pair();
+  assert.equal(connected.code, 0, connected.err);
+  assert.notEqual(stored().instance, before.instance);
+  assert.equal((await pending).status, 'cancelled');
+  assert.equal((await post('/api/decide/' + id, me.sign(page.once)))[0], 404);
+  assert.equal(sent(), 0);
+  await deny(ask(giving()));
+  const make = {action: 'create', title: 'Never', website: 'https://example.org', username: 'demo', password: 'agent-made'};
+  const create = ask(make);
+  await ring(++n);
+  assert.equal((await pair()).code, 0);
+  assert.equal((await create).status, 'cancelled');
+  assert(!String(read('calls')).includes('item create'));
+});
+
+await group('an explicit provider throttle stops repeated calls to that vault without leaking provider output', {}, async () => {
+  write('throttled', '1');
+  assert.equal((await ask({action: 'list'})).status, 'provider_limited');
+  fs.rmSync(at + '/throttled');
+  assert.equal((await ask(giving())).status, 'provider_limited');
+  assert.equal((await ask({action: 'username', title: 'Demo'})).status, 'provider_limited');
+  assert.equal((await client('list')).code, 1);
+  assert.equal(String(read('calls')).trim().split('\n').length, 1);
+  assert.equal(rings.length, 0);
+  assert.equal(await status(), 'ready');
+});
+
+await group('a changed field mapping cannot receive a pending approval or reuse a window', {}, async () => {
+  const give = giving({title: 'Door', fields: 'alarm pin'});
+  function replaceSlot(id) {
+    write('items.json', J(items.map(i => i.title === 'Door' ? {...i, fields: [{...i.fields[0], id}]} : i)));
+  }
+  const p = ask(give), id = await ring(++n), page = await look(id);
+  replaceSlot('newslot');
+  await post('/api/decide/' + id, me.sign(page.window));
+  assert.equal((await p).status, 'unexpected');
+  assert.equal((await approve(give, true, {secret: true})).status, 'given');
+  replaceSlot('newslot2');
+  await deny(ask(give));
+});
+
+await group('an uncertain write is reported once without retrying', {}, async () => {
+  const make = {action: 'create', title: 'Unconfirmed', website: 'https://example.org', username: 'demo', password: 'agent-made'};
+  write('lost-reply', '1');
+  assert.equal((await approve(make)).status, 'ambiguous_result');
+  assert.equal(JSON.parse(read('items.json')).filter(i => i.title === make.title).length, 1);
+  assert.equal(String(read('calls')).split('item create').length - 1, 1);
+});
+
 await group('"revoke" also stops what is under way', {}, async () => {
   // The first is stopped while the vault is being read, the second while the site has the request and hasn't answered.
   write('slow', '1');
@@ -425,8 +487,10 @@ await group('programs that give up don\'t keep the others waiting', {}, async ()
 await group('a covered request that fails is in the log, and the reply is never one that can\'t be unpacked', {}, async () => {
   assert.equal((await approve(use(), true)).status, 'sent'); assert.equal((await ask(use({url: local + '/hangup'}))).status, 'delivery_failed'); assert.equal(got.at(-1).url, '/hangup');
   assert(log.includes(`use window delivery_failed | Demo | POST ${local}/hangup`), 'the login went out and the log doesn\'t say so');
-  // Browsers send this header, and agents copy it. What macOS's libcurl can't unpack can't be searched for secrets.
-  const p = ask(use({url: local + '/packed', title: 'Demo', headers: '[["Accept-Encoding","gzip, deflate, br"],["X-A","b"]]'})); assert.equal((await p).status, 'sent'); assert.doesNotMatch(got.at(-1).headers['accept-encoding'], /br/); assert.equal(got.at(-1).headers['x-a'], 'b');
+  // libcurl advertises exactly the encodings it can decode. Agents cannot override that list.
+  const packed = await ask(use({url: local + '/packed', title: 'Demo', headers: '[["Accept-Encoding","gzip, deflate, br, pretend"],["X-A","b"]]'}));
+  assert.equal(packed.status, 'sent'); assert.doesNotMatch(got.at(-1).headers['accept-encoding'], /pretend/);
+  assert.equal(got.at(-1).headers['x-a'], 'b'); assert(packed.text.includes('someone'), 'libcurl did not unpack the reply for redaction');
 });
 
 const words = n => Array.from({length: n}, (_, i) => 'part ' + i).join(' '), squash = s => s.replace(/\s+/g, '');
@@ -450,7 +514,7 @@ await group('the phone page says when something isn\'t shown, and how much', {},
       assert(tells(below, missing), `${what}: the page doesn't say near the buttons that ${missing.length} characters are missing. It shows:\n${front}`);
     } else assert(what !== 'a short body' || !/\b(cut|not shown|isn't shown|missing|more characters?)\b/i.test(front), `the page says something is missing from a short body:\n${front}`);
     // Everything it showed before is still there.
-    for (const x of ['Demo', local, 'POST /login?x=1', 'password', 'not encrypted', 'Web request', 'Mac mini', 'Approve for 15 minutes']) assert(front.includes(x), `the page doesn't show ${J(x)} up front:\n${front}`);
+    for (const x of ['Demo', local, 'POST /login?x=1', 'password', 'Web request', 'Mac mini', 'Approve for 15 minutes', 'anywhere on ' + local]) assert(front.includes(x), `the page doesn't show ${J(x)} up front:\n${front}`);
     for (const [k, v] of headers) assert(whole.includes(squash(`${k}: ${v}`)), `the page doesn't show the header ${k}`);
     await page.tap('Deny'); assert.equal((await p).status, 'denied'); page.close();
     notes.push(`${what}: ${missing.length} of ${body.length} not shown`);
@@ -465,11 +529,11 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   const visit = async (url, who = me) => openPage(url, who), next = async () => `${origin}/a/${await ring(++n)}`, shows = (page, ...all) => { for (const x of all) assert(page.text().includes(x), `the page doesn't show ${J(x)}:\n${page.text()}`); };
   const command = client('enroll'); let said = '', r; command.child.stderr.on('data', d => said += d); await until('the code', () => said.includes('Waiting for the phone')); assert.equal(rings.length, 0);
   const [, link, code] = /^ {4}(http\S+)\n {4}(\S+)$/m.exec(said); let page = await visit(link, phone('bada5566a7aa401fbd9645619a55120d'));
-  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('Code wrong, expired or used'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up'); await page.until('Saved in 1Password'); page.close(); assert.equal(await status(), 'no_passkey');
+  page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('Code wrong, expired or used'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up'); await page.until('cannot hold the approval passkey'); page.close(); assert.equal(await status(), 'no_passkey');
   page = await visit(link); page.type(` ${code.toLowerCase().replace('-', ' ')} `); await page.tap('Continue'); await page.until('Set up approvals'); await page.tap('Set up'); await page.until('Phone added'); assert.equal(await status(), 'ready');
   await page.tap('Requests'); page.close(); assert.equal(page.went, origin + '/'); r = await command; assert.equal(r.code, 0); assert.equal(r.out, 'enrolled\n'); assert(r.err.includes('The phone that typed the code can approve now, and no other.'), r.err); await ring(++n);
-  for (let i = 0; i < 2; i++) { page = await visit(origin + '/'); shows(page, 'No requests', 'A phone was added that can approve. If you don\'t know it, run this on Mac mini: sudo vault-approval enroll --replace'); page.close(); await restart(); }   // a restart doesn't hide it
-  page = await visit(link); page.type(code); await page.enter(); await page.until('Code wrong, expired or used. Not used by you? Run on the host: sudo vault-approval enroll --replace'); page.close();
+  for (let i = 0; i < 2; i++) { page = await visit(origin + '/'); shows(page, 'No requests', 'A phone was added that can approve. If you don\'t know it, run this on Mac mini: sudo bloodpact enroll --replace'); page.close(); await restart(); }   // a restart doesn't hide it
+  page = await visit(link); page.type(code); await page.enter(); await page.until('Code wrong, expired or used. Not used by you? Run on the host: sudo bloodpact enroll --replace'); page.close();
   page = await openPage(`${link}#${await setup()}`, phone(), 'Mozilla/5.0 (Linux; Android 16)'); await page.until('Google Password Manager'); assert.deepEqual(page.buttons(), ['Set up']); page.close();
 
   let p = client('test'); page = await visit(await next()); assert.deepEqual(page.buttons(), ['Approve', 'Deny']);
@@ -529,7 +593,7 @@ await group('a notification that fails ends the request, the owner can shape it,
   p = ask(test); await until('the ring', () => rings.length > n); const {data, ...rest} = rings.at(-1); assert.deepEqual(rest, {title: 'Approval test from Mac mini', message: 'Nothing will be released.'}); assert.deepEqual(data.push, {'interruption-level': 'time-sensitive'});
   await post('/api/decide/' + data.url.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');
   // Without one, nothing rings, the command says so, and a request is answered from the page.
-  await stop(); config({notify: undefined}); await start(); const before = bell.calls.length, r = await client('status'); assert.equal(r.code, 0); assert.equal(r.out, 'ready\n'); assert(r.err.includes('Nothing rings'), r.err);
+  await stop(); config({notify: undefined}); await start(); const before = bell.calls.length, r = await client('status'); assert.equal(r.code, 0); assert.equal(r.out, 'ready\n'); assert(r.err.includes('Notifications are off'), r.err);
   p = ask(test); page = await openPage(origin + '/', me); await page.until('Requests\n'); await page.tap('Approval test'); page.close(); page = await openPage(page.went, me); await page.tap('Approve'); page.close(); assert.equal((await p).status, 'approved'); assert.equal(bell.calls.length, before);
 });
 
@@ -554,12 +618,21 @@ await group('pairing takes a token from standard input or a hidden prompt, check
   for (const [why, input] of [['nothing', ''], ['an empty line', '\n'], ['a password', 'hunter2\n'], ['a short token', 'ops_abc\n'], ['a token with a space', `ops_${'x'.repeat(70)} y\n`], ['two lines', `${token}\n${token}\n`], ['a token 1Password refuses', `ops_${'x'.repeat(100)}\n`]]) await refused(why, input);
   for (const [why, ...all] of [['a token for no vault'], ['a token for two vaults', [account, 'Main'], [id, 'Agents']], ['a vault ID that is too short', [id.slice(1), 'Agents']], ['a vault ID in capitals', [id.toUpperCase(), 'Agents']], ['a vault ID that is a path', ['../../../../../../../../ab', 'Agents']]]) { vaults(...all); await refused(why); }
   vaults([id, 'Agents']);   // any name will do
-  const accepted = r => { assert.equal(r.code, 0, r.out + r.err); assert((r.out + r.err).includes('Agents'), `it doesn't say which vault: ${r.out}${r.err}`); assert.deepEqual(JSON.parse(unseal(wrapping(), sealed())), {id, token}); };
-  accepted(await clientWith(token + '\n', 'pair')); assert.equal(await status(), 'no_passkey'); assert.equal((await ask({action: 'list'})).status, 'listed');
+  const accepted = r => { assert.equal(r.code, 0, r.out + r.err); assert((r.out + r.err).includes('Agents'), `it doesn't say which vault: ${r.out}${r.err}`); const saved = JSON.parse(unseal(wrapping(), sealed())); assert.match(saved.instance, /^[0-9a-f]{32}$/); assert.deepEqual(saved, connection(id, token, saved.instance)); };
+  write('deny-list', 'yes'); await refused('an inaccessible inventory'); fs.rmSync(at + '/deny-list');
+  const originalItems = read('items.json'); write('items.json', '[]');
+  const empty = await clientWith(token + '\n', 'pair'); accepted(empty);
+  assert(empty.err.includes('Inventory access verified') && empty.err.includes('This vault is empty'), empty.err);
+  write('items.json', originalItems);
+  assert.equal(await status(), 'no_passkey'); assert.equal((await ask({action: 'list'})).status, 'listed');
   assert.equal(fs.statSync(at + '/state/account.sealed').mode & 0o777, 0o600); assert(!sealed().includes(token));
   // Another token takes the place of this one, but only once it is known to open one vault.
   const before = sealed(), wrong = await clientWith(`ops_${'x'.repeat(100)}\n`, 'pair'); assert.equal(wrong.code, 1); assert(before.equals(sealed()), 'a wrong token changed the stored one');
-  const again = await clientWith(token + '\n', 'pair'); accepted(again); assert(!before.equals(sealed())); assert(again.err.includes('Now revoke the service account that was here before'), again.err);
+  write('deny-list', 'yes'); assert.equal((await clientWith(token, 'pair')).code, 1);
+  assert(before.equals(sealed()), 'an inaccessible inventory replaced the working connection'); fs.rmSync(at + '/deny-list');
+  const again = await clientWith(token + '\n', 'pair'); accepted(again); assert(!before.equals(sealed())); assert(again.err.includes('Revoke the previous service account'), again.err);
+  write('state/account.sealed', 'truncated'); assert.equal(await status(), 'unavailable');
+  accepted(await clientWith(token, 'pair')); assert.equal(await status(), 'no_passkey');
   fs.rmSync(at + '/state/account.sealed'); accepted(await clientWith(token, 'pair'));
   fs.rmSync(at + '/state/account.sealed'); accepted(await run('', ['/usr/bin/python3', '-I', '-c', TYPED, token, ...fenced(trial, at + '/settings.json', 'pair')]));
   assert.equal(rings.length, 0);
@@ -589,7 +662,7 @@ await group('a damaged passkeys.json is reported as unavailable, never as no pho
 await group('a damaged account.sealed or wrapping.key is reported as unavailable, never as unpaired or ready', {}, async () => {
   const sealed = read('state/account.sealed'), key = wrapping(), requests = [{action: 'list'}, {action: 'username', title: 'Demo'}, use(), giving()];
   await damaged('state/account.sealed', requests, [['a changed nonce', flip(sealed, 3)], ['a changed token', flip(sealed, 40)], ['a changed tag', flip(sealed, sealed.length - 1)], ['a cut-off account file', sealed.subarray(0, 60)], ['a very short account file', sealed.subarray(0, 20)],
-    ['an empty account file', ''], ['a longer account file', Buffer.concat([sealed, Buffer.from([0])])], ['an account file that isn\'t JSON inside', seal(key, 'hello')], ['an account file without a token', seal(key, J({id: account}))]]);
+    ['an empty account file', ''], ['a longer account file', Buffer.concat([sealed, Buffer.from([0])])], ['an account file that isn\'t JSON inside', seal(key, 'hello')], ['an account file without a token', seal(key, J({...connection(), credential: undefined}))]]);
   await damaged('wrapping.key', requests, [['another wrapping key', crypto.randomBytes(32)], ['a short wrapping key', key.subarray(1)]]);
   assert.equal((await approve(test)).status, 'approved');
 });
@@ -600,7 +673,7 @@ await group('the notification event matches docs/notifications.md', {}, async ()
 });
 
 await group('only root can pair or set up a phone, and only the right users are answered', {}, async () => {
-  for (const o of [{action: 'enroll'}, {action: 'pair', token}]) assert.equal((await ask(o)).status, 'needs_root', J(o));   // paired already, and still the same answer
+  for (const o of [{action: 'enroll'}, {action: 'pair', method: 'service-account', credential: token}]) assert.equal((await ask(o)).status, 'needs_root', J(o));   // paired already, and still the same answer
   assert.equal(rings.length, 0); assert.equal(await status(), 'ready');
   // The command talks only to a socket that belongs to the service's user.
   settle({service_uid: uid + 1}); let r = await client('revoke'); assert.equal(r.code, 1); assert(!log.includes('revoke'), 'the command talked to a socket of the wrong user');
@@ -714,10 +787,15 @@ await group('at most 30 lists and 30 usernames in five minutes, counted apart', 
 
 await group('a revoked, expired, misnamed or unknown certificate gets nothing', {}, async () => {
   const library = base + '/testroot.dylib', sites = {good: goodPort, expired: expiredPort, misnamed: elsewherePort}, to = name => use({url: `https://127.0.0.1:${sites[name]}/login`});
-  execFileSync('/usr/bin/clang', ['-dynamiclib', 'tests/testroot.c', '-o', library, '-framework', 'Security', '-framework', 'CoreFoundation', '-lcurl']);
+  if (process.platform === 'darwin') execFileSync('/usr/bin/clang', ['-dynamiclib', 'tests/testroot.c', '-o', library, '-framework', 'Security', '-framework', 'CoreFoundation', '-lcurl']);
   write('items.json', J([item('Demo', pw, Object.values(sites).map(p => `https://127.0.0.1:${p}`))]));
   const refused = async (name, why) => { const before = sent(); assert.equal((await approve(to(name))).status, 'certificate_not_trusted', why); assert.equal(sent(), before, why + ' got something'); };
   await refused('good', 'an unknown authority');
+  if (process.platform !== 'darwin') {
+    // Linux uses libcurl's system CA store. The isolated install test provisions its own trusted authority.
+    await refused('expired', 'an expired certificate'); await refused('misnamed', 'a certificate for another name');
+    return;
+  }
   // The library makes our own authority trusted in this one process, so what is refused after this is refused for the reason we mean.
   const trusting = (...more) => fenced('/usr/bin/env', 'DYLD_INSERT_LIBRARIES=' + library, `TEST_ROOT=${base}/root.pem`, ...more, trial, at + '/settings.json', 'host', 'serve');
   await restart({}, trusting()); assert.equal((await approve(to('good'))).status, 'sent', 'our own authority is not trusted, so the rest would prove nothing'); assert.equal(sent(), 1);
@@ -734,7 +812,7 @@ await group('no secret in the service log, notifications, page data, socket or c
   clean('the service log', everything); const lines = everything.split('\n').filter(Boolean), note = `${lines.length} lines`;
   for (const l of lines) assert.match(l, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [a-z]+ (-|window|[A-F0-9]{6}) \S.*$/, 'a line of the log looks different from before');
   if (only) return note;
-  const site = `http://127.0.0.1:${webPort}`, demo = `Demo | POST ${site}/login`, node = '(node ';   // TAG is the start of the request's id
+  const site = `https://127.0.0.1:${webPort}`, demo = `Demo | POST ${site}/login`, node = '(node ';   // TAG is the start of the request's id
   for (const want of ['list - names only', 'username - shown | Demo', 'revoke - all windows ended', 'enroll - opened', 'test TAG waiting', 'test TAG approved', 'enroll - a phone was added, and 1 can approve now', 'test TAG notify_failed', `notify - 127.0.0.1:${bellPort} answered 500`,
     `use TAG waiting | ${demo}`, `use TAG sent 200 | ${demo}`, `use TAG denied | ${demo}`, `use TAG expired | ${demo}`, `use TAG cancelled | ${demo}`, `use TAG sent 302 | Demo | POST ${site}/away`, `use TAG certificate_not_trusted | Demo | POST https://127.0.0.1:${noPinPort}/login`,
     `window TAG 15 minutes | Weather Key | GET ${site}/v1/items`, `use window sent 200 | Weather Key | GET ${site}/v1/report`, `give TAG waiting | Demo | password | sign in to the demo ${node}`, `give TAG released | Demo | username, password | test ${node}`, `give window released | Demo | username, password | again ${node}`,
