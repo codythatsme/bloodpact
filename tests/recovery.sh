@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 installer=$PWD/pkg/app/install.sh
+fail() { echo "$1" >&2; cat "$work/errors" >&2; exit 1; }
 
 run_installer() {
     ROOT="$work/service" STATE="$work/state" UNIT="$work/unit" CLIENT="$work/cli" \
@@ -31,18 +32,18 @@ for platform in linux macos; do
     mkdir "$work/service" "$work/state"
     printf '1000\n' > "$work/service/installed"
     printf 'working\n' > "$work/service/bloodpact"
-    if run_installer "$platform" install; then echo "Interrupted install reported success"; exit 1; fi
-    [[ $(cat "$work/service/bloodpact") == working && -e "$work/state/started" ]]
-    [[ ! -e $work/service/before ]]
+    if run_installer "$platform" install; then fail "Interrupted install reported success"; fi
+    [[ $(cat "$work/service/bloodpact") == working && -e "$work/state/started" ]] || fail "Service was not restored on $platform"
+    [[ ! -e $work/service/before ]] || fail "Recovery did not complete on $platform"
     # A failed service start must leave the pending recovery for the next attempt.
     rm "$work/state/started"
     mkdir "$work/service/before"
     touch "$work/state/blocked"
-    if run_installer "$platform" mend; then echo "Failed restart reported success"; exit 1; fi
-    [[ -d $work/service/before && ! -e $work/state/started ]]
+    if run_installer "$platform" mend; then fail "Failed restart reported success"; fi
+    [[ -d $work/service/before && ! -e $work/state/started ]] || fail "Lost recovery state on $platform"
     rm "$work/state/blocked"
     run_installer "$platform" mend
-    [[ ! -e $work/service/before && -e $work/state/started ]]
+    [[ ! -e $work/service/before && -e $work/state/started ]] || fail "Retry did not complete on $platform"
     rm -rf "$work/service" "$work/state"
 done
 echo "Installer recovery tests passed."
