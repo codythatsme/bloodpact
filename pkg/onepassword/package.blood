@@ -1,0 +1,13 @@
+/// Only the adapter knows the service-account format, CLI, vault layout and field mapping.
+Package {
+    name: "onepassword"
+    caps: [.Clock, .Net, .Process, .Scheduler]
+    test_caps: [.Env, .Fs, .Random, .Stdio, .Tty]
+    deps: [
+        Dep { name: "core", allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sodium", allow_ffi: true }
+        Dep { name: "provider", allow_ffi: true, caps: [.Clock, .Net, .Scheduler] }
+    ]
+    ffi: Ffi {}
+}

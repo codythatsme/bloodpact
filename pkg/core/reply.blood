@@ -78,7 +78,7 @@ pub fn with_items(all: Vec<Listed>) -> std.bytes.Bytes {
 }
 
 /// The approved fields of a login. Wipe the answer once it is sent.
-pub fn with_values(i: Item, fields: Vec<str>) -> std.bytes.Bytes fails { Failure } {
+pub fn with_values(i: Secrets, fields: Vec<str>) -> std.bytes.Bytes fails { Failure } {
     let size: u64 = 64
     for f in fields { size += f.len() * 6 + i.value(f)?.len() * 6 + 8 }
     // Big enough at once, because growing would leave a copy behind.

@@ -35,16 +35,15 @@ priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.
     let me = from.machine
     from.may(ask.text("action"))?
     match ask.text("action") {
-        "status" => {
+        "status" | "doctor" => {
             let more: Vec<(str, str)> = [("version", core.VERSION), ("revision", core.REVISION)].to_vec()
             if !(from.rank is .Machine) {
                 if Desk.pending() { more.push(("pending", "yes")) }
                 if Keys.card() is .None { more.push(("others", "unavailable")) }
             }
-            if h.config.notify is .None {
-                more.push(("rings", "no"))
-                more.push(("address", h.config.site.text()))
-            }
+            if h.config.notify is .None { more.push(("rings", "no")) }
+            if h.config.notify is .None || ask.text("action") == "doctor" { more.push(("address", h.config.site.text())) }
+            if ask.text("action") == "doctor" { more.push(("local_port", "${h.config.port}")) }
             core.with_pairs(status(s)?, more)
         }
         "revoke" => {
@@ -95,15 +94,18 @@ priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.
 }
 
 /// "ready" is only said when both files really open.
-priv fn status(s: core.Settings) -> str needs { std.sys.Fs, sodium.Raw, p256.Raw } fails { core.Failure } {
+priv fn status(s: core.Settings) -> str needs { Vault, p256.Raw } fails { core.Failure } {
     if !is_paired(s)? { return "unpaired" }
     core.Account.close(read_account(s)?)
     if read_passkeys(s.state)?.is_empty() { "no_passkey" } else { "ready" }
 }
 
-priv fn username(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> std.bytes.Bytes needs { Vault } fails { core.Failure } {
-    let i = find_item(caller, s, title)?
-    defer core.Item.close(move i)
+priv fn username(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> std.bytes.Bytes needs { Vault, Desk } fails { core.Failure } {
+    let _ = Desk.enter_vault()?
+    defer Desk.leave_vault()
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    let i = find_item(caller, a, title)?
     core.with_text("username", "username", i.username()?)
 }
 
@@ -132,22 +134,6 @@ priv fn enroll(h: Host, caller: std.os.BorrowedFd, ask: core.Ask) -> std.bytes.B
     }
 }
 
-/// Stores a 1Password token, if it opens one vault and nothing else. The one from before stays until then, so a wrong paste
-/// costs nothing.
-priv fn pair(caller: std.os.BorrowedFd, s: core.Settings, ask: core.Ask) -> std.bytes.Bytes needs { Vault } fails { core.Failure } {
-    let token = ask.text("token")
-    if ask.len() != 2 || !core.is_token(token) { fail .Invalid }
-    let copy = std.bytes.of_str(token)
-    let secret = sodium.Secret.take(mut copy)
-    defer sodium.Secret.close(move secret)
-    let found = core.vaults(Op.run(caller, ["vault", "list"], "", secret)?)?
-    if found.len() != 1 || !core.is_id(found[0].id) {
-        return core.with_texts("wrong_scope", "vaults", [v.title() for v in found])
-    }
-    save_account(s, found[0].id, token)?
-    core.with_text("paired", "vault", found[0].title())
-}
-
 /// Everything that a person has to approve.
 priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
     let a = if ask.text("action") == "join" { core.Action { kind: .Join } } else { core.Action.read(ask)? }
@@ -157,10 +143,9 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
     let what = a.kind.text()
     let line = "${by(from)}${if a.kind is .Join { " | ${from.check()}" } else { a.line() }}"
     let key = ""
-    let item = ""
-    if a.kind is .Use | .Give {
-        // Look before the phone rings, and again after: a wrong site or field never gets as far as a prompt.
-        Desk.count(from.key, .Look)?
+    let access = Access {}
+    if a.kind is .Use | .Give | .Create {
+        if a.kind is .Use | .Give { Desk.count(from.key, .Look)? }
         let look = first_look(caller, s, a) catch { f => {
             log("$what - ${f.status()}$line")
             fail f
@@ -170,12 +155,12 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
                 log("$what - ${why.status()}$line")
                 return reply
             }
-            .Window { name, id } => { key = name; item = id }
+            .Window { name, grant } => { key = name; access = grant }
         }
         let since = native.ticks()
-        if Desk.covers(from.key, key) {
+        if !key.is_empty() && Desk.covers(from.key, key) {
             Desk.count(from.key, .Covered)?
-            return release(h, caller, a, item, key, "window", line, .Window { machine: from.key.clone(), since }) catch { f => {
+            return release(h, caller, a, access, key, "window", line, .Window { machine: from.key.clone(), since }) catch { f => {
                 // A secret may have gone out all the same.
                 log("$what window ${f.status()}$line")
                 fail f
@@ -184,10 +169,12 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
     }
     if read_passkeys(s.state)?.is_empty() { fail .NoPasskey }
     let lifetime = s.lifetime_ms * 1_000_000
-    let c = core.Challenge.new(a, from, item, native.ticks(), wall(), lifetime)
+    let c = core.Challenge.new(a, from, access.item, native.ticks(), wall(), lifetime)
+    c.generation = access.generation
+    if access.read is .Some(read) { c.mapping = read.mapping.clone() }
     Desk.post(c) catch { f => {
         // The vault was read for it.
-        if !item.is_empty() { log("$what - ${f.status()}$line") }
+        if !access.item.is_empty() { log("$what - ${f.status()}$line") }
         fail f
     } }
     defer Desk.close(c.id)
@@ -207,7 +194,7 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
                 core.said("approved")
             }
             .Create => {
-                save_item(s, a, caller, c)?
+                save_item(s, access, a, caller, c)?
                 log("create $tag created$line")
                 core.said("created")
             }
@@ -217,33 +204,55 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
                 joined(h, from)
             }
             .Use | .Give => {
-                let r = release(h, caller, a, item, key, tag, line, .Answer { id: c.id.clone(), ends: c.ends })?
+                let r = release(h, caller, a, access, key, tag, line, .Answer { id: c.id.clone(), ends: c.ends })?
                 if Desk.allow(from.key, key, minutes, answered) { log("window $tag $minutes minutes$line") }
                 r
             }
         }
     } catch { f => {
         // Another invite took its place, so there was nothing yet to be removed from.
-        let why: core.Failure = if a.kind is .Join && f is .Removed { .NoInvite } else { f }
+        let why: core.Failure = if a.kind is .Join && f is .Removed { .NoInvite } else if f is .Removed && Desk.knows(from.key) { .Cancelled } else { f }
         log("$what $tag ${why.status()}$line")
         fail why
     } }
 }
 
-priv enum Look { Refused { why: core.Failure, reply: std.bytes.Bytes }, Window { name: str, id: str } }
+priv enum Look { Refused { why: core.Failure, reply: std.bytes.Bytes }, Window { name: str, grant: Access } }
 
-/// Whether this login may be used this way at all, and if so its id and what a window for it would be called.
-priv fn first_look(caller: std.os.BorrowedFd, s: core.Settings, a: core.Action) -> Look needs { Vault } fails { core.Failure } {
-    let i = find_item(caller, s, a.title)?
-    defer core.Item.close(move i)
-    if a.origin is .Some(to) {
+/// Expand the HTTP Basic placeholder here, so the provider never sees transport instructions.
+priv fn requested(a: core.Action) -> Vec<str> fails { core.Failure } {
+    if a.kind is .Give { return a.fields.clone() }
+    let fills = a.fills()?
+    let names = [name.clone() for name in fills if name != "basic"]
+    if fills.contains("basic") {
+        for name in ["username", "password"] { if !names.contains(name) { names.push(name.clone()) } }
+    }
+    names
+}
+
+/// Bind the prompt to this connection, the exact login and the resolved fields.
+priv fn first_look(caller: std.os.BorrowedFd, s: core.Settings, w: core.Action) -> Look needs { Vault, Desk } fails { core.Failure } {
+    let generation = Desk.enter_vault()?
+    defer Desk.leave_vault()
+    let a = read_account(s)?
+    defer core.Account.close(move a)
+    let connection = a.binding.key()
+    let caps = provider.Vault.describe()
+    if w.kind is .Create {
+        if !caps.can_create { fail .Unsupported }
+        let item = std.json.encode([connection.clone(), "create", w.title.clone()].to_vec())
+        return .Window { name: "", grant: Access { generation, item, connection } }
+    }
+    let names = requested(w)?
+    if names.contains("otp") && !caps.can_otp { fail .Unsupported }
+    let i = find_item(caller, a, w.title)?
+    if w.origin is .Some(to) {
         if (try i.allow(to)) is .Err(f) { return .Refused { why: f, reply: core.with_texts(f.status(), "saved", [o.text() for o in i.sites]) } }
-        return .Window { name: core.site_key(i.id, to), id: i.id.clone() }
     }
-    for f in a.fields {
-        if !i.has(f) { return .Refused { why: .NoField, reply: core.with_texts(core.Failure.NoField.status(), "fields", i.names()) } }
-    }
-    .Window { name: core.fields_key(i.id, a.fields), id: i.id.clone() }
+    let read = i.read_fields(names, w.kind is .Use) catch { f => return .Refused { why: f, reply: core.with_texts(f.status(), "fields", i.names()) } }
+    let item = std.json.encode([connection.clone(), i.id.clone()].to_vec())
+    let name = if w.origin is .Some(to) { core.site_key(item, to) } else { core.fields_key(item, [read.mapping.clone()]) }
+    .Window { name, grant: Access { generation, item, connection, read: .Some(read) } }
 }
 
 /// Waits for the phone. The answer is for how many minutes, and when it came.
@@ -293,23 +302,32 @@ priv fn is_wanted(caller: std.os.BorrowedFd, leave: Leave) -> bool needs { Desk,
     }
 }
 
-/// Reads the login again, now with its secrets, and puts them where they were approved to go. It must still be the
-/// same login: `item` is the id of the one that was shown, and `key` was made from it. `line` is the rest of the log's.
-priv fn release(h: Host, caller: std.os.BorrowedFd, a: core.Action, item: str, key: str, tag: str, line: str, leave: Leave) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
-    let i = reveal_item(caller, h.settings, item, a.title)?
-    defer core.Item.close(move i)
-    if a.origin is .Some(to) {
-        if core.site_key(i.id, to) != key { fail .Unexpected }
-        i.allow(to)?
-        let secrets = i.secrets()
-        defer core.Secrets.close(move secrets)
+/// Check again after waiting. The connection stays fixed until the final delivery check and dispatch.
+priv fn release(h: Host, caller: std.os.BorrowedFd, a: core.Action, access: Access, key: str, tag: str, line: str, leave: Leave) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+    let generation = Desk.enter_vault()?
+    defer Desk.leave_vault()
+    still_may(caller, key, leave)?
+    let account = open_access(access, h.settings, generation)?
+    defer core.Account.close(move account)
+    let .Some(read) = access.read else { fail .Unexpected }
+    let until = match leave { .Answer { ends, .. } => ends, .Window { .. } => std.u64.MAX }
+    let r = provider.Vault.reveal(caller, account, read, until) catch { f => {
         still_may(caller, key, leave)?
-        let (code, reply) = send(h.config, a, to, secrets, { => is_wanted(caller, leave) })?
+        fail f
+    } }
+    defer core.Revealed.close(move r)
+    if !read.matches(r.item) || read.title != a.title { fail .Unexpected }
+    if a.origin is .Some(to) {
+        if core.site_key(access.item, to) != key { fail .Unexpected }
+        r.item.allow(to)?
+        if a.fills()?.contains("basic") { r.values.basic()? }
+        still_may(caller, key, leave)?
+        let (code, reply) = send(h.config, a, to, r.values, { => is_wanted(caller, leave) })?
         log("use $tag sent $code$line")
         return reply
     }
-    if core.fields_key(i.id, a.fields) != key { fail .Unexpected }
-    let reply = core.with_values(i, a.fields)?
+    if core.fields_key(access.item, [read.mapping.clone()]) != key { fail .Unexpected }
+    let reply = core.with_values(r.values, a.fields)?
     errdefer reply.zeroize()
     still_may(caller, key, leave)?
     log("give $tag released$line")

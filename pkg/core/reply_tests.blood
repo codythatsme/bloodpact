@@ -16,8 +16,10 @@ test "answers about machines" {
 }
 
 test "given values are exact" {
-    let i = login(r#"[{"id":"password","type":"CONCEALED","value":"p\"a\\s\/\u00e9\n"},{"id":"TOTP","type":"OTP","totp":"123456"},{"id":"empty","type":"STRING","value":""}]"#)?
-    defer Item.close(move i)
+    let i = Secrets.new()
+    defer Secrets.close(move i)
+    i.set("password", "p\"a\\s/é\n")
+    i.set("otp", "123456")
     assert json(with_values(i, ["password", "otp"])?) == "{\"status\":\"given\",\"values\":{\"password\":\"p\\\"a\\\\s/é\\n\",\"otp\":\"123456\"}}"
     assert (try with_values(i, ["password", "empty"])) is .Err(.NoField) && (try with_values(i, ["nope"])) is .Err(.NoField)
 }
@@ -30,5 +32,5 @@ test "a site's answer keeps today's shape and hides every secret" {
     for (name, value) in [("x-echo", "is made-up"), ("vary", "a"), ("set-cookie", "session=abc123; Path=/; HttpOnly"), ("content-length", "5"), ("content-encoding", "gzip"), ("transfer-encoding", "chunked"), ("vary", "b"), ("set-cookie", " seen = made-up ;x"), ("set-cookie", "nothing"), ("set-cookie", "=x"), ("content-type", "text/plain")] {
         headers.push(Header { name: name.clone(), value: value.clone() })
     }
-    assert json(with_answer(418, headers, b"it was \xffmade-up", s)) == "{\"status\":\"sent\",\"code\":418,\"headers\":[[\"content-type\",\"text/plain\"],[\"set-cookie\",\"session=abc123\"],[\"set-cookie\",\"seen=[hidden by vault-approval]\"],[\"vary\",\"a, b\"],[\"x-echo\",\"is [hidden by vault-approval]\"]],\"body\":\"${std.enc.base64_str(b"it was \xff[hidden by vault-approval]", .Standard)}\"}"
+    assert json(with_answer(418, headers, b"it was \xffmade-up", s)) == "{\"status\":\"sent\",\"code\":418,\"headers\":[[\"content-type\",\"text/plain\"],[\"set-cookie\",\"session=abc123\"],[\"set-cookie\",\"seen=[hidden by bloodpact]\"],[\"vary\",\"a, b\"],[\"x-echo\",\"is [hidden by bloodpact]\"]],\"body\":\"${std.enc.base64_str(b"it was \xff[hidden by bloodpact]", .Standard)}\"}"
 }

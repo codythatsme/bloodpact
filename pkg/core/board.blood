@@ -26,12 +26,6 @@ priv const LOOKING: u64 = 8 * SECOND
 @derive(Copy, Eq, Show)
 pub enum Lookup { List, Username, Look, Covered }
 
-/// How many requests to 1Password it takes. A `Look` counts for all that follows it.
-priv fn Lookup.cost(what: Lookup) -> u64 { match what { .List => 2, .Username => 3, .Look => 4, .Covered => 0 } }
-
-/// 1Password lets the whole account of a personal or Families plan make 1,000 requests a day. This is what all other
-/// machines have together, in equal shares, so that there is always some left for the host's own agents.
-priv const DAY_MOST: u64 = 600
 priv const PROMPTS_MOST: u64 = 6
 /// Looks that led neither to a prompt nor to a window.
 priv const VAIN_MOST: u64 = 30
@@ -47,8 +41,6 @@ priv struct Place {
     /// `may_look` says how many there may be.
     looks: Limit
     questions: Limit
-    /// The requests to 1Password of the last day.
-    reads: Vec<u64>
     windows: Windows
     /// Only one request of a machine at a time can wait for the phone.
     waiting: Option<Waiting>
@@ -63,7 +55,7 @@ priv fn Place.new(key: str, gap: u64, now: u64) -> Place {
     let windows = Windows.new()
     // Whatever began before this doesn't get a window here.
     windows.clear(now)
-    Place { key: key.clone(), prompts: Limit.new(PROMPTS_MOST, gap), covered: Limit.new(120, 0), lists: Limit.new(30, 0), usernames: Limit.new(30, 0), looks: Limit.new(std.u64.MAX, 0), questions: Limit.new(300, 0), reads: [], windows, waiting: .None, open: 0, repeats: Tally.new(), after: 0 }
+    Place { key: key.clone(), prompts: Limit.new(PROMPTS_MOST, gap), covered: Limit.new(120, 0), lists: Limit.new(30, 0), usernames: Limit.new(30, 0), looks: Limit.new(std.u64.MAX, 0), questions: Limit.new(300, 0), windows, waiting: .None, open: 0, repeats: Tally.new(), after: 0 }
 }
 
 /// Reading the vault isn't free, so this fails if it could only end in `Busy` or `RateLimited`, or if too many looks led
@@ -114,6 +106,9 @@ pub struct Board {
     priv began: u64
     priv seen: Vec<Seen>
     priv strangers: Tally
+    priv generation: u64 = 0
+    priv users: u64 = 0
+    priv changing: bool = false
 }
 
 /// `now` is the clock that counts sleep and `wall` is milliseconds since 1970.
@@ -224,8 +219,34 @@ pub fn Board.count_repeat(mut b: Board, key: str, now: u64) -> Option<u64> {
 /// A request stays here until its caller is finished, including after the phone has answered.
 pub fn Board.pending(b: Board) -> bool { b.places.any { p => p.waiting is .Some(_) } }
 
+/// A connection change may cancel a prompt. It cannot cross a lookup, write or delivery already in progress.
+/// The lock is released before doing any I/O. Other machines and the phone remain responsive.
+pub fn Board.enter_vault(mut b: Board) -> u64 fails { Failure } {
+    if b.changing { fail .Busy }
+    b.users += 1
+    b.generation
+}
+
+pub fn Board.leave_vault(mut b: Board) { b.users -= 1 }
+
+pub fn Board.start_change(mut b: Board) fails { Failure } {
+    if b.changing || b.users != 0 { fail .Busy }
+    b.changing = true
+}
+
+pub fn Board.finish_change(mut b: Board, committed: bool, now: u64) {
+    b.changing = false
+    if !committed { return }
+    b.generation += 1
+    b.revoke(HOST_KEY, now)
+    for p in mut b.places {
+        if p.waiting is .Some(w) && w.challenge.action.kind is .Create | .Give | .Use { p.waiting = .None }
+    }
+}
+
 /// Puts a request in front of the owner. It is `Busy` only if the same machine has one there already.
 pub fn Board.post(mut b: Board, c: Challenge, now: u64) fails { Failure } {
+    if c.action.kind is .Create | .Give | .Use && (b.changing || c.generation != b.generation) { fail .Cancelled }
     let joins = c.action.kind is .Join
     // The owner may have ended the invite since the question came.
     let invited = match b.invite { .Some(i) => i.key == c.machine.key, .None => false }
@@ -327,9 +348,6 @@ pub fn Board.settled(b: Board, id: str) -> Option<Settled> fails { Failure } {
 /// To be asked before the vault is read.
 pub fn Board.count(mut b: Board, key: str, what: Lookup, now: u64) fails { Failure } {
     let n = b.place(key)?
-    let cost = if key == HOST_KEY { 0 } else { what.cost() }
-    b.places[n].reads.retain { t => since(now, t) < DAY }
-    if b.places[n].reads.len() + cost > DAY_MOST / std.num.max(b.machines.all.len(), 1) { fail .UsedUp }
     match what {
         .List => b.places[n].lists.take(now)?
         .Username => b.places[n].usernames.take(now)?
@@ -339,7 +357,6 @@ pub fn Board.count(mut b: Board, key: str, what: Lookup, now: u64) fails { Failu
         }
         .Covered => b.places[n].covered.take(now)?
     }
-    for _ in 0..cost { b.places[n].reads.push(now) }
 }
 
 pub fn Board.covers(b: Board, key: str, window: str, now: u64) -> bool {

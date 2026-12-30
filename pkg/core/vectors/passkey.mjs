@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const sha = b => crypto.createHash('sha256').update(b).digest(), b64u = b => Buffer.from(b).toString('base64url');
-const origin = 'https://mini.example.ts.net:17790', site = 'mini.example.ts.net';
+const origin = 'https://approve.example.org:8443', site = 'approve.example.org';
 const {privateKey, publicKey} = crypto.generateKeyPairSync('ec', {namedCurve: 'P-256'}), jwk = publicKey.export({format: 'jwk'});
 const x = Buffer.from(jwk.x, 'base64url'), y = Buffer.from(jwk.y, 'base64url'), raw = Buffer.from('made-up passkey id 1');
 const client = (type, challenge, o = origin, more = {}) => Buffer.from(JSON.stringify({type, challenge, origin: o, crossOrigin: false, ...more}));
 
 // What the challenge in passkey_tests.blood must come to, worked out here a second time.
-const covered = minutes => JSON.stringify({v: 3, id: 'A'.repeat(32), nonce: 'B'.repeat(64), machine: 'Linux box', key: b64u(Buffer.alloc(32, 9)), kind: 'use', item: 'a'.repeat(26), title: 'Démo', url: 'https://example.org/login?x=1', method: 'POST',
+const covered = minutes => JSON.stringify({v: 3, id: 'A'.repeat(32), nonce: 'B'.repeat(64), machine: 'Linux box', key: b64u(Buffer.alloc(32, 9)), kind: 'use', item: 'vault/key|login', mapping: 'password/field-a', title: 'Démo', url: 'https://example.org/login?x=1', method: 'POST',
   body: '{"p":"{{password}}"}', website: '', username: '', purpose: '', headers: ['Content-Type', 'application/json'], fields: [], minutes});
 const once = b64u(sha(covered(0))), window = b64u(sha(covered(15)));
 

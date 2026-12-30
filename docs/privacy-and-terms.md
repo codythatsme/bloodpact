@@ -2,19 +2,17 @@
 
 ## Privacy
 
-The program sends nothing to the people who make it. There is no account, no counting and no crash report.
+Bloodpact has no hosted user account, product telemetry or crash reporting. You control the host. The following systems can still receive or retain information.
 
-What it handles stays between:
+- **Host and clients.** The host keeps a protected provider credential, passkey registrations, machine keys and settings. Its service log can contain timestamps, item titles, computer names, websites and outcomes. Each joined user has a private key on disk. Programs running as that user can use it.
+- **Password manager.** The host uses the 1Password CLI to verify a connection, list inventory and inspect items. Metadata queries happen before approval. A request may therefore contact 1Password even when you deny it. After authorization the host requests the values for delivery or submits a new login. The host's service credential itself grants vault access.
+- **Requesting computer.** The agent can see metadata and usernames without approval. A `give` destination receives the actual secret. Clipboard history, process environments, output, other applications and their logs may retain it. Output filtering is best effort.
+- **Phone and network.** Your HTTPS endpoint serves the approval page. It can see and change the displayed request, including its purpose and any data in a request template. The browser keeps a cookie for viewing pending requests. A passkey provider may sync credentials to other devices. Machine requests and replies have separate end-to-end protection inside HTTPS, while timing, machine public keys and approximate sizes remain visible.
+- **Notifications.** If enabled, the webhook normally receives the login title, computer name, a link and sometimes a website. You can [customize the body](notifications.md). A webhook response cannot grant approval.
+- **Destination services.** With `use`, the saved HTTPS destination receives the filled request from the host. Its response goes back to the caller and may contain usable session credentials.
+- **Installation and updates.** Download and verification tools contact the distribution, identity and signing services they use. Release checks contact GitHub. Linux host setup may download the verified 1Password CLI directly from the vendor. Building from source may fetch toolchains and dependencies.
 
-- **your own computers:** the host keeps a log of what was released, when, to which computer, and to which site. It never has a
-  secret in it. Only an administrator of the host can read it;
-- **1Password**, which the host asks for the login you approved, through 1Password's own command line tool;
-- **whatever carries your phone's page**, such as Tailscale;
-- **the notification service you chose**, if any. It gets the login's title, the computer's name, for a `use` the
-  website, and a link, and never a secret;
-- **the website** a login is sent to, after you approved it.
-
-`sudo vault-approval host uninstall` deletes everything the host kept.
+[Uninstalling the host](maintenance.md#remove-bloodpact) removes its local service and stored state. You control external logs, backups, browser data, webhook accounts, credentials and active sessions separately.
 
 ## Terms
 

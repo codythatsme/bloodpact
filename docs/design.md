@@ -1,82 +1,59 @@
-# How it is built, and why
+# How Bloodpact works
 
-For people who want to change Vault Approval or check it. [README.md](../README.md) says how to use it.
+The host is the computer with vault access. Agents can run as the installing user on that computer or as a user who has joined from another computer. A machine is identified by its key. Its name helps the owner recognize the request.
 
-## Words
+## Follow one request
 
-- **Host:** the one computer that holds the access to the vault and asks the owner. It is also a machine for the agents that run on it.
-- **Machine:** a computer where agents run, known to the host by a name that the owner approved. Every request comes from exactly one.
-- **Owner:** the person whose logins these are, and the only one who can approve.
-- **Agent:** a program that asks to use a login. It is never trusted to see a secret.
-- **Window:** fifteen minutes in which one machine can repeat an approved request without asking again.
+1. The CLI validates the destination and sends a request. A local CLI uses the service's Unix socket. It verifies the socket owner and connected peer against the root-installed UID. The service checks the connecting user's identity. A joined CLI uses the authenticated machine protocol below.
+2. [The gate](../pkg/host/gate.blood) checks the caller's role and short-term limits. The host obtains metadata through the [provider](providers.md). A title must resolve unambiguously. For `use` the saved origin must match the HTTPS scheme, host and port. The provider sees lookups before approval.
+3. The host checks for an applicable reuse window. Otherwise it creates a single-use [challenge](../pkg/core/approval.blood) with a three-minute lifetime. The signed data covers the requesting machine, action, binding to the login, field selection, request details and reuse choice. A new login's password stays off the phone. A long request is visibly marked when the page omits part of it.
+4. The owner uses Face ID or Touch ID on the approval page. The host checks the WebAuthn assertion, including the origin, challenge, registered credential and user verification. A webhook can alert the owner. Its response cannot authorize a request.
+5. Before release the host reopens the active connection, checks the item and field mapping again and verifies that the caller is still entitled to a result. For `give` it delivers selected values to the requesting computer. For `use` it fills the request on the host and sends it without following redirects. For `create` it checks for a duplicate title and submits the new login once.
 
-## What it must always do
+An approved operation can have external effects. Ending a window, killing the caller or removing a client can stop work that has yet to be sent. They cannot undo a login creation, an HTTPS request already received, a copied password or an issued session.
 
-- **No secret is released without approval.** The approval is a passkey signature over one exact request, checked by the host. Titles, types, websites and usernames are shown without it, because agents would otherwise need two approvals for one sign-in.
-- **Face ID alone can release a login or let a machine join. It can't change who approves.** Changing the phone, the address, the vault, the notifications or the trusted certificates needs the computer's password too. Otherwise one signature on a misleading page could hand over the whole vault for good.
-- **A notification is only a doorbell.** Nothing in it, and nothing that comes back for it, can approve anything. It never has a secret or an agent's own words. The core knows no service that delivers it: see [notifications.md](notifications.md).
-- **Every request names its machine,** in the notification and on the page, and the signature covers it. The page also always says what type of request it is, because an agent can choose a title. Windows, limits and the waiting request are per machine, so one can't use up or block another's.
-- **Face ID always means yes to the one request on the screen.** So the page never asks for it just to look. A phone may see what is waiting because it has a cookie from its last approval.
-- **The page says when it isn't showing everything.**
-- **The real program has no flag, variable or file that weakens any of this.** The tests use a second small program with other settings, `pkg/trial`.
+## Authorization
 
-## Cryptography
+- Local programs running as the owner can list, request, invite and remove machines. Only local administrative commands may enroll phones, replace the provider connection or change service settings. Joined machines can request access, view inventory and ordinary usernames, revoke their own windows and leave. They cannot change host administration.
+- Choosing **Approve** authorizes one pending action. **Approve for 15 minutes** opens a window on that computer for that connection and login. `give` binds the resolved field set, across commands, destinations and purposes. `use` binds the HTTPS origin, across paths, methods, bodies and supported fields. `create`, `join` and `test` always require individual approval.
+- Each computer has one waiting slot, its own reuse windows and short-term [request limits](providers.md#limits-and-provider-usage). All share the provider's capacity. Windows and pending prompts are in memory. A successful reconnection to a provider invalidates outstanding vault approvals.
+- Enrollment requires a time-limited code shown to the administrator. Up to three registrations are supported. [Authenticator policy](../pkg/core/approver.blood) excludes the known 1Password authenticator independently of the active vault. An authenticator identifier alone cannot prove where a passkey is stored. Passkeys may sync to other devices. Protect those devices too.
 
-Blood, the language, is pre-alpha and says that its own cryptography and TLS must not be used in production. So nothing may call `std.crypto`, `pkg/tls` or `pkg/http/tls`, and `tests/guard` enforces it. Signing, sealing and hashing use libsodium. The passkey check uses the P-256 of HACL*. HTTPS uses the system's own libcurl, and on a Mac the system also has to trust the certificate. C code lives in small packages of its own.
+## Trust boundaries
 
-Blood is pinned to 0.0.22. Its main branch is ahead of its releases, so `blood show` from the pinned version is the reference, not the website.
+**Host and administrator.** The service runs as a dedicated system user. The provider credential and machine-facing host keys are sealed at rest. The wrapping key and configuration belong to root and are readable by the service group. An administrator or compromised service can access vault credentials. Use a dedicated vault. Other software signed in to the password manager can provide another route to it.
+
+**Requesting user.** Any process running as that user can act in that user's name. Programs can copy a joined machine's private key and use it elsewhere. A client receiving a `give` can retain the actual value. A `use` response can expose a session cookie or a transformed copy of the secret. Output filtering and clipboard expiry reduce accidental exposure. They cannot contain a malicious recipient.
+
+**Approval page.** The operator of the HTTPS endpoint can read or change the page, including the details it shows before a signature. Trust the proxy and reserve the entire hostname. The enrolled browser's cookie permits viewing and denying requests. Cookies can be sent to other ports on the same hostname. Keep agents away from this address's DNS, certificates, proxy configuration and content. Check the machine, login, requested fields and website every time.
+
+**Notifications and logs.** Login titles, websites, usernames, machine names and request templates are metadata. Keep secrets out of them. The [notification guide](notifications.md) explains how to minimize what an alert reveals. See [privacy and terms](privacy-and-terms.md) for the full data flow.
 
 ## Messages between a machine and the host
 
-They are sealed end to end, inside HTTPS, so whatever serves the HTTPS sees sizes and times only. `POST /v1/ask`, answered on the same connection:
+Joined computers send sealed messages to `POST /v1/ask` inside HTTPS. The reply streams on the same connection. An intermediary can observe the machine public key, timing and approximate sizes, delay messages and terminate connections. The approval page uses a separate web flow.
 
 ```
 question  machine key[32] | signature[64] | sealed( machine key[32] | reply key[32] | JSON )
-          signature over "vault-approval question 1\n" | host sign key | machine key | sealed
+          signature over "bloodpact question 1\n" | host sign key | machine key | sealed
 answer    0x0A every 15 s while waiting, then 0x01 | signature[64] | sealed( JSON )
-          signature over "vault-approval answer 1\n" | SHA-256(sealed question) | sealed
-code      "1" + base64url( secret[16] | SHA-256("vault-approval host 1\n" | sign key | seal key)[0..16] )
+          signature over "bloodpact answer 1\n" | SHA-256(sealed question) | sealed
+code      "1" + base64url( secret[16] | SHA-256("bloodpact host 1\n" | sign key | seal key)[0..16] )
 ```
 
-- The JSON is padded with spaces to a multiple of 256 bytes, so its length says little. It holds the same request and reply as the local socket, plus the time and an ID that the host makes at each start. A question with the wrong start ID, or a time more than 120 seconds out, gets a signed `late` answer with the right ones and is asked once more. Repeats are refused.
-- Checked in this order: size and host name, signature, known key, time, repeat, limits. Every failure before the time check is the same empty 401. No request with an `Origin` header is accepted. A question that was refused as one too many is refused again later.
-- An empty 401 is all that isn't signed, so anyone on the way can send one. A machine never takes it as proof that it was removed.
-- The join code carries a fingerprint of the host's keys, so a machine recognises the real host whatever the network does.
-- An invite lasts 10 minutes and belongs to the first machine key that uses it, which may retry. Wrong codes don't cancel it. A "no" on the phone does, so nobody can go on ringing it with a code they saw.
-- A new computer's key is for one invite. With another code it makes another key. The phone and the new machine both show eight characters made from that key. They are 40 bits, which is enough only as long as nobody has more than minutes to find a second key with the same ones. Four digits were tried on paper and dropped: another key with the same four can be found in under a second.
-- Names can be ordinary ("Linux box") and are compared ignoring case, accents, spaces and punctuation. They have only Latin letters, and those that look alike on a phone, such as I, l and 1, count as the same. Otherwise another computer could be called just like the host.
-- `remove` counts at once, also if the list can't be saved. Then the command and the log say that it isn't for good yet. The phone is told, because a missing machine is a believable reason for a new join prompt.
-- If the host's keys or its list of machines are damaged, only machines are refused, and nothing replaces the damaged file. If the keys are gone, the host makes new ones and forgets its machines, because none could recognise it.
-- On the host, `config.json` decides that it is one, and only root can write there. Otherwise any program of the owner's could put a `host.json` in their folder and turn the host into a machine of someone else's.
+- [The wire implementation](../pkg/core/wire.blood) pads JSON to a multiple of 256 bytes. Each request includes a timestamp and a host startup identifier. A wrong startup identifier or clock difference over 120 seconds yields a signed `late` response and one retry with the host's values. The host rejects replays. An unsigned HTTP 401 alone never proves removal.
+- A join code contains a fingerprint of the host keys. It lasts ten minutes and binds to the first machine key to use it. A retry with that key can finish an interrupted join. A denial ends the invitation. Check all eight comparison characters on the new computer's own screen.
+- [Names](../pkg/core/machine.blood) use Latin letters and a limited set of punctuation. Comparison ignores case, accents, spaces and punctuation and folds common lookalikes. The phone warns when a recently removed name is reused.
+- Removing a client takes effect in memory immediately. If saving the list fails, the command reports the error. Resolve the storage problem before restarting. If the host keys or machine list are damaged, the host refuses remote requests. Local use may still work.
 
-## 1Password
+## Host installation
 
-- Service accounts can't open the built-in Personal, Private, Employee or default Shared vault. So the logins for agents live in a vault of their own.
-- One vault for each host, remembered by its ID, so that renaming it is harmless. The token must open that vault and nothing else, or it isn't stored.
-- A service account's vault and permissions can't be changed later. That means a new one, and revoking the old one on 1password.com.
-- 1Password has no permission that only allows new logins. An account that may save one may also change and delete them.
-- The daily limit is for the whole 1Password account: 1,000 requests on Individual and Families plans. All machines other than the host share 600 of them, in equal parts. A request that can only end in `busy` or `rate_limited` is refused before the vault is read. An approved request reads its login by ID the second time, so it costs 4 requests.
-- We don't ship 1Password's `op`, because its terms don't allow that. The installer checks 1Password's signature on the one that is here and copies it.
+The [setup command](../pkg/app/setup.blood) runs via sudo from the installing owner's account. A fixed environment and embedded [installer](../pkg/app/install.sh) control privileged changes. [Platform functions](../pkg/app/platform.sh) create the service identity and configure launchd or systemd. The provider verifies its own helper. The service listens on IPv4 loopback. The owner controls [HTTPS exposure](address.md).
 
-## Other choices
+Setup stages the executable and settings, checks the copied binary's digest, tests existing service files and checks the running build after installation. It can recover from an interrupted transaction. A successful local start is followed by independent HTTPS and phone checks. A failed external check leaves a running installation that can be resumed. On first setup the phone test must pass before the credential prompt.
 
-- Agents get their instructions from the program itself (`vault-approval skill`), so the two can't drift apart. `list` reads the vault live, because a copy in the instructions would go stale.
-- A request body that is too long to show in full is never cut without a word. The page says how much isn't shown, right above the buttons.
-- The program for Linux uses glibc with `BLOOD_CPU=generic`, and loads the system's libcurl when it runs.
-- Tailscale Serve passes on a caller that hangs up, also when it is killed, and sends signs of life through as they come.
+## Implementation dependencies
 
-## Setting up a host
+The application uses [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), an early toolchain. Signing, sealing and hashing use libsodium, passkey signature verification uses HACL* P-256, and HTTPS uses system libcurl. The [build guard](../tests/guard/main.blood) restricts native code, system access in the decision layer and direct use of Blood's cryptography or TLS. Test-only settings belong to `pkg/trial` and are excluded from the installed program.
 
-`host setup` is one command for the first time, for carrying on, for updates, for changes and for repairs. It looks at what is there and does what is missing, so whatever went wrong, the answer is to run it again.
-
-It runs as root from the start, through `sudo`, and the program never asks for a password itself. These things keep a program that runs as the owner from using that:
-
-- The only file from the owner's folders that root runs is the program itself. It notes its own SHA-256 before it asks anything, and installs only a file that still has it.
-- All that changes the system is `pkg/app/install.sh`, a bash script inside the program. It gets a small fixed environment, and the settings on standard input.
-- `op` is copied, and the copy has to be signed by 1Password. Tailscale's program could be anyone's, so it only runs as the owner, and only after `sudo` was told to forget the password.
-- In the service's own folder root creates and changes nothing, because it would follow a link that somebody who broke into the service had left there. The service's user does that.
-- A settings file is read once. What it changes is shown before anything happens.
-
-What is installed changes in one short step. Before it, the new version has to open the files that are there while the old one still runs. After it, the new version has to answer with what those files mean. If it doesn't, or if anything else goes wrong, the old one is put back. If the run is cut off, the next one puts it back first. Every step can be repeated, `uninstall` included, and a lock that only root can take keeps two runs apart.
-
-The phone comes before the vault. So a setup that was left half done holds no key to anything, and from the moment there is one, the phone guards it.
+[Build and test](build.md) · [Operate or repair](maintenance.md) · [Roadmap](roadmap.md)

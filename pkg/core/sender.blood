@@ -18,7 +18,7 @@ pub fn Sender.may(s: Sender, action: str) fails { Failure } {
     let row = match action {
         //                                                                                 Root  Owner Machine Newcomer
         "status" | "list" | "username" | "revoke" | "test" | "create" | "use" | "give" => (yes,  yes,  yes,    nobody)
-        "invite" | "machines" | "remove"                                               => (yes,  yes,  there,  nobody)
+        "invite" | "machines" | "remove" | "doctor"                                               => (yes,  yes,  there,  nobody)
         "enroll" | "pair"                                                              => (yes,  root, there,  nobody)
         "join"                                                                         => (here, here, yes,    yes)
         "leave"                                                                        => (here, here, yes,    nobody)

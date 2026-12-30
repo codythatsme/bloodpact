@@ -11,7 +11,7 @@ priv fn peek(name: str, expression: str) -> str needs { std.sys.Process } fails 
 @target(os: "macos")
 test "the clipboard gets the exact value, marked concealed, and clears itself" {
     provide { std.sys.Host } {
-        let name = "org.local.vault-approval.test.clears"
+        let name = "org.local.bloodpact.test.clears"
         let found = find_clipboard(.Private { name: name.clone() }, 2)?
         assert found is .Mac { .. }
         to_clipboard(found, std.bytes.of_str(SECRET), 2)?
@@ -29,7 +29,7 @@ test "only the real program names the clipboard that everyone shares" {
 @target(os: "macos")
 test "something copied since is left alone" {
     provide { std.sys.Host } {
-        let name = "org.local.vault-approval.test.newer"
+        let name = "org.local.bloodpact.test.newer"
         // Long enough that the newer text is there first, also on a busy computer.
         mac_copy(.Private { name: name.clone() }, std.bytes.of_str(SECRET), 3)?
         let _ = peek(name, "p.clearContents;p.setStringForType('newer','public.utf8-plain-text')")?
@@ -63,7 +63,7 @@ priv const NONE_HERE: str = "There's no desktop here, and without one no clipboa
 test "on Linux the desktop is found by its socket, whatever it's called and wherever we were started" {
     provide { std.sys.Host } {
         // Short, because a socket's path must be under 104 bytes.
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         assert chosen(dir, []).starts_with("The clipboard here needs the program timeout, so nothing was asked for.")
@@ -93,7 +93,7 @@ test "on Linux the desktop is found by its socket, whatever it's called and wher
 
 test "on Linux with X11 it's xclip or xsel" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.new_in("/tmp", "va")?
+        let t = std.r#test.TempDir.new_in("/tmp", "bp")?
         defer t.close()?
         let dir = t.path()
         stand_in(dir, "timeout", "")?
@@ -116,7 +116,7 @@ priv fn wait_for(path: str) needs { std.sys.Process } fails { std.sys.IoError, s
 
 test "the program that holds the value gets exactly that, outlives us, and says if it can't" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("va-clip")?
+        let t = std.r#test.TempDir.with_prefix("bp-clip")?
         defer t.close()?
         let dir = t.path()
         stand_in(dir, "holds", "cat > $dir/got; echo \"$$SEEN\" > $dir/seen; sleep 1; echo ended > $dir/ended")?

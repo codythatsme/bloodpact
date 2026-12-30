@@ -11,7 +11,7 @@ priv const FILE_MOST: u64 = 65_536
 
 priv fn folder(h: Here) -> str fails { Refused } {
     if !std.path.is_abs(h.home) { fail Refused { message: "HOME isn't set, so there is no place for this computer's key." } }
-    std.path.join(h.home, if std.os.target() is .MacOs { "Library/Application Support/vault-approval" } else { ".config/vault-approval" })
+    std.path.join(h.home, if std.os.target() is .MacOs { "Library/Application Support/bloodpact" } else { ".config/bloodpact" })
 }
 
 /// The mode of what is at `path`, or `.None` if there's nothing. Refuses a link, and what others could have put there,
@@ -89,7 +89,7 @@ priv fn sweep(h: Here) needs { std.sys.Fs } {
 priv fn load_joined(h: Here, name: str) -> Option<core.Joined> needs { std.os.Libc, std.sys.Fs, sodium.Raw } fails { Refused } {
     let .Some(file) = load(h, name)? else { return .None }
     defer file.zeroize()
-    let j = core.Joined.read(file) catch { _ => fail Refused { message: "${folder(h)?}/$name is damaged. Delete it, and join the host again.${if name == JOINED { " On the host, first run: vault-approval remove NAME" } else { "" }}" } }
+    let j = core.Joined.read(file) catch { _ => fail Refused { message: "${folder(h)?}/$name is damaged. Delete it, and join the host again.${if name == JOINED { " On the host, first run: bloodpact remove NAME" } else { "" }}" } }
     .Some(move j)
 }
 

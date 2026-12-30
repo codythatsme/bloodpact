@@ -19,6 +19,7 @@ pub struct Answer {
     headers: Vec<Vec<str>> = []
     body: Option<str> = .None
     vault: str = ""
+    inventory: str = ""
     vaults: Vec<str> = []
     /// About machines: the version of the host's program, which machine the answer is about, or all of them.
     version: str = ""
@@ -32,16 +33,18 @@ pub struct Answer {
     rings: str = ""
     /// About a phone's setup: where to open it, the code to type there, and how many can approve once it is done.
     address: str = ""
+    local_port: str = ""
     setup: str = ""
     phones: str = ""
     /// "yes" if the host did it, but it will be undone at its next start.
     unsaved: str = ""
 }
 
-pub const UNAVAILABLE: str = "Vault Approval is unavailable or the input was invalid. Check status before retrying."
+pub const UNAVAILABLE: str = "Bloodpact is unavailable or the input was invalid. Check status before retrying."
 
 priv fn not_running(s: core.Settings) -> Refused {
-    Refused { message: "unavailable\nThe Vault Approval service on this computer doesn't answer. Its log may say why: sudo tail -20 ${s.state}/vault-approval.log" }
+    let log = if std.os.target() is .Linux { "sudo journalctl -u bloodpact -n 20" } else { "sudo tail -20 ${s.state}/bloodpact.log" }
+    Refused { message: "unavailable\nThe Bloodpact service on this computer doesn't answer. Check its log with $log" }
 }
 
 /// For an answer without what its status promises. That is never taken to mean "none".
@@ -71,15 +74,18 @@ priv fn ask_for_text(h: Here, request: str) -> std.bytes.Bytes needs { Asking } 
 }
 
 priv fn ask_socket(s: core.Settings, request: str) -> std.bytes.Bytes needs { Asking } fails { Refused, std.sys.IoError } {
+    let .Some(uid) = host.service_user(s) else { fail not_running(s) }
     let path = "${s.state}/run/request.sock"
     let there = std.os.lstat_bytes(std.bytes.of_str(path)) catch { _ => fail not_running(s) }
     // A socket that belongs to anyone else could be a trap for what we send.
-    if (std.sys.stat_mode(there) & 0o170000) != 0o140000 || std.sys.stat_uid(there) != s.service_uid {
+    if (std.sys.stat_mode(there) & 0o170000) != 0o140000 || std.sys.stat_uid(there) != uid {
         fail unavailable()
     }
     let fd = std.sys.Unix.connect(path) catch { _ => fail not_running(s) }
     // The host takes a closed connection to mean that nobody wants the answer any more.
     defer std.sys.Net.close_quiet(move fd)
+    let peer = std.os.unix_peer(fd) catch { _ => fail unavailable() }
+    if peer.uid() != uid { fail unavailable() }
     std.sys.Net.send(fd, std.bytes.of_str("$request\n"))?
     read_line(fd)?
 }

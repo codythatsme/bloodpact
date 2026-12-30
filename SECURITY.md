@@ -1,11 +1,9 @@
 # Security
 
-If you find a hole, please don't open a public issue. Use **Report a vulnerability** on this repository's Security
-and quality tab. Only the maintainers see that. Say what someone could do with it, and how to try it.
+Please report vulnerabilities privately through this repository's **Security** tab when private reporting is available. If it is unavailable, contact the maintainer privately to arrange a secure channel before sharing details. Keep credentials, machine keys, invitation codes and private logs out of issues and reports.
 
-This is a small project. There is no bounty and no promised time, but a real hole comes before everything else.
+Include the Bloodpact build from `bloodpact --version`, operating system, affected role and the observed impact. Use disposable credentials and redact identifying information.
 
-Only the newest version gets fixes.
+This is a small project. There is no bounty or promised response time. Security fixes target the latest release.
 
-What it protects against, and what it doesn't, is in the README under [What protects what](README.md#what-protects-what) and
-[Limits](README.md#limits).
+Read the [trust boundaries](docs/design.md#trust-boundaries), [approval scope](README.md#what-an-approval-allows) and [lost-device instructions](docs/maintenance.md#phones-and-computers).
