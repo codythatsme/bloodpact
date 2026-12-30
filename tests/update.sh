@@ -17,17 +17,17 @@ esac
 cat > "$tmp/bin/gh" <<'MOCK'
 #!/bin/bash
 set -eu
-[[ $GH_REPO == github.com/codythatsme/vault-approval && $1 == release ]]
+[[ $GH_REPO == github.com/codythatsme/vault-approval && $1 == release ]] || exit 1
 echo "$2" >> "$fixture/calls"
 case $2 in
-    view) [[ ${fail:-} != view ]]; echo "$tag" ;;
-    verify) [[ $3 == "$tag" && ${fail:-} != verify ]]; printf '%s\t%s\n' "$commit" "$digest" ;;
+    view) [[ ${fail:-} != view ]] || exit 1; echo "$tag" ;;
+    verify) [[ $3 == "$tag" && ${fail:-} != verify ]] || exit 1; printf '%s\t%s\n' "$commit" "$digest" ;;
     download)
-        [[ $3 == "$tag" && $4 == --pattern && $5 == "$asset" && $6 == --dir ]]
+        [[ $3 == "$tag" && $4 == --pattern && $5 == "$asset" && $6 == --dir ]] || exit 1
         cp "$fixture/archive" "$7/$asset"
-        [[ ${fail:-} != download ]] ;;
+        [[ ${fail:-} != download ]] || exit 1 ;;
     verify-asset)
-        [[ $3 == "$tag" && ${4##*/} == "$asset" && -f $4 && ${fail:-} != signature ]]
+        [[ $3 == "$tag" && ${4##*/} == "$asset" && -f $4 && ${fail:-} != signature ]] || exit 1
         if [[ ${fail:-} == swap ]]; then echo corrupt >> "$4"; fi ;;
     *) exit 1 ;;
 esac
