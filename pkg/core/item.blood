@@ -30,7 +30,7 @@ pub fn is_taken(all: Vec<Listed>, title: str) -> bool {
 pub fn is_id(s: str) -> bool { s.len() == 26 && is_low(s, "") }
 
 /// Whether an agent can ask for it by name: not a document, nor a title that a request would refuse.
-pub fn Listed.is_usable(i: Listed) -> bool { plain(i.title, 100) && i.category != "DOCUMENT" }
+pub fn Listed.is_usable(i: Listed) -> bool { plain(i.title, TITLE_MOST) && i.category != "DOCUMENT" }
 
 pub struct Vault { pub id: str, pub name: str }
 

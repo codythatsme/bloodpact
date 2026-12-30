@@ -53,7 +53,7 @@ test "use: a real address, a known method and a secret in the right place" {
     assert status(set(USE, "method", "GET")) == "invalid"
     assert status(set(set(USE, "body", std.text.repeat("x", 65536)), "headers", "[[\"A\",\"{{otp}}\"]]")) == "ok"
     assert status(set(set(USE, "body", std.text.repeat("x", 65537)), "headers", "[[\"A\",\"{{otp}}\"]]")) == "invalid"
-    for title in ["", " Demo", "a\nb", "a\u{202e}b", std.text.repeat("x", 101)] { assert status(set(USE, "title", title)) == "invalid" }
+    for title in ["", " Demo", "a\nb", "a\u{202e}b"] { assert status(set(USE, "title", title)) == "invalid" }
 }
 
 test "use: a misspelt or missing secret is refused" {
@@ -92,9 +92,19 @@ test "give: up to six different fields, and a reason in one line" {
     assert status(set(set(GIVE, "purpose", std.text.repeat("x", 300)), "fields", "a\nb\nc\nd\ne\nf")) == "ok"
 }
 
+test "a login can be created and requested by its full title up to 100 characters" {
+    for request in [CREATE, GIVE, USE] {
+        for length in [57u64, 63, 100] {
+            let title = std.text.repeat("x", length)
+            assert acted(set(request, "title", title))?.title == title
+        }
+        assert status(set(request, "title", std.text.repeat("x", 101))) == "invalid"
+    }
+}
+
 test "create: a plain name, a real site and a password on one line" {
     assert status(CREATE) == "ok"
-    for t in ["", " x", "x ", "a  b", "_x", "é", std.text.repeat("x", 57)] { assert status(set(CREATE, "title", t)) == "invalid" }
+    for t in ["", " x", "x ", "a  b", "_x", "é"] { assert status(set(CREATE, "title", t)) == "invalid" }
     for u in ["", "a b", "é", std.text.repeat("x", 97)] { assert status(set(CREATE, "username", u)) == "invalid" }
     for p in ["", "a\nb", "a\u{7f}", "a\u{200d}", "\u{1b}[A", std.text.repeat("x", 2049)] { assert status(set(CREATE, "password", p)) == "invalid" }
     for p in ["é ß", "\u{f8ff}", std.text.repeat("x", 2048)] { assert status(set(CREATE, "password", p)) == "ok" }

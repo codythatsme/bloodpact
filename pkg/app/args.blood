@@ -89,7 +89,7 @@ pub enum HostCommand {
 
 @derive(cli.Command)
 pub struct CreateArgs {
-    @cli.Command(last_wins: true)
+    @cli.Command(last_wins: true, help: "login title, up to 100 ASCII characters")
     title: str
     @cli.Command(last_wins: true)
     website: str
