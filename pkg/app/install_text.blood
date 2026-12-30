@@ -12,6 +12,8 @@ cd /
 LOG=$STATE/bloodpact.log
 # When nobody reads the output any more, macOS's bash would keep each line it can't print and add it to the next "$(...)".
 function echo { /bin/echo "$@"; }
+# A lost terminal must never prevent recovery. Only status messages are best effort.
+function report_recovery { /bin/echo "$@" 2>/dev/null || true; }
 function quit { echo "$1"; exit 1; }
 # Without this, bash forgets a Ctrl-C that comes just as the command it waits for ends well.
 function heed { trap 'exit 130' INT TERM HUP; trap - PIPE; }
@@ -95,15 +97,15 @@ function restore {
     if [[ -e "$MOVED_KEYS" ]]; then sudo -u "$NAME" /bin/mv -n "$MOVED_KEYS" "$STATE/passkeys.json"; rm -f "${MOVED_KEYS:?}"; fi
     start_service
     forget
-    if [[ ! -e "$UNIT" ]]; then echo "Nothing was installed before, so nothing runs now."
-    elif is_well 90; then echo "Restored the service. Its status is $want."
-    else echo "Restored the files, but the service doesn't answer. Run bloodpact doctor."; fi
+    if [[ ! -e "$UNIT" ]]; then report_recovery "Nothing was installed before, so nothing runs now."
+    elif is_well 90; then report_recovery "Restored the service. Its status is $want."
+    else report_recovery "Restored the files, but the service doesn't answer. Run bloodpact doctor."; fi
 }
 function undo {
     trap - EXIT; trap '' INT TERM HUP PIPE
-    echo "Installation failed. Restoring the previous files. This can take a minute."
-    if [[ $PLATFORM == linux ]]; then echo 'For service errors, run sudo journalctl -u bloodpact -n 20.'
-    else echo "Check the service log at $LOG."; fi
+    report_recovery "Installation failed. Restoring the previous files. This can take a minute."
+    if [[ $PLATFORM == linux ]]; then report_recovery 'For service errors, run sudo journalctl -u bloodpact -n 20.'
+    else report_recovery "Check the service log at $LOG."; fi
     restore
     exit 1
 }
@@ -134,9 +136,9 @@ fi
 clear_new
 if [[ -e "$ROOT/before" ]]; then
     trap '' INT TERM HUP PIPE
-    echo "The last run was cut off. What was here before it is put back first. This can take a minute."
-    restore || true
-    echo "If that run was to change a setting, do that again."
+    report_recovery "The last run was cut off. What was here before it is put back first. This can take a minute."
+    restore
+    report_recovery "If that run was to change a setting, do that again."
     heed
 fi
 [[ "$1" != mend ]] || exit 0

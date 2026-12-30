@@ -39,6 +39,7 @@ trap 'kill $(jobs -p) 2>/dev/null || true; mv build/defaults pkg/core/build_info
 bash tools/stamp.sh
 sh tools/embed.sh
 bash tests/update.sh
+bash tests/recovery.sh
 "$BLOOD" run guard.main
 "$BLOOD" check
 "$BLOOD" lint
