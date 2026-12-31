@@ -1,6 +1,23 @@
 #!/bin/bash
-# Build and test this machine's target. Only a complete run promotes build/bloodpact.
 set -euo pipefail
+if [[ $# == 1 && $1 == --help ]]; then
+    cat <<'EOF'
+./build.sh                Clean build/, build and test the app, then write build/bloodpact
+./build.sh --unit         Run the fast unit tests
+./build.sh --blood-only   Build test programs and run checks and Blood tests
+
+Both partial modes accept blood test options, e.g. ./build.sh --unit -k approval
+
+Use Git, curl, tar, OpenSSL, Python 3 and Node.js. On macOS install the Command
+Line Tools. On Linux use Clang 16+, xz and TLS-enabled libcurl 7.80+.
+
+Install the pinned Blood compiler locally if needed.
+  mkdir -p .blood
+  bash tools/toolchain.sh .blood/compiler
+  export PATH="$PWD/.blood/compiler:$PATH"
+EOF
+    exit 0
+fi
 cd "$(dirname "$0")"
 umask 077
 source tools/targets.sh
@@ -12,7 +29,7 @@ elif [[ $1 == --unit || $1 == --blood-only ]]; then
     mode=$1
     shift
 else
-    echo "Usage: ./build.sh [--unit|--blood-only [blood test options]]" >&2
+    echo "Run ./build.sh --help for build and test options." >&2
     exit 2
 fi
 mkdir -p build/untested build/logs

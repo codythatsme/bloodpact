@@ -1,3 +1,4 @@
+// Toolchain and deployment scripts adapted from Arrtery. See arrtery-LICENSE.txt.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
@@ -81,10 +82,20 @@ async function build() {
   renameSync('target/site', 'dist')
 }
 
+const commands = {
+  build: 'Build the static site in www/dist (default)',
+  serve: 'Serve the site locally',
+  ci: 'Check types and built files, then rehearse publishing offline',
+  check: 'Run the site checks with Chromium and rehearse publishing offline',
+  setup: 'Reinstall dependencies from the lockfile',
+}
 const command = process.argv[2] ?? 'build'
-if (!['setup', 'ci', 'check', 'serve', 'build'].includes(command) || process.argv.length > 3) {
-  console.error('Usage: node www/dev.ts [build|ci|check|serve]')
-  process.exit(2)
+if (!Object.hasOwn(commands, command) || process.argv.length > 3) {
+  const help = command === '--help' && process.argv.length === 3
+  const print = help ? console.log : console.error
+  print('Usage: node www/dev.ts [command]')
+  for (const [name, description] of Object.entries(commands)) print('  ' + name.padEnd(8) + description)
+  process.exit(help ? 0 : 2)
 }
 if (command === 'setup' || !existsSync('node_modules/.bin/alchemy')) await setup()
 if (command === 'serve') run('node_modules/.bin/alchemy', 'dev')

@@ -1,5 +1,4 @@
-// The messages between a machine and its host, written a second time from docs/design.md, so that two mistakes would have to agree.
-// Nothing here comes from the program's own code. tests/wire checks it against boxes made by noble, and the program against it.
+// Independent implementation of the machine protocol. tests/wire checks it against boxes made by noble, and the program against it.
 import crypto from 'node:crypto';
 
 const cat = (...parts) => Buffer.concat(parts.map(p => typeof p === 'string' ? Buffer.from(p) : p)), sha = (...parts) => crypto.createHash('sha256').update(cat(...parts)).digest();

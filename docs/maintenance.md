@@ -1,20 +1,18 @@
-# Operate a Bloodpact host
+# Maintain Bloodpact
 
-Run CLI commands as the installing owner. Quit agents before running administrative commands, enrolling a phone or entering a provider credential. Use the installed executable's full path with `sudo` if your package manager is outside its search path.
+Run commands as the installing owner. Quit agents before administrative work. If sudo can't find Bloodpact, use the full path to the installed executable.
 
 ## Diagnose a problem
 
-| Command | What it checks |
-| --- | --- |
-| `bloodpact --version` | Local executable version and source revision |
-| `bloodpact status --build` | Connection and running host build, including stored provider and phone state |
-| `bloodpact doctor` | Host service, protected file permissions, public HTTPS route and matching identity, or the authenticated connection from a joined computer |
-| `bloodpact doctor --provider` | On the host only, also makes a live inventory request without printing titles |
-| `bloodpact test` | Harmless approval using the enrolled browser and any configured webhook |
+Start with `bloodpact doctor`. If the [HTTPS address](address.md#check-the-connection) works but approvals don't arrive, open the enrolled browser and run `bloodpact test`.
 
-`ready` means the stored connection and passkeys can be opened. It does not guarantee that the provider still accepts the credential or that an alert reached a phone. The default checks make no provider calls. If an address fails, see [network troubleshooting](address.md#check-the-connection).
+A `ready` status means the host can read its stored connection and passkeys. Run `bloodpact doctor --provider` on the host to test live vault access without printing titles.
 
-Check recent activity on the host. Treat logs as private. They can include item titles, machine names, websites and timestamps.
+Live checks and lookups count toward [1Password limits](https://www.1password.dev/service-accounts/rate-limits), even when you deny a request. Pause on `provider_limited` and check shared usage. `rate_limited` is Bloodpact's own limit.
+
+For clipboard delivery on Linux, install `timeout` and a desktop tool (`wl-clipboard` for Wayland, `xclip` or `xsel` for X11). Run `bloodpact give --help` for other destinations.
+
+Keep logs private. They can include titles, machine names, websites and timestamps.
 
 ```sh
 # Linux
@@ -25,16 +23,16 @@ sudo tail -n 30 /private/var/db/org.local.bloodpact/bloodpact.log
 
 ## Phones and computers
 
-- Run `sudo bloodpact enroll` on the host to add an approval device. Up to three enrollments are allowed. The QR code and manual code grant enrollment for ten minutes. Keep them private.
-- For a lost phone, run `sudo bloodpact enroll --replace`. Complete the new enrollment to replace all existing approval devices. Review `bloodpact machines` for unexpected joins. Remove lost devices from passkey sync too.
-- Use `bloodpact machines` and `bloodpact remove "Linux box"` on the host. On a client, `bloodpact leave` forgets the local key. If the host did not confirm, remove that computer on the host too. Never copy `host.json` to another user or computer.
-- `bloodpact revoke` ends reusable approvals. On the host it covers every machine. On a client it covers just that client. Remove a computer separately to block future requests.
+- **Add a phone** with `sudo bloodpact enroll` on the host. Keep the QR code and manual code private.
+- **Lost phone** — Run `sudo bloodpact enroll --replace` on the host. Completing enrollment replaces all existing approval devices. Remove the lost device from passkey sync and check `bloodpact machines` for unexpected joins.
+- **Lost computer** — Run `bloodpact remove "Linux box"` on the host using the name from `bloodpact machines`. If the change couldn't be saved, fix the storage problem and retry before restarting. Revoking an approval alone still allows new requests.
+- **Leaving a host** — Run `bloodpact leave` on the client. If the host didn't confirm, remove the computer on the host too. Never copy `host.json` between accounts or computers.
 
-If a machine or the host may be compromised, revoke the service account directly in [1Password](https://start.1password.com/developer-tools/active) from a trusted device. Review the log, rotate any delivered or newly created credentials and sign out affected sessions. A `use` response can grant a session even when the password remained on the host.
+If you suspect compromise, revoke the service account in [1Password](https://start.1password.com/developer-tools/active) from a trusted device. Review the log, rotate exposed credentials and sign out affected sessions.
 
 ## Change settings
 
-Run `sudo bloodpact host setup` to resume setup or check the installed service. Supply `--origin` and `--port` directly, or put a UTF-8 JSON object such as `{"name":"Studio","port":7791}` in a private file and run `sudo bloodpact host setup --change FILE`. Review the preview before pressing Return. Ctrl-C cancels the change at the prompt. Each supplied setting replaces the entire value. Omitted settings stay as they are.
+Run `bloodpact host setup --help` for command options. For multiple settings, save a private JSON file such as `{"name":"Studio","port":7791}` and run `sudo bloodpact host setup --change FILE`. Review the preview before pressing Return. Each supplied key replaces its entire value. Omitted keys stay as they are.
 
 | Key | Meaning |
 | --- | --- |
@@ -48,25 +46,47 @@ Name and origin are required. Setup activates service changes before testing the
 
 ### Certificate pins
 
-On Linux this feature requires libcurl 7.80.0 or later. For a device with a private certificate, a pin selects the exact leaf certificate that the host will trust for `use` or notifications at that destination. Use the lowercase host and explicit port as the key, for example `router.home:443`. The value is the 64 lowercase hexadecimal digits of the SHA-256 digest of its DER certificate. On Linux, pinning requires libcurl 7.80 or later with certificate information support.
+For `use` or notifications to a device with a private certificate, pin the exact leaf certificate. Use the lowercase host and explicit port as the key, for example `router.home:443`. The value is the 64 lowercase hexadecimal digits of the SHA-256 digest of its DER certificate. On Linux, pinning requires libcurl 7.80 or later with certificate information support.
 
 Get a trusted copy of the certificate from the device administrator and check its fingerprint through an independent trusted channel. For a local PEM file use `openssl x509 -in router.pem -outform DER | openssl dgst -sha256`. A pin replaces normal chain and hostname validation for that destination. Update it when the certificate changes. Pins cannot repair the approval page's TLS configuration.
 
 ## Change the vault connection
 
-Run `sudo bloodpact pair` in a private terminal. The provider checks the supplied credential before replacing the stored connection. Finish any active deliveries first. A completed change closes reuse windows and cancels pending vault requests. All joined computers can then request logins from the newly connected vault. Remove computers that should lose access **before** pairing.
+All joined computers can request logins from the replacement vault. **Remove computers that should lose access first.** Finish active deliveries, then run `sudo bloodpact pair` in a private terminal with the [new service account](address.md#connect-1password). A successful change closes reuse windows and cancels pending vault requests.
 
-Run `bloodpact doctor --provider` and check the vault name and inventory. Revoke any superseded service account in 1Password. Clear clipboard history after copying a credential.
+Verify access with `bloodpact doctor --provider`, revoke the superseded account in 1Password and clear clipboard history.
+
+## Signed downloads
+
+Use [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and [the downloader](../tools/download.sh) from a trusted checkout to verify the release workflow's signature on the manifest, the tag and the file digest. Alternatively, review and use the standalone `download.sh` from [Releases](https://github.com/codythatsme/bloodpact/releases).
+
+For a user-local install, replace `vX.Y.Z` with the release tag.
+
+```sh
+bash tools/download.sh vX.Y.Z local &&
+  export PATH="$HOME/.local/bin:$PATH" &&
+  bloodpact --version
+```
+
+For a system install, replace `local` with a format below. The downloader selects your architecture. Start in a clean directory and stop if verification fails.
+
+| Format | After verification |
+| --- | --- |
+| `deb` or `rpm` | Install the printed path with `sudo apt install` or `sudo dnf install`. |
+| `tar.gz` | Extract with `tar -xzf FILE`. For a host, run `sudo ./bloodpact/bloodpact host setup`. |
+| `brew` | Copy `bloodpact.rb` into the `Formula` directory of a [local tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) and run `brew install OWNER/TAP/bloodpact`. |
+
+For an immutable private release, use an authenticated GitHub CLI in an empty directory. Download the exact asset with `gh release download TAG -R codythatsme/bloodpact --pattern FILE` and [verify it](https://cli.github.com/manual/gh_release_verify-asset) with `gh release verify-asset TAG FILE -R codythatsme/bloodpact` before opening it.
 
 ## Update
 
-Finish pending approvals first. Update the host on the host itself, then each joined computer.
+Finish pending approvals. Update the host first, then each joined computer.
 
-- For system packages and Homebrew, install the new verified package or formula using the [same installation method](install.md). On the host run `sudo bloodpact host setup` using that package's executable to update the service. The CLI follows its package manager.
-- For a directly installed release, `bloodpact update --check` checks release metadata and `bloodpact update` installs on this computer. Run both as your own user with GitHub CLI and repository access. The updater verifies the immutable release, archive and embedded build identity. It may ask for administrator authorization for the install. Direct client installs must be in `~/.local/bin` or `/usr/local/bin`.
-- For development builds, [build again](build.md#build-locally). On the host run `sudo ./build/bloodpact host setup`. On clients install the tested executable.
+- **Package or Homebrew** — Use the [same installation method](#signed-downloads). On the host, run `sudo bloodpact host setup` with the new executable to update the service.
+- **Direct install** — Run `bloodpact update --check`, then `bloodpact update` as your own user. This requires GitHub CLI and repository access. Use `/usr/local/bin/bloodpact` on hosts. Clients may also use `~/.local/bin/bloodpact`.
+- **Development build** — Run [`./build.sh`](../build.sh), then `sudo ./build/bloodpact host setup` on the host. On clients, install the tested executable.
 
-Compare `bloodpact --version` with `bloodpact status --build` and run `bloodpact doctor`. If two copies of the CLI are installed, use `type -a bloodpact` to check which one your shell finds.
+Compare `bloodpact --version` with `bloodpact status --build` and run `bloodpact doctor`. Use `type -a bloodpact` to check for multiple copies.
 
 ## If a file is damaged
 

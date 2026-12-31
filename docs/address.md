@@ -1,16 +1,31 @@
-# Give your host an HTTPS address
+# Host setup and HTTPS
 
-Choose a stable DNS name you control, such as `approve.example.org`. The host, the iPhone and all joined computers must be able to resolve it, reach it and trust its certificate. A private DNS zone and network are fine. Keep the service off the public internet if only your own devices need it.
+## Host prerequisites
+
+Choose a computer that stays awake during use. Setup creates a dedicated system user and installs a background service.
+
+- **macOS** uses launchd. Install the [official 1Password CLI](https://www.1password.dev/cli/get-started) first with `brew install --cask 1password-cli` or the vendor installer. If you installed Bloodpact with Homebrew, run setup with `sudo "$(brew --prefix bloodpact)/bin/bloodpact" host setup`.
+- **Linux** needs a running systemd and Bash. On Debian or Ubuntu, run `sudo apt install sudo openssl curl unzip ca-certificates util-linux passwd`. On Fedora, use `sudo dnf install sudo openssl curl unzip ca-certificates util-linux shadow-utils`. Setup checks for the pinned 1Password CLI and downloads and verifies it if needed.
+
+### Connect 1Password
+
+Give a new [service account](https://www.1password.dev/service-accounts/get-started) read access to **one dedicated vault**. Leave environment access and vault administration disabled. Grant write access only if you need `bloodpact create`, since it can allow other changes too. Bloodpact checks for exactly one visible vault. Review the account's other permissions yourself.
+
+The token can read the vault directly. Never put it in command arguments, give it to agents or save it in that vault. Keep your approval passkey off computers your agents control.
+
+## HTTPS address
+
+Reserve a hostname you control for Bloodpact. The host, iPhone and joined computers must all be able to reach it and trust its certificate. Use a private network if only your own devices need access.
 
 ```text
 iPhone or client → https://approve.example.org → your proxy → http://127.0.0.1:7790
 ```
 
-Bloodpact listens on IPv4 loopback. Put the proxy on the same machine, where `127.0.0.1` reaches the host service. A container's own loopback usually points inside the container. Bloodpact leaves DNS, certificate renewal, firewalls and routing to you.
+Run the proxy on the host. In a container, `127.0.0.1` usually points back to the container.
 
-## Example with Caddy
+### Example with Caddy
 
-For a DNS name pointed at this machine, put this site in your Caddyfile and reload Caddy. Replace the example domain everywhere.
+Point your DNS name at the host, substitute it below and reload Caddy.
 
 ```caddyfile
 approve.example.org {
@@ -22,25 +37,18 @@ approve.example.org {
 
 [Caddy's HTTPS guide](https://caddyserver.com/docs/automatic-https) explains certificate issuance and private trust. The short positive [flush interval](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming) passes progress through and preserves cancellation when a client disconnects.
 
-Run on the host from your own account.
+A proxy error is expected until [host setup](../README.md#set-up-a-host) starts the service. If you change the local port during setup, change the proxy upstream to match.
 
-```sh
-sudo bloodpact host setup --origin https://approve.example.org --port 7790
-```
+### Requirements for any proxy
 
-A proxy error before the first setup is expected. Setup starts the service and compares the host identity at both ends before asking you to enroll. If it stops there, fix the route and run setup again. You can change the local port to any free port from 1024 through 65535. Change the upstream port on the proxy to match.
-
-## Requirements for any proxy
-
-- Use a dedicated HTTPS origin, optionally with a port such as `https://approve.example.org:8443`. Supply a hostname, with no path, query, credentials or fragment. [WebAuthn](https://www.w3.org/TR/webauthn-3/) ties the passkey ceremony to the site.
+- Use an HTTPS hostname with an optional port, such as `https://approve.example.org:8443`. Omit paths, queries, credentials and fragments.
 - Forward every path and keep the original `Host` header, including a nonstandard external port. Preserve the browser's `Origin`, cookies and response headers. Leave `Origin` absent when the client sends none.
 - Forward request and response bodies unchanged, including binary data and streaming responses. Disable caching, retries, challenge pages and redirects. Pass client disconnects upstream. Allow long requests to stay open for several minutes.
-- Avoid logging cookies, bodies, query strings or authorization headers. Limit who can configure this endpoint. The proxy serves the phone UI and can see or change what it displays. Cookies on the same name may reach other ports, so reserve the whole hostname for Bloodpact.
-- Keep the local HTTP hop on loopback. `pins` apply to outbound `use` and webhook destinations. They do not change how the phone or client trusts this address.
+- Keep local HTTP on loopback. [Restrict access to the proxy](../SECURITY.md#trust-boundaries) and avoid logging cookies, bodies, query strings or authorization headers.
 
 ## Check the connection
 
-Run `bloodpact doctor` on the host. It fetches `/v1/host` locally with the configured Host header and over HTTPS, then checks for identical 64-byte identities. Ordinary diagnosis sends no vault request. Open the same page on the phone too, since the phone may use a different DNS resolver or network.
+Run `bloodpact doctor` on the host to check that HTTPS reaches the local service. Open the approval page on the phone too. It may use a different network or DNS resolver.
 
 | Symptom | Check |
 | --- | --- |
@@ -51,6 +59,4 @@ Run `bloodpact doctor` on the host. It fetches `/v1/host` locally with the confi
 | Requests time out or continue after cancellation | Check proxy buffering, idle timeouts, retry settings and disconnect handling. |
 | Phone says it has no access | Use the browser you enrolled. If its cookie is gone, [enroll again](maintenance.md#phones-and-computers). |
 
-Changing the public origin requires enrolling the phone again and reconnecting joined computers. A local port change alone preserves the public address.
-
-[Return to host setup](install.md#set-up-a-host)
+If you [change the public origin](maintenance.md#change-settings), enroll the phone again and reconnect joined computers.
