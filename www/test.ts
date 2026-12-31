@@ -65,7 +65,7 @@ async function accessible(page: Page) {
 
 async function fits(page: Page) {
   const outside = await page.evaluate(() => {
-    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.stage,.display,.steps,.comparison,.steps button')
+    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.stage,.display,.steps,.comparison,.steps button,.demo-actions')
     return [...items].filter(el => {
       const box = el.getBoundingClientRect()
       return box.width && (box.left < -1 || box.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 1)
@@ -77,8 +77,13 @@ async function fits(page: Page) {
 async function demo(page: Page, width: number) {
   const dialog = page.locator('dialog')
   await page.getByRole('button', { name: 'Try the demo' }).click()
+  await fits(page)
+  if (width === 390 || width === 1440) {
+    await dialog.screenshot({ path: output + '/request-' + width + '.png' })
+    await accessible(page)
+  }
   await dialog.getByText('Send request').click()
-  const alert = dialog.getByRole('button', { name: /Release Staging/ })
+  const alert = dialog.getByRole('button', { name: /Release GitHub to Mac/ })
   await alert.waitFor()
   await fits(page)
   if (width === 390 || width === 1440) {
@@ -94,7 +99,18 @@ async function demo(page: Page, width: number) {
   }
   await dialog.getByRole('button', { name: 'Approve', exact: true }).click()
   await dialog.getByText('Approved', { exact: true }).waitFor()
-  await dialog.getByRole('button', { name: 'Add a computer' }).click()
+  await fits(page)
+  assert.ok(await dialog.evaluate(d => {
+    const phone = d.querySelector('.iphone')!.getBoundingClientRect()
+    const actions = d.querySelector('.demo-actions')!.getBoundingClientRect()
+    return actions.top > phone.bottom && actions.bottom <= d.getBoundingClientRect().bottom
+  }))
+  if (width === 390 || width === 1440) {
+    await dialog.screenshot({ path: output + '/approved-' + width + '.png' })
+    await accessible(page)
+  }
+  assert.equal(await dialog.locator('button:focus').innerText(), 'Add a computer')
+  await page.keyboard.press('Enter')
   let previous = ''
   for (const machine of ['Linux laptop', 'Build server']) {
     const invite = dialog.locator('#machines')
@@ -125,7 +141,8 @@ async function demo(page: Page, width: number) {
     if (!previous) await dialog.getByText('Add a build server').click()
     previous = check
   }
-  await dialog.getByText('Start over').click()
+  assert.equal(await dialog.locator('button:focus').innerText(), 'Start over')
+  await page.keyboard.press('Enter')
   await dialog.getByText('Send request').waitFor()
   await dialog.getByText('Approval', { exact: true }).click()
   await dialog.getByRole('button', { name: 'Deny', exact: true }).click()
@@ -171,11 +188,9 @@ try {
   await page.close()
 
   const motion = await visit(1200)
-  await motion.getByRole('button', { name: 'Play handoff' }).click()
-  await motion.waitForFunction(() => document.querySelector('video')!.currentTime > 0)
-  await motion.getByRole('button', { name: 'Pause handoff' }).click()
-  await motion.getByRole('button', { name: 'Resume handoff' }).click()
-  await motion.getByRole('button', { name: 'Replay handoff' }).waitFor({ timeout: 10000 })
+  await motion.emulateMedia({ reducedMotion: 'no-preference' })
+  await motion.reload()
+  await motion.waitForFunction(() => document.querySelector('video')!.ended, undefined, { timeout: 10000 })
   assert.equal((await motion.goto(origin + '/missing'))?.status(), 404)
   assert.equal(await motion.locator('h1').textContent(), 'Page not found')
   assert.deepEqual(errors, [])

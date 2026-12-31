@@ -3,7 +3,6 @@ const icons = {
   external: '<path d="M6 18 18 6M7 6h11v11"/>',
   play: '<path fill="currentColor" stroke="none" d="M6 3v18l15-9z"/>',
   replay: '<path d="M4 11a8.4 8.4 0 1 1 1 5m-1-5V5m0 6h6"/>',
-  pause: '<path stroke-width="4" d="M8 5v14m8-14v14"/>',
   bell: '<path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zm6 3q2 2 4 0"/>',
   torch: '<path fill="currentColor" stroke="none" d="M7 3h10v3H7zm0 4h10l-2 4v9q-3 2-6 0v-9z"/>',
   camera: '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.2"/>',
@@ -53,6 +52,7 @@ copy?.addEventListener('click', async () => {
 const dialog = document.querySelector('dialog')
 const phone = dialog.querySelector('.iphone')
 const result = dialog.querySelector('#result')
+const demoActions = dialog.querySelector('.demo-actions')
 const steps = dialog.querySelectorAll('.steps button')
 const roster = result.querySelector('.roster')
 const computers = roster.querySelectorAll('[data-characters]')
@@ -62,8 +62,8 @@ function showStep(step, moveFocus = false) {
   const machine = computers[computer]
   const name = machine.querySelector('b').textContent
   const outcomes = {
-    approved: ['face', 'Approved', 'Face ID confirmed. Bloodpact sent the password to Docker on your Mac.', 'Add a computer', 0],
-    denied: ['close', 'Denied', 'The agent stopped. No password was sent.', 'Add a computer', 0],
+    approved: ['face', 'Approved', 'Face ID confirmed. Bloodpact sent the token to GitHub CLI on your Mac.', 'Add a computer', 0],
+    denied: ['close', 'Denied', 'No token was sent. Codex couldn’t check PR #42.', 'Add a computer', 0],
     joined: ['check', name + ' joined', 'Each computer needs its own approval to use a login.', 'Add a build server', computer + 1],
     refused: ['close', 'Join denied', name + ' didn’t join. You’ll need a new invitation to try again.', 'Invite again', computer],
   }
@@ -88,6 +88,7 @@ function showStep(step, moveFocus = false) {
   phone.querySelector('#approval').hidden = step !== 'approval'
   phone.querySelector('#join').hidden = step !== 'join'
   result.hidden = !outcome
+  demoActions.hidden = !outcome
   if (outcome) {
     const [icon, title, description, action, index] = outcome
     result.querySelector('i').dataset.icon = icon
@@ -95,14 +96,14 @@ function showStep(step, moveFocus = false) {
     result.querySelector('p').textContent = description
     roster.hidden = step !== 'joined'
     computers.forEach((item, i) => { item.hidden = i > computer })
-    const next = result.querySelector('[data-step=machines]')
+    const next = demoActions.querySelector('[data-step=machines]')
     next.hidden = index >= computers.length
     next.dataset.computer = index
-    next.textContent = action
+    next.querySelector('span').textContent = action
     drawIcons(result)
   }
   if (moveFocus) {
-    const target = outcome ? result : dialog.querySelector('#' + step)
+    const target = outcome ? demoActions : dialog.querySelector('#' + step)
     target.querySelector('button:not([hidden])').focus({ preventScroll: true })
   }
 }
@@ -125,28 +126,7 @@ dialog.addEventListener('click', event => {
   if (event.target === dialog || event.target.closest('.close')) dialog.close()
 })
 
-const video = document.querySelector('video')
-if (video) {
-  const control = document.querySelector('.replay')
-  control.hidden = false
-  function playbackState(label, icon) {
-    control.title = label
-    control.setAttribute('aria-label', label)
-    control.firstElementChild.dataset.icon = icon
-    drawIcons(control)
-  }
-  video.addEventListener('play', () => playbackState('Pause handoff', 'pause'))
-  video.addEventListener('pause', () => {
-    if (!video.ended) playbackState('Resume handoff', 'play')
-  })
-  video.addEventListener('ended', () => playbackState('Replay handoff', 'replay'))
-  function play() {
-    video.play().catch(() => playbackState('Play handoff', 'play'))
-  }
-  control.addEventListener('click', () => video.paused ? play() : video.pause())
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    playbackState('Play handoff', 'play')
-  } else {
-    play()
-  }
+if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+  // Keep the poster if the browser blocks autoplay.
+  document.querySelector('.art video').play().catch(() => {})
 }

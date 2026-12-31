@@ -144,11 +144,6 @@ h1 {
 .try [data-icon] { border: 1.8px solid; width: 1.46em; height: 1.46em; padding: .22em; border-radius: 50% }
 .art { position: absolute; width: min(58.5%, 1070px); bottom: 0; right: -1px; mix-blend-mode: multiply; pointer-events: none }
 .art video { width: 100%; height: auto; display: block }
-.replay {
-  position: absolute; right: 4%; bottom: 6%; width: 44px; height: 44px;
-  border: 1.5px solid currentColor; border-radius: 50%; display: grid; place-items: center;
-}
-.replay:hover [data-icon] { transform: rotate(-35deg) }
 .story { background: #fffcf3 url(/paper.svg); border-top: 2px solid; padding: clamp(48px, 4.5vw, 88px) 0 clamp(65px, 6vw, 110px) }
 h2 { letter-spacing: -.021em; font-weight: 810; text-align: center }
 .sequence { display: grid; grid-template-columns: repeat(4,1fr); list-style: none; padding: 0; gap: 3%; margin-top: 52px; counter-reset: step }
@@ -205,7 +200,6 @@ h2 { letter-spacing: -.021em; font-weight: 810; text-align: center }
   .hero p { font-size: clamp(18px, 3.75vw, 23px); margin: 18px auto 0 }
   .actions { justify-content: center; margin-top: 24px; font-size: clamp(15px, 3.2vw, 18px) }
   .art { position: relative; width: min(94%, 540px); margin: 12px 0 0 auto }
-  .replay { width: 40px; height: 40px; bottom: 24px }
   .brand { font-size: 24px }
   .sequence { grid-template-columns: 1fr; margin-top: 34px }
   .sequence li:not(:last-child)::after { display: none }
@@ -233,8 +227,7 @@ body:has(dialog[open]) { overflow: hidden }
 .demo { display: grid; grid-template-columns: 43% 57%; align-items: center }
 .close { position: absolute; top: 13px; right: 13px; padding: 10px; display: flex; z-index: 1 }
 .walkthrough { padding: 30px 8% }
-.eyebrow { font: 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent) }
-.walkthrough h2 { font-size: clamp(32px, 3.55vw, 44px); margin: 8px 0 24px; text-align: left }
+.walkthrough h2 { font-size: clamp(32px, 3.55vw, 44px); margin-bottom: 24px; text-align: left }
 .steps button {
   display: grid; grid-template-columns: auto 1fr; gap: 6px 14px;
   width: 100%; text-align: left; padding: 15px 0; border-top: 1px solid #372b1b44;
@@ -248,6 +241,8 @@ body:has(dialog[open]) { overflow: hidden }
 .steps [aria-pressed=true] { color: var(--accent) }
 .steps [aria-pressed=true] span { color: white; background: var(--accent); border-color: var(--accent) }
 .stage {
+  /* Leave room below the phone for the demo actions without resizing the dialog. */
+  --result-width: calc(var(--device) - 34px);
   min-width: 0; align-self: stretch; display: grid; place-items: center; align-content: center;
   padding: 35px 6%; min-height: calc(var(--device) * 2.04 + 70px);
   background: radial-gradient(#9b724229 1px, transparent 1.25px) 0 0 / 10px 10px, var(--surface);
@@ -265,6 +260,9 @@ body:has(dialog[open]) { overflow: hidden }
 }
 .comparison code { font-size: 1.15em; color: #ffc790 }
 .comparison:not([hidden]) + .iphone { --device: clamp(210px, 38dvh, 266px) }
+.iphone:has(#result:not([hidden])) { --device: var(--result-width) }
+.demo-actions { display: flex; align-items: center; gap: 24px; margin-top: 20px }
+.demo-actions .guide { min-height: 44px }
 .terminal {
   width: 100%; border-radius: 14px; background: #19191b; color: #f8f8f5;
   font: clamp(12px, 1.4vw, 15px)/1.75 var(--mono); box-shadow: 0 16px 30px #27160421;
@@ -347,10 +345,10 @@ body:has(dialog[open]) { overflow: hidden }
 .safari button.approve:hover { color: white }
 #result { display: grid; align-content: center; text-align: center; flex: 1; margin: 0 6cqw }
 #result h3 { margin: 4cqw 0 2cqw; font-size: 8cqw }
-#result p { color: #53605c; margin-bottom: 5cqw; line-height: 1.55 }
+#result p { color: #53605c; font-size: max(11px, 5cqw); line-height: 1.55; text-wrap: pretty }
 #result [role=status] i { width: 20cqw; height: 20cqw; color: #0f6b55; animation: notify .3s ease-out }
 #result [role=status] [data-icon=close] { color: #a4262c }
-.roster { margin: 0 0 5cqw; padding: 0 4cqw; background: white; border-radius: 4cqw; border: 1px solid #dfe4e0 }
+.roster { margin: 5cqw 0 0; padding: 0 4cqw; background: white; border-radius: 4cqw; border: 1px solid #dfe4e0 }
 .roster li { display: flex; justify-content: space-between; align-items: center; padding-block: 3cqw }
 .roster li + li { border-top: 1px solid #dfe4e0 }
 .roster li, .roster b { font-weight: 600 }
@@ -365,7 +363,6 @@ body:has(dialog[open]) { overflow: hidden }
   .demo { display: block }
   .close { top: 3px; right: 3px }
   .walkthrough { padding: 12px 12px 0 }
-  .eyebrow { display: none }
   .walkthrough h2 { text-align: center; font-size: 26px; margin: 0 auto 9px }
   .steps { display: flex; padding-bottom: 48px; position: relative }
   .steps button { display: block; padding: 5px 0; text-align: center; line-height: 1.2; border: none; border-bottom: 1px solid #372b1b44 }
@@ -377,10 +374,12 @@ body:has(dialog[open]) { overflow: hidden }
   .stage { min-height: calc(var(--device) * 2.04 + 30px); padding: 15px 4%; border: none }
   .comparison:not([hidden]) + .iphone { --device: min(70vw, clamp(208px, 31dvh, 266px)) }
   .comparison { font-size: 14px; margin-bottom: 10px }
+  .demo-actions { gap: 16px; font-size: 14px }
   .session { padding: 15px }
   .terminal { font-size: clamp(10.5px, 2.95vw, 14px) }
 }
 @media (max-width: 355px) {
+  .demo-actions .cta { gap: .5em; padding-inline: .8em }
   .steps { padding-bottom: 61px }
   .steps strong { font-size: 12px }
   nav { gap: 11px }
