@@ -241,9 +241,10 @@ priv fn system(path: str, name: str) -> str needs { std.sys.Fs } {
     "/usr/bin/false"
 }
 
-/// What one of them prints, if it works within 20 seconds.
+/// Run with empty stdin and only the system PATH. Return what it prints if it succeeds within 20 seconds.
 priv fn output(path: str, name: str, words: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     let run = std.sys.command(system(path, name))
+    run.env = .Some(["PATH=$path"])
     for w in words { std.sys.arg(mut run, w) }
     run.timeout_ns = 20 * core.SECOND
     let done = try std.sys.run_bytes(run, FILE_MOST)

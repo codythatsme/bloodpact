@@ -86,12 +86,9 @@ priv fn empty_clipboard(h: Here) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
         std.sys.Stdio.eprintln("If you copied a credential, clear your clipboard and its history now.")
         return
     }
-    let done = try {
-        let run = std.sys.command(system(h.platform.path, "sudo"))
-        for w in as_person(std.num.parse_u64(std.sys.Env.var("SUDO_UID") ?? "") ?? 0, system(h.platform.path, "pbcopy"), []) { std.sys.arg(mut run, w) }
-        std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?.wait()?
-    }
-    std.sys.Stdio.eprintln(if done is .Ok(.Code { code: 0 }) { "Your clipboard is empty again. If a program keeps a clipboard history, delete the credential there." } else { "The credential may still be on your clipboard, so copy something else now." })
+    let uid = std.num.parse_u64(std.sys.Env.var("SUDO_UID") ?? "") ?? 0
+    let done = output(h.platform.path, "sudo", as_person(uid, system(h.platform.path, "pbcopy"), []))
+    std.sys.Stdio.eprintln(if done is .Some(_) { "Your clipboard is empty again. If a program keeps a clipboard history, delete the credential there." } else { "The credential may still be on your clipboard, so copy something else now." })
 }
 
 priv fn pair_once(h: Here, method: core.AuthMethod) -> (u8, str) needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {

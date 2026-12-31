@@ -50,7 +50,9 @@ elif me=="install":
     sys.exit(failed)
 elif me=="sudo":
     if a==["-K"]: sys.exit()
-    if a[0]=="-H": a=a[1:]
+    if a[0]=="-H":
+        assert os.environ["PATH"]==str(at/"bin")+":/usr/bin:/bin"
+        a=a[1:]
     # The service's user can't look into the owner's folders.
     elif os.getcwd()!="/": sys.exit("sudo: the service user can't be here")
     os.execvp(a[2],a[2:])
@@ -215,6 +217,7 @@ const installed = [ROOT, ...['bloodpact', 'config.json', 'installed', 'provider'
     await m.forward(); m.vaults('Agents', 'Work'); m.write('/clipboard', token); const first = await m.run(a, ['setup'], [['Quit your agents', ''], ['Your address: ', m.address + '\n'], ['Waiting for the phone', x => me.enroll(x)], ['Waiting for approval', () => me.yes()], ['approved\n', ''],
       [PROMPT, '\n'], ['Nothing was typed', ''], [PROMPT, 'hunter2\n'], ['Check the complete service account', ''], [PROMPT, wrong + '\n'], ['Check the complete service account', ''], [PROMPT, token + '\n'], ['Visible vaults were "Agents", "Work"', () => m.vaults('Agents')], [PROMPT, token + '\n'], ['Connected to "Agents"', ''], ['Your clipboard is empty again', ''], ['Notifications are off', '']]);
     assert.equal(String(m.read('/clipboard')), '');
+    assert(m.calls().includes(`sudo -H -u #${uid} ${m.to('/bin/pbcopy')}`));
     done(first, m.address + ' leads to this host.', 'Ready.'); await m.works(); const files = m.files(); assert.deepEqual(Object.keys(files).filter(f => f.startsWith(ROOT)), installed); assert.equal(files[ROOT + '/bloodpact'].split(' ')[1], files[CLIENT].split(' ')[1]);
     assert.deepEqual([ROOT, path.dirname(ROOT), path.dirname(CLIENT), CLIENT, PLIST, STATE, ...['bloodpact', 'provider', 'config.json', 'wrapping.key'].map(f => `${ROOT}/${f}`), ...['account.sealed', 'passkeys.json'].map(f => `${STATE}/${f}`)].map(f => files[f].split(' ')[0]), ['755', '755', '755', '755', '644', '711', '750', '750', '640', '640', '600', '600']);
     // Root owns everything that decides, and the service can only read it. In the service's own folder, root changes nothing: it would follow a link there.
