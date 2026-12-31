@@ -7,7 +7,7 @@ pub bundle Waits = { std.sys.Poll, native.Raw }
 pub fn is_ready(fd: std.os.BorrowedFd, want: std.sys.InterestFlag, most: u64) -> bool needs { Waits } fails { std.sys.IoError } {
     let from = native.ticks()
     let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
+    defer std.sys.Poll.close(mut poller) ?? ()
     std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(want))?
     let events: Vec<std.sys.PollEvent> = []
     loop {

@@ -25,7 +25,7 @@ if (linux && !(process.env.BOX && process.env.TRIAL_LINUX)) { console.error('LIN
 // ---- the program under test, and a library that lets a host's clocks jump
 const mac = process.platform === 'darwin', preload = mac ? 'DYLD_INSERT_LIBRARIES=' : 'LD_PRELOAD=';
 const {TRIAL: trial, CLOCK: clock} = worker ? process.env : {
-  TRIAL: path.resolve(process.env.TRIAL || (execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', base + '/trial'], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.22'}, stdio: ['ignore', 'ignore', 'inherit']}), base + '/trial')),
+  TRIAL: path.resolve(process.env.TRIAL || (execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', base + '/trial'], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.28'}, stdio: ['ignore', 'ignore', 'inherit']}), base + '/trial')),
   CLOCK: (execFileSync(process.env.CC || 'clang', [...(mac ? ['-dynamiclib'] : ['-fPIC', '-shared']), 'tests/clock.c', '-o', base + '/clock', ...(mac ? [] : ['-ldl'])]), base + '/clock')};
 
 // ---- one test's hosts and computers
@@ -639,7 +639,7 @@ group('Ctrl-C counts, also if the answer comes a moment later', async () => {
 
 nodeOnly('Ctrl-C works while a name server doesn\'t answer', async () => {
   const h = await newHost(), pc = await newComputer(h), m = await joined(h, pc), file = m.folder + '/host.json'; await m.write(file, J({...JSON.parse(await m.read(file)), address: 'https://nowhere.test'}), 0o600); await pc.write('clock', Buffer.alloc(24));
-  const from = Date.now(), p = m.start(['/usr/bin/env', preload + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); const r = await p;
+  const from = Date.now(), p = m.start(['/usr/bin/env', preload + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); await sleep(50); p.kill('SIGINT'); const r = await p;
   failed(r, 'Ctrl-C'); assert.equal(r.err, 'Cancelled.\n'); assert(Date.now() - from < 8000, `it took ${Date.now() - from} ms`);
 });
 

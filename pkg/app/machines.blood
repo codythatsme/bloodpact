@@ -7,7 +7,7 @@ priv struct JoinRequest { action: str = "join", secret: str }
 priv struct NameRequest { action: str, name: str }
 
 /// Makes this computer a machine of the host at `address`, once the owner approves.
-pub fn join(h: Here, address: str, code: Option<str>) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn join(h: Here, address: str, code: Option<str>) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if h.spot is .Host { fail Refused { message: "This computer is the host. Run this on the computer that should join it." } }
     if load_joined(h, JOINED)? is .Some(j) {
         defer core.Joined.close(move j)
@@ -48,7 +48,7 @@ pub fn join(h: Here, address: str, code: Option<str>) -> u8 needs { Asking, std.
     j.code = ""
     save_joined(h, JOINED, j)?
     forget(h, JOINING)?
-    sweep(h)
+    sweep(h)?
     std.sys.Stdio.write_out("joined\n")?
     std.sys.Stdio.eprintln("This computer is now ${quoted(answer.name)}. Tell the agents on it with: bloodpact skill --install")
     0
@@ -81,7 +81,7 @@ priv fn start_join(h: Here, site: core.Origin, host: core.wire.HostCard, code: s
 }
 
 /// Tells the host, then forgets it. This works without the host too, or a machine could never leave one that is gone.
-pub fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let .Some(j) = load_joined(h, JOINED)? else {
         fail Refused { message: if h.spot is .Host { "This computer is the host. Run this on a computer that joined it." } else { "This computer hasn't joined a host, so there's nothing to leave." } }
     }
@@ -99,7 +99,7 @@ pub fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std
         std.sys.IoError { .. } => UNAVAILABLE,
     }
     for name in [CLOCK, JOINING, JOINED] { forget(h, name)? }
-    sweep(h)
+    sweep(h)?
     std.sys.Stdio.write_out("left\n")?
     if !why.is_empty() { std.sys.Stdio.eprintln("The host didn't confirm it: ${why.lines()[0]}\nThis computer can't ask any more. To make sure that it is off the host's list, run there: bloodpact remove ${quoted(j.name)}") }
     0
@@ -109,7 +109,7 @@ pub fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std
 priv struct Invited { address: str, code: str }
 
 /// Prints the command for the new computer. Only that goes to standard output.
-pub fn invite(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn invite(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let text = ask_for_text(h, std.json.encode(NameRequest { action: "invite", name: name.clone() }))?
     let answer = std.json.decode_bytes<Status>(text) catch { _ => fail unavailable() }
     if answer.status != "invited" { return report(Answer { status: answer.status.clone() })? }
@@ -126,11 +126,11 @@ priv struct Status { status: str }
 priv struct Member { name: str, added: u64, used: u64 }
 
 /// Shows who has joined, one on each line.
-pub fn list_machines(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn list_machines(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let answer = ask(h, plain("machines"))?
     if answer.status != "machines" { return report(answer)? }
     let all = answer.machines.clone() ?? { fail unavailable() }
-    let now = wall_ms() / 1000
+    let now = host.wall_ms() / 1000
     let out = ""
     for m in all {
         let used = if m.used == 0 { "hasn't asked for anything yet" } else { "last used ${ago(m.used, now)}" }
@@ -149,7 +149,7 @@ priv fn ago(then: u64, now: u64) -> str {
     "$n $unit${if n == 1 { "" } else { "s" }} ago"
 }
 
-pub fn remove(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn remove(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let answer = ask(h, std.json.encode(NameRequest { action: "remove", name: name.clone() }))?
     // The same word without a name would be about whoever asked.
     if answer.status != "removed" || answer.name.is_empty() { return report(answer)? }

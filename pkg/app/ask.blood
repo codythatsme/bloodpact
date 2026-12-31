@@ -3,44 +3,43 @@
 namespace app
 
 @derive(std.Json)
-pub struct Item { title: str, type: str, sites: Vec<str> }
+priv struct ListedItem { priv title: str, priv type: str, priv sites: Vec<str> }
 
 /// All that the host can say. What's there besides the status depends on the status.
 @derive(std.Json)
-pub struct Answer {
-    status: str
-    username: Option<str> = .None
-    values: Map<str, str> = Map.new()
-    items: Option<Vec<Item>> = .None
-    hidden: u64 = 0
-    fields: Vec<str> = []
-    saved: Vec<str> = []
-    code: Option<u64> = .None
-    headers: Vec<Vec<str>> = []
-    body: Option<str> = .None
-    vault: str = ""
-    inventory: str = ""
-    vaults: Vec<str> = []
+priv struct Answer {
+    priv status: str
+    priv username: Option<str> = .None
+    priv items: Option<Vec<ListedItem>> = .None
+    priv hidden: u64 = 0
+    priv fields: Vec<str> = []
+    priv saved: Vec<str> = []
+    priv code: Option<u64> = .None
+    priv headers: Vec<Vec<str>> = []
+    priv body: Option<str> = .None
+    priv vault: str = ""
+    priv inventory: str = ""
+    priv vaults: Vec<str> = []
     /// About machines: the version of the host's program, which machine the answer is about, or all of them.
-    version: str = ""
-    revision: str = ""
-    pending: str = ""
-    name: str = ""
-    machines: Option<Vec<Member>> = .None
+    priv version: str = ""
+    priv revision: str = ""
+    priv pending: str = ""
+    priv name: str = ""
+    priv machines: Option<Vec<Member>> = .None
     /// "unavailable" if the host can't answer other machines.
-    others: str = ""
+    priv others: str = ""
     /// "no" if the host has nowhere to send notifications.
-    rings: str = ""
+    priv rings: str = ""
     /// About a phone's setup: where to open it, the code to type there, and how many can approve once it is done.
-    address: str = ""
-    local_port: str = ""
-    setup: str = ""
-    phones: str = ""
+    priv address: str = ""
+    priv local_port: str = ""
+    priv setup: str = ""
+    priv phones: str = ""
     /// "yes" if the host did it, but it will be undone at its next start.
-    unsaved: str = ""
+    priv unsaved: str = ""
 }
 
-pub const UNAVAILABLE: str = "Bloodpact is unavailable or the input was invalid. Check status before retrying."
+priv const UNAVAILABLE: str = "Bloodpact is unavailable or the input was invalid. Check status before retrying."
 
 priv fn not_running(s: core.Settings) -> Refused {
     let log = if std.os.target() is .Linux { "sudo journalctl -u bloodpact -n 20" } else { "sudo tail -20 ${s.state}/bloodpact.log" }
@@ -48,13 +47,13 @@ priv fn not_running(s: core.Settings) -> Refused {
 }
 
 /// For an answer without what its status promises. That is never taken to mean "none".
-pub fn unavailable() -> Refused { Refused { message: UNAVAILABLE } }
+priv fn unavailable() -> Refused { Refused { message: UNAVAILABLE } }
 
 /// Longer than the host waits for the owner and then for a website.
 priv const PATIENCE_NS: u64 = 360_000_000_000
 priv const LONGEST: u64 = 40 * 1024 * 1024
 
-pub fn ask(h: Here, request: str) -> Answer needs { Asking } fails { Refused, std.sys.IoError } {
+priv fn ask(h: Here, request: str) -> Answer needs { Asking } fails { Refused, std.sys.IoError } {
     let text = ask_for_text(h, request)?
     defer text.zeroize()
     std.json.decode_bytes<Answer>(text) catch { _ => fail unavailable() }
@@ -86,33 +85,51 @@ priv fn ask_socket(s: core.Settings, request: str) -> std.bytes.Bytes needs { As
     defer std.sys.Net.close_quiet(move fd)
     let peer = std.os.unix_peer(fd) catch { _ => fail unavailable() }
     if peer.uid() != uid { fail unavailable() }
-    std.sys.Net.send(fd, std.bytes.of_str("$request\n"))?
+    {
+        let line = std.bytes.Bytes.with_capacity(request.len() + 1)
+        defer line.zeroize()
+        line.push_str(request)
+        line.push_byte('\n')
+        std.sys.Net.send(fd, line)?
+    }
     read_line(fd)?
 }
 
 /// Everything up to the first line end, unless Ctrl-C comes first.
 priv fn read_line(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { Refused, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int])?
-    defer { let _ = try signals.close() }
+    defer signals.close() ?? ()
     let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
+    defer std.sys.Poll.close(mut poller) ?? ()
     std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
     if std.sys.Signals.poll_fd(signals) is .Some(typed) {
         std.sys.Poll.register_fd(mut poller, typed, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     }
     let events: Vec<std.sys.PollEvent> = []
-    let line = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.with_capacity(4096)
     errdefer line.zeroize()
     loop {
         if std.sys.Poll.wait(mut poller, mut events, .Some(PATIENCE_NS))? == 0 { fail unavailable() }
         if std.sys.Signals.try_recv(signals)? is .Some(_) { fail Refused { message: CANCELLED } }
         if !events.any({ e => e.token.raw == 0 }) { continue }
         let from = line.len()
-        if std.sys.Net.recv_upto(fd, mut line, 1 << 20)? == 0 || line.len() > LONGEST { fail unavailable() }
+        if from == LONGEST { fail unavailable() }
+        reserve_secret(mut line, 1)
+        let room = std.num.min(LONGEST, line.cap()) - from
+        if std.sys.Net.recv_upto(fd, mut line, std.num.min(room, 1 << 20))? == 0 { fail unavailable() }
         let end = std.bytes.find_byte(line, from, line.len(), '\n')
         if end < line.len() {
             line.truncate_zeroize(end)
             return line
         }
     }
+}
+
+/// Grow before a read or append. Ordinary growth can release an unwiped allocation.
+priv fn reserve_secret(mut data: std.bytes.Bytes, extra: u64) {
+    if extra <= data.cap() - data.len() { return }
+    let next = std.bytes.Bytes.with_capacity(std.num.max(data.cap() * 2, data.len() + extra))
+    next.push_bytes(data)
+    data.zeroize()
+    data = move next
 }

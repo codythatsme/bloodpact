@@ -10,33 +10,112 @@ pub struct Notice { pub event: str, pub title: str, pub message: str, pub path: 
 /// is renamed, removed or given another meaning. More may be added.
 priv const EVENT: str = r#"{"v":1,"event":"{{event}}","title":"{{title}}","message":"{{message}}","link":"{{link}}"}"#
 
-/// `notify` in config.json. All of it is a secret, because some services have their key in the address or the body.
-@derive(std.Json)
-@std.Json(deny_unknown_fields)
-priv struct WrittenBell { url: str, headers: Map<str, str> = Map.new(), body: Option<std.json.Value> = .None }
-
-/// Where notifications go. `site` is where `url` is, and `body` is JSON with `{{title}}` and so on in its texts.
+/// The URL, headers and JSON template can all contain credentials.
 pub struct Doorbell { pub url: str, pub site: Origin, pub headers: Vec<Header>, priv body: str }
 
-/// Whatever could never ring stops here, and not when the phone should.
-priv fn read_doorbell(notify: std.json.Value) -> Doorbell fails { Failure } {
-    let w: WrittenBell = std.json.decode<WrittenBell>(notify.encode()) catch { _ => fail .BadNotify }
-    let .Some(site) = Origin.read(w.url) else { fail .BadNotify }
-    if w.url.len() > 2048 || !is_url(w.url) { fail .BadNotify }
-    // Without HTTPS, anyone on the way could read the key. Nobody is on the way to this computer itself.
-    if !site.secure && !(site.host is "127.0.0.1" | "localhost") { fail .BadNotify }
-    // The name also stands for ::1, where any program could listen and get the key.
-    let url = if !site.secure && site.host == "localhost" { "http://127.0.0.1${w.url["http://localhost".len()..]}" } else { w.url.clone() }
-    let pairs: Vec<Vec<str>> = []
-    for name in w.headers.keys_view() {
-        if std.text.ascii_lower_str(name) == "content-type" { fail .BadNotify }
-        pairs.push([name.clone(), w.headers.get(name) catch { _ => fail .BadNotify }])
+pub fn Config.wipe(mut config: Config) {
+    let .Some(to) = std.mem.take(mut config.notify) else { return }
+    to.wipe()
+}
+
+priv fn Doorbell.wipe(mut to: Doorbell) {
+    std.text.zeroize(mut to.url)
+    std.text.zeroize(mut to.body)
+    for h in mut to.headers { std.text.zeroize(mut h.value) }
+}
+
+/// Release an owned settings value without leaving webhook strings in its nested objects.
+pub fn wipe_setting(move setting: std.json.Value) {
+    match move setting {
+        .Str { value } => std.text.zeroize(mut value)
+        .List { items } => while items.len() > 0 { wipe_setting(items.pop()) }
+        .Object { keys, values } => {
+            while keys.len() > 0 {
+                let key = keys.pop()
+                std.text.zeroize(mut key)
+            }
+            while values.len() > 0 { wipe_setting(values.pop()) }
+        }
+        _ => ()
     }
-    let headers = checked_headers(pairs) catch { _ => fail .BadNotify }
-    let to = Doorbell { url, site, headers, body: if w.body is .Some(b) { b.encode() } else { EVENT } }
-    // A misspelt `{{titel}}` or `{{title}` too.
-    if std.text.from_utf8_lossy(to.body(removed_notice(""), to.site)?).contains("{{") { fail .BadNotify }
+}
+
+/// The outer settings schema has already been checked. Read this optional subtree from
+/// the same input so a bad webhook has its own diagnostic and never needs re-encoding.
+priv fn notification(file: [u8]) -> Option<Doorbell> fails { Failure } {
+    let root = std.json.Cursor.new(file)
+    let found: Option<std.json.Cursor> = .None
+    try {
+        while root.next_field()? is .Some(member) {
+            if std.json.key_str(member.key_raw)? != "notify" { continue }
+            if found.is_some() { fail .Invalid }
+            found = .Some(member.value)
+        }
+        let .Some(value) = found else { return .None }
+        if (try value.as_null()) is .Ok(_) { return .None }
+        .Some(read_doorbell(value)?)
+    } catch {
+        std.json.Bad { .. } => fail .BadNotify
+        _ => ?
+    }
+}
+
+priv fn read_doorbell(source: std.json.Cursor) -> Doorbell fails { Failure } {
+    try { parse_bell(source)? } catch { _ => fail .BadNotify }
+}
+
+priv fn parse_bell(source: std.json.Cursor) -> Doorbell fails { Failure, std.json.Bad } {
+    let url = source.field("url")?.as_str()?
+    errdefer std.text.zeroize(mut url)
+    let .Some(site) = Origin.read(url) else { fail .BadNotify }
+    if url.len() > 2048 || !is_url(url) { fail .BadNotify }
+    if !site.secure && !(site.host is "127.0.0.1" | "localhost") { fail .BadNotify }
+    // localhost also stands for ::1, where another program could get the key.
+    if !site.secure && site.host == "localhost" {
+        let local = "http://127.0.0.1${url["http://localhost".len()..]}"
+        std.text.zeroize(mut url)
+        url = move local
+    }
+    let to = Doorbell { url: std.mem.take(mut url), site, headers: Vec.with_capacity(24), body: EVENT }
+    errdefer to.wipe()
+    let members = source
+    let seen: Vec<str> = []
+    while members.next_field()? is .Some(member) {
+        let name = std.json.key_str(member.key_raw)?
+        if seen.contains(name) { fail .BadNotify }
+        seen.push(name.clone())
+        match name {
+            "url" => ()
+            "headers" => read_headers(mut to, member.value)?
+            "body" => {
+                let body = member.value.decode<std.json.Value>()?
+                defer wipe_setting(move body)
+                if !body.is_null() { to.body = body.encode() }
+            }
+            _ => fail .BadNotify
+        }
+    }
+    let sample = to.body(removed_notice(""), to.site)?
+    defer sample.zeroize()
+    if std.bytes.find(sample, 0, sample.len(), "{{") < sample.len() { fail .BadNotify }
     to
+}
+
+priv fn read_headers(mut to: Doorbell, source: std.json.Cursor) fails { Failure, std.json.Bad } {
+    let entries = source
+    let seen: Vec<str> = []
+    let total: u64 = 0
+    while entries.next_field()? is .Some(entry) {
+        let name = std.json.key_str(entry.key_raw)?
+        if seen.len() == 24 || seen.contains(name) || std.text.eq_ignore_ascii_case(name, "content-type") { fail .BadNotify }
+        seen.push(name.clone())
+        let value = entry.value.as_str()?
+        defer std.text.zeroize(mut value)
+        if !allowed_header(name, value)? { continue }
+        total += name.len() + value.len()
+        if total > HEADERS_MOST { fail .BadNotify }
+        to.headers.push(Header { name, value: std.mem.take(mut value) })
+    }
 }
 
 /// What to send. `site` is the address the phone opens. In JSON, `{{` can only be inside a text, and what is filled in is

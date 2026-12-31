@@ -1,0 +1,11 @@
+namespace app
+
+test "taking the same settings keeps the installer input byte for byte" {
+    let saved = r#"{"uid":501,"port":7790,"pins":{},"name":"Studio","origin":"https://home.example.org"}"#
+    let settings = std.json.decode<Map<str, std.json.Value>>(saved)?
+    for change in [r#"{"port":null}"#, r#"{"pins":null}"#, r#"{"name":"Studio"}"#, r#"{"origin":"https://HOME.example.org/"}"#] {
+        let wanted = std.json.decode<Map<str, std.json.Value>>(change)?
+        assert take_changes(mut settings, mut wanted, "settings.json", 7790)?.is_empty()
+        assert std.json.encode(settings) == saved
+    }
+}

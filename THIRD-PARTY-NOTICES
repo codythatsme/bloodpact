@@ -5,9 +5,8 @@ with the programs.
 
 In both programs:
   libsodium 1.0.22           ISC; its SHA-256 and SHA-512 are BSD-2-Clause     pkg/sodium/vendor
-  Blood 0.0.22               MIT; its Unicode tables are Unicode-3.0           its runtime and standard library, and on Macs its http package
+  Blood 0.0.28               MIT; its Unicode tables are Unicode-3.0           its runtime, standard library and http package with dependencies
   Unicode 17.0 data          Unicode-3.0                                       pkg/core/unseen.blood, a table made from it
-Only in the program for Macs:
   HACL* f557259, KaRaMeL     MIT                                               pkg/p256/vendor
 Only in the program for Linux:
   GNU C Library              LGPL-2.1-or-later with a linking exception        its start code, about 500 bytes, from zig 0.17.1

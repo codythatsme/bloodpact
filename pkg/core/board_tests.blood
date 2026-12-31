@@ -41,7 +41,7 @@ test "one request of a machine waits at a time, and its first answer counts" {
             assert b.open(one.id, t) is .Some(c) && c.digest(0) == one.digest(0)
             assert b.open(two.id, t) is .None && !b.settle(two.id, .Deny, t) && b.settled(one.id)? is .None
             assert b.ended(one.id) == "gone" && b.settle(one.id, .Allow { minutes: 15 }, t + SECOND) && b.ended(one.id) == "approved"
-            assert !b.settle(one.id, .Deny, t + SECOND) && b.settled(one.id)? == Option<Settled>.Some(Settled { answer: .Allow { minutes: 15 }, at: t + SECOND })
+            assert !b.settle(one.id, .Deny, t + SECOND) && b.settled(one.id)? == .Some(Settled { answer: .Allow { minutes: 15 }, at: t + SECOND })
             // Answered, so there is nothing left to show or to answer, but it is there until it is released.
             assert b.open(one.id, t + SECOND) is .None && b.holds(one.id) && !b.holds(two.id) && (try b.settled(two.id)) is .Err(.Removed)
             b.close(two.id)
@@ -89,7 +89,8 @@ test "every machine has its own limits" {
                 assert (try b.post(c, n)) is .Ok(_) == (n < 6)
                 b.close(c.id)
             }
-            for (what, most) in [(Lookup.List, 30u64), (Lookup.Username, 30), (Lookup.Covered, 120)] {
+            let cases: Vec<(Lookup, u64)> = [(.List, 30), (.Username, 30), (.Covered, 120)]
+            for (what, most) in cases {
                 for n in 0..=most { assert (try b.count(from.key, what, n)) is .Ok(_) == (n < most) }
             }
         }
@@ -113,7 +114,10 @@ test "short-term limits apply independently to each machine and expire after fiv
         b.count(box.key, .Look, 2)?
         b.close(c.id)
         b.revoke(box.key, 3)
-        for n in 1..6 { b.post(request(box, "i", 0, 1), n * 10 * SECOND)?; b.places[2].waiting = .None }
+        for n in 1..6 {
+            b.post(request(box, "i", 0, 1), n * 10 * SECOND)?
+            b.places[2].waiting = .None
+        }
         assert (try b.count(box.key, .Look, 60 * SECOND)) is .Err(.RateLimited)
 
         // Thirty that lead to nothing in five minutes, and as many as there are prompts and requests in a window.
@@ -212,7 +216,8 @@ priv fn dated(at: u64, start: str, ask: str) -> Dated fails { Failure } { Dated.
 priv const LISTING: str = "{\"action\":\"list\"}"
 priv fn id_of(n: u64) -> Vec<u8> { std.bytes.of_str("question $n") }
 priv fn heard(mut b: Board, key: str, id: u64, d: Dated, now: u64) -> str needs { sodium.Raw } {
-    match (try b.hear(key, id_of(id), d, now)) { .Ok(s) => "ok ${s.machine.name} ${if s.rank is .Newcomer { "Newcomer" } else { "Machine" }}", .Err(f) => f.status() }
+    let s = b.hear(key, id_of(id), d, now) catch { f => return f.status() }
+    "ok ${s.machine.name} ${if s.rank is .Newcomer { "Newcomer" } else { "Machine" }}"
 }
 
 test "a question is let in by its key, its time and the host's start, once" {
@@ -228,7 +233,8 @@ test "a question is let in by its key, its time and the host's start, once" {
         assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now) == "ok Linux box Machine"
         assert heard(mut b, key_of(2), 2, dated(noon - 120_000, b.start, LISTING)?, now) == "ok Laptop Machine"
         // The same question again, for as long as its time would be good.
-        for (id, at, key) in [(1u64, noon + 120_000, key_of(1)), (2, noon - 120_000, key_of(2))] { assert heard(mut b, key, id, dated(at, b.start, LISTING)?, now) == "repeated" }
+        let cases: Vec<(u64, u64, str)> = [(1, noon + 120_000, key_of(1)), (2, noon - 120_000, key_of(2))]
+        for (id, at, key) in cases { assert heard(mut b, key, id, dated(at, b.start, LISTING)?, now) == "repeated" }
         assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now + 240 * SECOND) == "repeated"
         assert heard(mut b, key_of(1), 1, dated(noon + 120_000, b.start, LISTING)?, now + 240 * SECOND + 1_000_000) == "late"
         // By then it isn't remembered any more, nor needs to be.
@@ -247,7 +253,10 @@ test "after a restart no question from before counts, and late says what to ask 
         let c = HostClock.new()
         let first = Dated.read(c.date(LISTING, wall))?
         assert first.at == wall && heard(mut b, key_of(1), 1, first, t) == "late"
-        let .Some(right) = HostClock.from_answer(b.late(t + SECOND), wall + 1000) else { assert false; return }
+        let .Some(right) = HostClock.from_answer(b.late(t + SECOND), wall + 1000) else {
+            assert false
+            return
+        }
         assert heard(mut b, key_of(1), 2, Dated.read(right.date(LISTING, wall + 1500))?, t + 2 * SECOND) == "ok Linux box Machine"
         // Kept in a file, it saves the second round trip next time.
         assert heard(mut b, key_of(1), 3, Dated.read(HostClock.read(std.bytes.of_str(right.write())).date(LISTING, wall + 90_000))?, t + 90 * SECOND) == "ok Linux box Machine"
@@ -286,7 +295,7 @@ test "four questions at once and 300 in five minutes, for each machine" {
 // ---- joining
 
 priv fn join(secret: str) -> str { "{\"action\":\"join\",\"secret\":\"$secret\"}" }
-priv fn card() -> wire.HostCard { wire.HostCard { sign: Vec.filled(32, 7u8), seal: Vec.filled(32, 8u8) } }
+priv fn card() -> wire.HostCard { wire.HostCard { sign: Vec.filled(32, 7), seal: Vec.filled(32, 8) } }
 
 test "an invite is for one name and ten minutes, and belongs to the first key with its code" {
     provide { sodium.Raw } {
@@ -378,12 +387,12 @@ test "what strangers do takes a line of the log every ten minutes, no more" {
     provide { sodium.Raw } {
         let b = board(0, 0)?
         let t = 1000 * SECOND
-        assert b.count_stranger(t) == Option<u64>.Some(1)
+        assert b.count_stranger(t) == .Some(1)
         for n in 1..500 { assert b.count_stranger(t + n * SECOND) is .None }
-        assert b.count_stranger(t + 600 * SECOND) == Option<u64>.Some(500) && b.count_stranger(t + 601 * SECOND) is .None
+        assert b.count_stranger(t + 600 * SECOND) == .Some(500) && b.count_stranger(t + 601 * SECOND) is .None
         // Repeats are counted for each machine, and for all that are none together.
-        for key in [key_of(1), key_of(2), key_of(3)] { assert b.count_repeat(key, t) == Option<u64>.Some(1) && b.count_repeat(key, t + SECOND) is .None }
-        assert b.count_repeat(key_of(4), t + SECOND) is .None && b.count_repeat(key_of(4), t + 600 * SECOND) == Option<u64>.Some(3)
+        for key in [key_of(1), key_of(2), key_of(3)] { assert b.count_repeat(key, t) == .Some(1) && b.count_repeat(key, t + SECOND) is .None }
+        assert b.count_repeat(key_of(4), t + SECOND) is .None && b.count_repeat(key_of(4), t + 600 * SECOND) == .Some(3)
     }
 }
 
@@ -394,11 +403,11 @@ test "phone setup needs the newest code, works once, and ends" {
         let old = b.open_setup(false, 0)
         let code = b.open_setup(true, 0)
         assert code.len() == 9 && code.byte(4) == '-' && code != old && b.setup(old, 1) is .None && b.setup("", 1) is .None && b.is_set_up(old, 1) is .None
-        assert b.setup(code, 599 * SECOND) is .Some(s) && s.challenge.len() == 32 && s.alone && b.is_set_up(code, 599 * SECOND) == Option<bool>.Some(false)
+        assert b.setup(code, 599 * SECOND) is .Some(s) && s.challenge.len() == 32 && s.alone && b.is_set_up(code, 599 * SECOND) == .Some(false)
         assert b.setup(code, 600 * SECOND) is .None && b.is_set_up(code, 600 * SECOND) is .None
         b.finish_setup(code)
         // Whoever waits still hears that it worked, also just after the ten minutes.
-        assert b.setup(code, 1) is .None && b.is_set_up(code, 601 * SECOND) == Option<bool>.Some(true)
+        assert b.setup(code, 1) is .None && b.is_set_up(code, 601 * SECOND) == .Some(true)
         // The one who asked for it left. A phone that was late with an older code doesn't end this one.
         let last = b.open_setup(false, 0)
         b.finish_setup(code)

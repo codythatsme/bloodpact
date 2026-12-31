@@ -18,7 +18,7 @@ test "SHA-256: FIPS 180-4 examples" {
         assert sha256([]) == hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         assert sha256(std.bytes.of_str("abc")) == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         assert sha256(std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
-        let many: Vec<u8> = Vec.filled(1_000_000, 97u8)
+        let many: Vec<u8> = Vec.filled(1_000_000, 97)
         assert sha256(many) == hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
     }
 }
@@ -95,10 +95,14 @@ test "ChaCha20-Poly1305: Wycheproof, sealing and opening" {
                 // The bad ones include nonces of every wrong length.
                 let good = t.field("result")?.as_str()? == "valid"
                 if good { assert lock_with(msg, about, nonce, key)? == body }
-                match move (try unlock_with(body, about, nonce, key)) {
-                    .Ok(s) => { assert good && s.view() == msg.view_of(); Secret.close(move s) }
-                    .Err(_) => { assert !good; refused += 1 }
-                }
+                try {
+                    let s = unlock_with(body, about, nonce, key)?
+                    defer Secret.close(move s)
+                    assert good && s.view() == msg.view_of()
+                } catch { Refused.Forged => {
+                    assert !good
+                    refused += 1
+                } }
                 ran += 1
             }
         }
@@ -109,7 +113,9 @@ test "ChaCha20-Poly1305: Wycheproof, sealing and opening" {
 
 /// True if opening fails; closes the secret if it didn't.
 priv fn fails_open(k: BoxKey, sealed: [u8]) -> bool needs { Raw } {
-    match move (try k.open(sealed)) { .Ok(s) => { Secret.close(move s); false }, .Err(_) => true }
+    let s = k.open(sealed) catch { Refused.Forged => return true }
+    Secret.close(move s)
+    false
 }
 
 // 40 boxes sealed by noble, a separate JavaScript library, with throwaway keys.
@@ -156,7 +162,9 @@ test "sealed box: the wrong key can't open it" {
 
 /// True if this stored file is refused; closes the secret if it wasn't.
 priv fn fails_unlock(locked: [u8], about: [u8], key: Secret) -> bool needs { Raw } {
-    match move (try unlock(locked, about, key)) { .Ok(s) => { Secret.close(move s); false }, .Err(_) => true }
+    let s = unlock(locked, about, key) catch { Refused.Forged => return true }
+    Secret.close(move s)
+    false
 }
 
 test "storage: opens only with the same key, purpose and bytes" {
@@ -184,15 +192,22 @@ test "storage: opens only with the same key, purpose and bytes" {
 
 test "storage: a key file of the wrong length is refused, not a crash" {
     provide { Raw } {
-        for n in [0u64, 31, 33, 64] {
+        let lengths: Vec<u64> = [0, 31, 33, 64]
+        for n in lengths {
             let key = Secret.random(n)
             defer Secret.close(move key)
-            let file: Vec<u8> = Vec.filled(64, 0u8)
+            let file: Vec<u8> = Vec.filled(64, 0)
             assert fails_unlock(file, [], key)
             assert (try lock([], [], key)) is .Err(_)
             assert (try seal([], key.view())) is .Err(_)
-            match move (try SigningKey.from_seed(key.view())) { .Ok(k) => { SigningKey.close(move k); assert false }, .Err(_) => () }
-            match move (try BoxKey.from_secret(key.view())) { .Ok(k) => { BoxKey.close(move k); assert false }, .Err(_) => () }
+            if move (try SigningKey.from_seed(key.view())) is .Ok(k) {
+                SigningKey.close(move k)
+                assert false
+            }
+            if move (try BoxKey.from_secret(key.view())) is .Ok(k) {
+                BoxKey.close(move k)
+                assert false
+            }
         }
     }
 }
@@ -218,7 +233,7 @@ test "storage: byte for byte what CryptoKit writes" {
 test "many tasks can use it at once" {
     provide { Raw, std.tasks.PoolTasks } {
         start()
-        let turns: Vec<u64> = [i for i in 0..64u64]
+        let turns: Vec<u64> = [i for i in 0..64]
         let right = std.tasks.par_map(turns, { i => (try rounds(i)) is .Ok(200) })
         assert std.tasks.Tasks.width() > 1 && right.len() == 64 && !right.contains(false)
     }
@@ -227,7 +242,7 @@ test "many tasks can use it at once" {
 /// Seals, opens, hashes and signs, over and over. Answers how many rounds came out right.
 priv fn rounds(turn: u64) -> u64 needs { Raw } fails { Refused } {
     let right: u64 = 0
-    for i in 0..200u64 {
+    for i in 0..200 {
         let text = std.bytes.of_str("made-up secret $turn $i")
         let k = BoxKey.fresh()
         defer BoxKey.close(move k)
@@ -245,7 +260,7 @@ test "take wipes the buffer it was given; same compares" {
         let from = std.bytes.of_str("made-up secret")
         let s = Secret.take(mut from)
         defer Secret.close(move s)
-        assert from == Vec.filled(14, 0u8)
+        assert from == Vec.filled(14, 0)
         assert same(s.view(), std.bytes.of_str("made-up secret")) && !same(s.view(), std.bytes.of_str("made-up secreT")) && !same(s.view(), [])
         assert random(32) != random(32)
     }

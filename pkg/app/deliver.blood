@@ -2,9 +2,9 @@
 namespace app
 
 /// How the command gets the secret.
-pub enum Handover {
+priv enum Handover {
     Stdin { secret: Vec<u8> }
-    Env { values: Vec<(str, str)> }
+    Env { entries: Vec<str> }
 }
 
 /// How long to wait for one stream before looking at the other, at signals and at stdin.
@@ -15,29 +15,38 @@ priv const PIECE: u64 = 512
 
 /// Runs `command` and answers the exit status this program should end with: the command's own,
 /// or 128 plus the signal that ended it.
-pub fn deliver(command: Vec<str>, give: Handover, hidden: Vec<Vec<u8>>) -> u8
-    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError }
+priv fn deliver(command: Vec<str>, move give: Handover, hidden: Vec<Vec<u8>>) -> u8
+    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError }
 {
-    let run = std.sys.command(command[0])
-    for word in command.view_of()[1..] { std.sys.arg(mut run, word) }
     let secret = std.bytes.Bytes.new()
-    let stdin = match give {
-        .Stdin { secret: bytes } => { secret.push_bytes(bytes); std.sys.StdinMode.Pipe },
-        .Env { values } => { run.env = .Some(child_env(values)); std.sys.StdinMode.Inherit },
-    }
     defer secret.zeroize()
+    let run = std.sys.command(if command.is_empty() { "" } else { command[0] })
+    defer wipe_command(mut run)
+    let stdin = match move give {
+        .Stdin { secret: bytes } => {
+            secret = std.bytes.Bytes.from_vec(move bytes)
+            std.sys.StdinMode.Pipe
+        }
+        .Env { entries } => {
+            run.env = .Some(move entries)
+            std.sys.StdinMode.Inherit
+        }
+    }
+    if command.is_empty() { fail std.sys.io(.Invalid, "command") }
+    for word in command.view_of()[1..] { std.sys.arg(mut run, word) }
 
     // A reader of ours that goes away is an error to handle, not the end of us. The child gets the default back.
     std.sys.Process.ignore_sigpipe()
     // Opened first, so that a signal in the middle of the start isn't lost. The child doesn't inherit it.
     let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
-    defer { let _ = try signals.close() }
+    defer signals.close() ?? ()
     // The same process group as this one, so that the command can read the terminal and gets its Ctrl-C.
     let child = std.sys.spawn_io(run, std.sys.SpawnOptions {
         stdin, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
     })?
     defer child.abort()
-    let exit = copy(mut child, secret, hidden, signals)?
+    wipe_command(mut run)
+    let exit = copy(mut child, mut secret, hidden, signals)?
     match exit {
         .Code { code } => code,
         .Signal { number } => 128 + std.num.min(number, 127),
@@ -46,16 +55,24 @@ pub fn deliver(command: Vec<str>, give: Handover, hidden: Vec<Vec<u8>>) -> u8
 }
 
 /// This program's environment with `values` in place of anything of the same name.
-priv fn child_env(values: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
-    let out: Vec<str> = []
-    for entry in std.sys.Env.vars_bytes() {
+priv fn inherited_env(values: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let vars = std.sys.Env.vars_bytes()
+    let out: Vec<str> = Vec.with_capacity(vars.len() + values.len())
+    for entry in vars {
         let name = std.text.from_utf8_lossy(entry.key)
         if !values.any({ v => v.0 == name }) {
             out.push("$name=${std.text.from_utf8_lossy(entry.value)}")
         }
     }
-    for v in values { out.push("${v.0}=${v.1}") }
     out
+}
+
+priv fn wipe_env(mut entries: Vec<str>) {
+    for entry in mut entries { std.text.zeroize(mut entry) }
+}
+
+priv fn wipe_command(mut run: std.sys.Command) {
+    if std.mem.replace(mut run.env, .None) is .Some(entries) { wipe_env(mut entries) }
 }
 
 /// One of the child's output streams on its way to ours.
@@ -68,11 +85,13 @@ priv struct Pipe {
 }
 
 /// Feeds and drains the child until it has ended and nothing can write to its streams any more.
-priv fn copy(mut child: std.sys.IoChild, secret: std.bytes.Bytes, hidden: Vec<Vec<u8>>, signals: std.sys.SignalWatcher) -> std.sys.Exit
+priv fn copy(mut child: std.sys.IoChild, mut secret: std.bytes.Bytes, hidden: Vec<Vec<u8>>, signals: std.sys.SignalWatcher) -> std.sys.Exit
     needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError }
 {
-    let out = Pipe { mask: Mask.new(hidden), err: false }
-    let err = Pipe { mask: Mask.new(hidden), err: true }
+    let out = Pipe { mask: new_mask(hidden), err: false }
+    let err = Pipe { mask: new_mask(hidden), err: true }
+    defer out.mask.held.zeroize()
+    defer err.mask.held.zeroize()
     let sent: u64 = 0
     let feeding = true
     loop {
@@ -82,31 +101,38 @@ priv fn copy(mut child: std.sys.IoChild, secret: std.bytes.Bytes, hidden: Vec<Ve
             sent += try { child.write_some(secret.view_range(sent, secret.len()))? } catch {
                 std.sys.IoError { kind, path } => match kind {
                     .WouldBlock => 0,
-                    .BrokenPipe => { gone = true; 0 },
+                    .BrokenPipe => {
+                        gone = true
+                        0
+                    },
                     _ => fail std.sys.io(kind, path),
                 },
             }
-            if gone || sent == secret.len() { child.close_stdin(); feeding = false }
+            if gone || sent == secret.len() {
+                secret.zeroize()
+                child.close_stdin()
+                feeding = false
+            }
         }
         let turn = if feeding { TURN / 20 } else { TURN }
         if out.open {
-            out.pass(mut child, turn, signals)?
-            if err.open { err.pass(mut child, 0, signals)? }
+            out.pass(hidden, mut child, turn, signals)?
+            if err.open { err.pass(hidden, mut child, 0, signals)? }
         } else if err.open {
-            err.pass(mut child, turn, signals)?
+            err.pass(hidden, mut child, turn, signals)?
         } else if child.wait_within(turn)? is .Some(exit) {
             break exit
         }
         while std.sys.Signals.try_recv(signals)? is .Some(signal) {
             // Something it left running may still hold the streams, but we were asked to stop.
             if child.try_wait()? is .Some(exit) { return exit }
-            pass_on(signal, child.pid())
+            pass_on(signal, child.pid())?
         }
     }
 }
 
 /// Copies what one stream has ready, waiting at most `wait` for it.
-priv fn Pipe.pass(mut p: Pipe, mut child: std.sys.IoChild, wait: u64, signals: std.sys.SignalWatcher)
+priv fn Pipe.pass(mut p: Pipe, hidden: Vec<Vec<u8>>, mut child: std.sys.IoChild, wait: u64, signals: std.sys.SignalWatcher)
     needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError }
 {
     let raw = std.bytes.Bytes.new()
@@ -119,13 +145,13 @@ priv fn Pipe.pass(mut p: Pipe, mut child: std.sys.IoChild, wait: u64, signals: s
     let safe = std.bytes.Bytes.new()
     if n == 0 {
         p.open = false
-        p.mask.finish(mut safe)
+        finish_mask(mut p.mask, hidden, mut safe)
     } else {
-        p.mask.feed(raw, mut safe)
+        feed(mut p.mask, hidden, raw, mut safe)
     }
     if !p.heard {
         // It is still printing, so it ignored the signal it got and could go on for ever.
-        if n > 0 { send(child.pid(), std.os.SIGTERM) }
+        if n > 0 { send(child.pid(), std.os.SIGTERM)? }
         return
     }
     try {
@@ -134,7 +160,7 @@ priv fn Pipe.pass(mut p: Pipe, mut child: std.sys.IoChild, wait: u64, signals: s
         std.sys.IoError { kind, path } => if kind is .BrokenPipe {
             // What the command would have got if it were writing to our reader itself.
             p.heard = false
-            send(child.pid(), std.sys.SIGPIPE)
+            send(child.pid(), std.sys.SIGPIPE)?
         } else { fail std.sys.io(kind, path) },
     }
 }
@@ -143,7 +169,7 @@ priv fn Pipe.pass(mut p: Pipe, mut child: std.sys.IoChild, wait: u64, signals: s
 /// then passes the signal on.
 priv fn write(bytes: [u8], err: bool, signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
+    defer std.sys.Poll.close(mut poller) ?? ()
     // What can't be watched, such as a file on Linux, doesn't keep anyone waiting either.
     let watched = (try std.sys.Poll.register(mut poller, if err { 2 } else { 1 }, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Writable))) is .Ok(_)
     if std.sys.Signals.poll_fd(signals) is .Some(came) {
@@ -164,11 +190,17 @@ priv fn write(bytes: [u8], err: bool, signals: std.sys.SignalWatcher) -> bool ne
 }
 
 /// A terminal sends Ctrl-C to the command as well as to us. From anywhere else, only we got it.
-priv fn pass_on(signal: std.sys.Signal, pid: u32) needs { std.sys.Process, std.sys.Stdio } {
-    let typed = (signal is .Int | .Quit) && [0i32, 1, 2].any({ fd => std.sys.Stdio.is_tty(fd) })
-    if !typed { send(pid, signal.number()) }
+priv fn pass_on(signal: std.sys.Signal, pid: u32) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let streams: [i32; 3] = [0, 1, 2]
+    let typed = (signal is .Int | .Quit) && streams.any({ fd => std.sys.Stdio.is_tty(fd) })
+    if !typed { send(pid, signal.number())? }
 }
 
-priv fn send(pid: u32, signal: i32) needs { std.sys.Process } {
-    if pid > 0 { let _ = try std.sys.Process.kill(pid.to_u64(), signal) }
+priv fn send(pid: u32, signal: i32) needs { std.sys.Process } fails { std.sys.IoError } {
+    if pid == 0 { return }
+    std.sys.Process.kill(pid.to_u64(), signal) catch {
+        // It may have finished between the last check and the signal.
+        std.os.Errno { code } if code == std.os.ESRCH => return
+        std.os.Errno { code } => fail std.sys.io_of(code, "child")
+    }
 }

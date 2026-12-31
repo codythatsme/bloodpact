@@ -1,0 +1,106 @@
+/// Forms of a secret that may appear in a command's output or a site's answer.
+namespace core
+
+@derive(Copy)
+pub enum Echo { Command, Site }
+
+/// Borrow for comparison. Only retained patterns enter the table, which the caller wipes.
+priv fn keep_echo(mut out: Vec<Vec<u8>>, form: [u8], least: u64) {
+    if form.len() >= least && !out.any({ old => std.bytes.eq(old, form) }) { out.push(form.to_vec()) }
+}
+
+priv fn add_text(mut out: Vec<Vec<u8>>, move text: str, least: u64) {
+    keep_echo(mut out, text, least)
+    std.text.zeroize(mut text)
+}
+
+pub fn add_echoes(mut out: Vec<Vec<u8>>, value: str, where: Echo) {
+    let command = where is .Command
+    let least: u64 = if command { 4 } else { 1 }
+    keep_echo(mut out, value, least)
+    for ascii in [false, true] {
+        if ascii && !command { break }
+        let json = std.bytes.Bytes.with_capacity(value.len() * 6 + 2)
+        defer json.zeroize()
+        std.json.push_str_with(mut json, value, std.json.PutStrOptions { escape_del: ascii, escape_non_ascii: ascii })
+        let inner = json.view_range(1, json.len() - 1)
+        keep_echo(mut out, inner, least)
+        if !command {
+            let escaped = std.bytes.Bytes.with_capacity(inner.len() * 2)
+            defer escaped.zeroize()
+            for b in inner {
+                if b == '/' { escaped.push_byte('\\') }
+                escaped.push_byte(b)
+            }
+            keep_echo(mut out, escaped, least)
+        }
+    }
+    // RFC 3986, JavaScript's encodeURIComponent and form submissions.
+    for keep in ["-._~", "-._~!'()*", "-._*"] {
+        for case in [std.enc.Case.Upper, .Lower] {
+            let url = percent(value, keep, case)
+            defer std.text.zeroize(mut url)
+            keep_echo(mut out, url, least)
+            add_text(mut out, url.replace("%20", "+"), least)
+            add_text(mut out, std.text.ascii_lower_str(url), least)
+        }
+        if !command { break }
+    }
+    add_text(mut out, std.enc.hex_str_in(value, .Lower), least)
+    add_text(mut out, std.enc.hex_str_in(value, .Upper), least)
+    for alphabet in [std.enc.Base64.StandardNoPad, .UrlNoPad] {
+        let full = if !command && alphabet is .StandardNoPad { std.enc.Base64.Standard } else { alphabet }
+        add_text(mut out, std.enc.base64_str(value, full), least)
+        // The complete base64 digits shared with a longer input such as "user:password".
+        for shift in 0..3 {
+            let padded = std.bytes.Bytes.with_capacity(shift + value.len())
+            defer padded.zeroize()
+            for _ in 0..shift { padded.push_byte(0) }
+            padded.push_str(value)
+            let text = std.enc.base64_str(padded, alphabet)
+            defer std.text.zeroize(mut text)
+            let from: u64 = if shift == 0 { 0 } else { shift + 1 }
+            let to = padded.len() * 8 / 6
+            if to > from { keep_echo(mut out, text[from..to], if command { 6 } else { 8 }) }
+        }
+    }
+    if !command {
+        let html = std.bytes.Bytes.with_capacity(value.len() * 6)
+        defer html.zeroize()
+        push_html(mut html, value)
+        keep_echo(mut out, html, least)
+    } else if value.contains("\n") {
+        // A key file is often printed a line at a time.
+        let at: u64 = 0
+        while at < value.len() {
+            let from = at
+            let end = std.bytes.next_line(value, mut at)
+            keep_echo(mut out, value[from..end], 12)
+            keep_echo(mut out, std.text.trim_view(value[from..end]), 12)
+        }
+    }
+}
+
+priv fn percent(raw: [u8], keep: [u8], case: std.enc.Case) -> str {
+    if case is .Upper && std.bytes.eq(keep, "-._~") {
+        let text = std.text.with_capacity(raw.len() * 3 + 36)
+        std.enc.push_percent_bytes(mut text, raw, .Component)
+        return text
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len() * 3)
+    push_percent(mut out, raw, keep, case)
+    out.into_str() ?? ""
+}
+
+/// Cover sites that leave apostrophes literal when escaping text.
+priv fn push_html(mut out: std.bytes.Bytes, value: [u8]) {
+    for c in value {
+        match c {
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            _ => out.push_byte(c)
+        }
+    }
+}

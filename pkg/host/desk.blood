@@ -2,7 +2,7 @@
 /// always the key of the one that asks. `Roll` changes the machines, and nothing else does.
 namespace host
 
-pub shareable service Desk {
+priv shareable service Desk {
     fn enter_vault() -> u64 fails { core.Failure }
     fn leave_vault()
     fn start_change() fails { core.Failure }

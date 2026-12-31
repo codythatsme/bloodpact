@@ -78,3 +78,13 @@ test "nothing that an agent wrote is in a notification" {
         }
     }
 }
+
+test "notification settings reject duplicate names and wipe the configured bell" {
+    for more in [r#""headers":{"X":"a","X":"b"}"#, r#""headers":{},"headers":{}"#, r#""body":true,"body":false"#] {
+        assert (try notifier("\"url\":\"https://example.org/synthetic\",$more")) is .Err(.BadNotify)
+    }
+    let config = Config.read(GOOD.replace("\"name\": \"Box\"", "\"name\": \"Box\",\"notify\":{$HOOK}"))?
+    assert config.notify.is_some()
+    config.wipe()
+    assert config.notify.is_none()
+}

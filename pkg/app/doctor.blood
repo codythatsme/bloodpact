@@ -70,5 +70,5 @@ test "only a canonical HTTPS site can be the approval address" {
 
 test "webhook settings are hidden in change previews" {
     let value = std.json.decode<std.json.Value>(r#"{"url":"https://hook.example/private-path?secret","headers":{"Authorization":"private-header"},"body":"private-body"}"#)?
-    assert setting("notify", .Some(value)) == "configured (hidden)"
+    assert setting("notify", value) == "configured (hidden)"
 }

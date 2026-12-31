@@ -1,70 +1,9 @@
 /// Hides secrets in a child's output, however the output is cut into reads.
 namespace app
 
-/// The ways a program is likely to echo `value`, each at least 4 bytes long.
-pub fn forms(value: str) -> Vec<Vec<u8>> {
-    let raw = std.bytes.of_str(value)
-    let out: Vec<Vec<u8>> = []
-    add(mut out, raw, 4)
-    for ascii in [false, true] {
-        let json = std.bytes.Bytes.new()
-        std.json.push_str_with(mut json, value, std.json.PutStrOptions { escape_del: ascii, escape_non_ascii: ascii })
-        add(mut out, json.view_range(1, json.len() - 1), 4)
-    }
-    // RFC 3986, then JavaScript's encodeURIComponent, then an HTML form.
-    for keep in ["-._~", "-._~!'()*", "-._*"] {
-        for case in [std.enc.Case.Upper, std.enc.Case.Lower] {
-            let url = percent(raw, keep, case)
-            add(mut out, url, 4)
-            add(mut out, url.replace("%20", "+"), 4)
-            add(mut out, std.text.ascii_lower_str(url), 4)
-        }
-    }
-    add(mut out, std.enc.hex_str_in(raw, .Lower), 4)
-    add(mut out, std.enc.hex_str_in(raw, .Upper), 4)
-    for alphabet in [std.enc.Base64.StandardNoPad, std.enc.Base64.UrlNoPad] {
-        add(mut out, std.enc.base64_str(raw, alphabet), 4)
-        // Inside something longer, such as "user:password", the same bytes read three other ways.
-        for shift: u64 in 0..3 {
-            let padded: Vec<u8> = Vec.filled(shift, 0u8)
-            padded.append_copy(raw)
-            let text = std.enc.base64_str(padded, alphabet)
-            let from = if shift == 0 { 0 } else { shift + 1 }
-            let to = padded.len() * 8 / 6
-            if to > from { add(mut out, std.bytes.of_str(text).view_of()[from..to], 6) }
-        }
-    }
-    // A key file is often printed a line at a time.
-    if value.contains("\n") {
-        for line in value.lines() {
-            add(mut out, line, 12)
-            add(mut out, line.trim(), 12)
-        }
-    }
-    out
-}
-
-priv fn add(mut out: Vec<Vec<u8>>, form: [u8], least: u64) {
-    if form.len() >= least && !out.contains(form.to_vec()) { out.push(form.to_vec()) }
-}
-
-priv fn percent(raw: [u8], keep: str, case: std.enc.Case) -> str {
-    let out = ""
-    for b in raw {
-        if b < 128 && (std.text.is_ascii_alnum(b) || std.bytes.of_str(keep).contains(b)) {
-            out.push_byte(b)
-        } else {
-            out.push("%")
-            out.push(std.enc.hex_str_in([b], case))
-        }
-    }
-    out
-}
-
 /// One stream's filter. Every byte that is part of any form is hidden, and each run of
 /// overlapping forms becomes one `[hidden]`. What comes out doesn't depend on how the input was cut.
-pub struct Mask {
-    priv forms: Vec<Vec<u8>>
+priv struct Mask {
     priv first: [bool; 256]
     /// Bytes that could still be the start of a form.
     priv held: std.bytes.Bytes
@@ -72,24 +11,25 @@ pub struct Mask {
     priv covered: u64
 }
 
-pub fn Mask.new(forms: Vec<Vec<u8>>) -> Mask {
+priv fn new_mask(forms: Vec<Vec<u8>>) -> Mask {
     let first = [false; 256]
-    for f in forms { first[f[0].to_u64()] = true }
-    Mask { forms: forms.clone(), first, held: std.bytes.Bytes.new(), covered: 0 }
+    for f in forms { if !f.is_empty() { first[f[0].to_u64()] = true } }
+    Mask { first, held: std.bytes.Bytes.new(), covered: 0 }
 }
 
 /// Takes the next bytes and appends what is safe to show to `out`.
-pub fn Mask.feed(mut m: Mask, chunk: [u8], mut out: std.bytes.Bytes) {
+priv fn feed(mut m: Mask, forms: Vec<Vec<u8>>, chunk: [u8], mut out: std.bytes.Bytes) {
+    reserve_secret(mut m.held, chunk.len())
     m.held.push_bytes(chunk)
-    m.scan(false, mut out)
+    m.scan(forms, false, mut out)
 }
 
 /// The stream has ended, so whatever was held is not a form.
-pub fn Mask.finish(mut m: Mask, mut out: std.bytes.Bytes) {
-    m.scan(true, mut out)
+priv fn finish_mask(mut m: Mask, forms: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    m.scan(forms, true, mut out)
 }
 
-priv fn Mask.scan(mut m: Mask, last: bool, mut out: std.bytes.Bytes) {
+priv fn Mask.scan(mut m: Mask, forms: Vec<Vec<u8>>, last: bool, mut out: std.bytes.Bytes) {
     let data = m.held.view_of()
     let end = data.len()
     let covered = m.covered
@@ -98,15 +38,14 @@ priv fn Mask.scan(mut m: Mask, last: bool, mut out: std.bytes.Bytes) {
     while at < end {
         if m.first[data[at].to_u64()] {
             let longest: u64 = 0
-            let undecided = false
-            for f in m.forms {
+            let undecided = for f in forms {
                 let n = f.len()
                 if n > end - at {
-                    if !last && std.bytes.eq(data[at..end], f.view_of()[0..end - at]) { undecided = true; break }
+                    if !last && std.bytes.eq(data[at..end], f.view_of()[0..end - at]) { break true }
                 } else if n > longest && std.bytes.eq(data[at..at + n], f) {
                     longest = n
                 }
-            }
+            } else { false }
             if undecided { break }
             if longest > 0 {
                 if at >= covered {
@@ -121,5 +60,9 @@ priv fn Mask.scan(mut m: Mask, last: bool, mut out: std.bytes.Bytes) {
     }
     if at > shown { out.push_bytes(data[shown..at]) }
     m.held.consume(at)
-    m.covered = if covered > at { covered - at } else { 0 }
+    m.covered = std.u64.saturating_sub(covered, at)
+}
+
+priv fn wipe_patterns(mut hidden: Vec<Vec<u8>>) {
+    for pattern in mut hidden { pattern.zeroize() }
 }

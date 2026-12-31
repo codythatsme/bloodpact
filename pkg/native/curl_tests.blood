@@ -26,7 +26,7 @@ test "only the usual methods" {
 }
 
 test "a header can't end early, add another or change where the request goes" {
-    assert !is_refused(with_header("X-Key", "a: b;\tc")) && !is_refused(with_header("x_key", "")) && !is_refused(with_header("X-High", [0x80u8, 0xff]))
+    assert !is_refused(with_header("X-Key", "a: b;\tc")) && !is_refused(with_header("x_key", "")) && !is_refused(with_header("X-High", [0x80, 0xff]))
     for name in ["", "X Y", "X:", "X\r\nY", "Host", "HOST", "Content-Length", "transfer-encoding", "Connection", "TE", "Expect", "Proxy-Authorization", "@/etc/passwd"] {
         assert is_refused(with_header(name, "x"))
     }
@@ -38,7 +38,8 @@ test "a header can't end early, add another or change where the request goes" {
 }
 
 test "a pin is a whole SHA-256" {
-    for n in [0u64, 31, 33] { assert is_refused(Request { method: "GET", url: "https://a/", pin: .Some(Vec.filled(n, 0u8)) }) }
+    let lengths: Vec<u64> = [0, 31, 33]
+    for n in lengths { assert is_refused(Request { method: "GET", url: "https://a/", pin: .Some(Vec.filled(n, 0)) }) }
 }
 
 test "an answer's headers keep their order and repeats" {
@@ -92,7 +93,10 @@ test "cancelling lets go of a site that never answers" {
         defer std.sys.Net.close_quiet(move listener)
         let r = ask("http://127.0.0.1:${std.sys.Net.local_port(listener)?}/")
         let from = std.sys.Clock.now()
-        let stopped = try { with_timeout(std.time.millis(200)) { fetch(r)? }; false } catch {
+        let stopped = try {
+            with_timeout(std.time.millis(200)) { fetch(r)? }
+            false
+        } catch {
             std.tasks.Timeout { .. } => true
             Failed { why, .. } => why == .SendFailed
         }
@@ -134,7 +138,7 @@ test "a waiting request doesn't hold up other tasks" {
         defer std.sys.Net.close_quiet(move listener)
         let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
         let n = std.tasks.Tasks.width() * 3
-        let good = std.sync.Atomic.new(0u64)
+        let good = std.sync.Atomic.new<u64>(0)
         scope {
             let site = fork { serve_together(listener, n)? }
             let callers = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()

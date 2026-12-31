@@ -1,7 +1,7 @@
 /// The host owns authorization, storage, item selection and all external delivery.
 namespace host
 
-pub bundle Vault = { provider.Vault, std.sys.Fs, sodium.Raw }
+priv bundle Vault = { provider.Vault, std.sys.Fs, sodium.Raw }
 
 /// Explicit registration and selection happen only at the composition root.
 pub fn catalog() -> core.ProviderInfo fails { core.Failure } {

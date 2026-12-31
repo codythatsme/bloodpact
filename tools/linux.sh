@@ -33,6 +33,6 @@ if [[ ! -d $ZIG ]]; then
     mv "$tmp/zig" "$ZIG"
 fi
 [[ $("$ZIG/zig" version) == "$VERSION" ]]
-export BLOOD_TOOLCHAIN=0.0.22 BLOOD_CPU=generic BLOOD_CC="$PWD/tools/cc"
+export BLOOD_TOOLCHAIN=0.0.28 BLOOD_CPU=generic BLOOD_CC="$PWD/tools/cc"
 export BP_CLANG=${BP_CLANG:-$(command -v clang)}
 "${BLOOD:-$(command -v blood || echo "$HOME/.blood/bin/blood")}" build "$2" --target "$1" -o "$3"

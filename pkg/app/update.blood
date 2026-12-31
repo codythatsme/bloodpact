@@ -10,5 +10,5 @@ priv fn update(h: Here, check: bool) -> u8 needs { Setup } fails { Refused, std.
         std.sys.arg(mut run, w)
     }
     let done = std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?.wait()?
-    match done { .Code { code } => code, _ => 1 }
+    if done is .Code { code } { code } else { 1 }
 }

@@ -44,17 +44,17 @@ pub fn Joined.read(file: [u8]) -> Joined needs { sodium.Raw } fails { Failure } 
         let address = c.field("address")?.as_str()?
         let name = c.field("name")?.as_str()?
         let keys = c.field("host")?
-        let code = match c.opt_field("code")? { .Some(v) => v.as_str()?, .None => "" }
-        let .Some(site) = host_address(address) else { fail Failure.Unavailable }
-        let .Some(sign) = key_bytes(keys.field("sign")?.as_str()?) else { fail Failure.Unavailable }
-        let .Some(seal) = key_bytes(keys.field("seal")?.as_str()?) else { fail Failure.Unavailable }
-        if c.field("v")?.as_u64()? != 1 || (!name.is_empty() && !is_name(name)) { fail Failure.Unavailable }
+        let code = if c.opt_field("code")? is .Some(v) { v.as_str()? } else { "" }
+        let .Some(site) = host_address(address) else { fail .Unavailable }
+        let .Some(sign) = key_bytes(keys.field("sign")?.as_str()?) else { fail .Unavailable }
+        let .Some(seal) = key_bytes(keys.field("seal")?.as_str()?) else { fail .Unavailable }
+        if c.field("v")?.as_u64()? != 1 || (!name.is_empty() && !is_name(name)) { fail .Unavailable }
         let text = c.field("seed")?.as_str()?
         let seed = key_bytes(text)
         std.text.zeroize(mut text)
-        let .Some(bytes) = move seed else { fail Failure.Unavailable }
+        let .Some(bytes) = move seed else { fail .Unavailable }
         Joined { site, name, host: wire.HostCard { sign, seal }, code, seed: sodium.Secret.take(mut bytes) }
-    } catch { _ => fail Failure.Unavailable }
+    } catch { _ => fail .Unavailable }
 }
 
 /// Wipe it once it is saved, for its owner only.

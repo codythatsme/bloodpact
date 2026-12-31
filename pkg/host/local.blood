@@ -6,7 +6,7 @@ priv const LINE_MOST: u64 = 262_144
 /// for slow sites, the next one has to wait too.
 priv const WORKERS: u64 = 16
 
-pub bundle Waits = { std.sys.Poll, native.Raw }
+priv bundle Waits = { std.sys.Poll, native.Raw }
 
 priv fn is_ready(fd: std.os.BorrowedFd, want: std.sys.InterestFlag, most: u64) -> bool needs { Waits } fails { std.sys.IoError } {
     provider.is_ready(fd, want, most)?
@@ -34,14 +34,14 @@ priv fn say(fd: std.os.Fd, reply: std.bytes.Bytes) needs { std.sys.Net, Waits } 
     while at < reply.len() {
         let now = native.ticks()
         if now >= ends { return }
-        match (try std.sys.Net.send_from(fd, reply, at)) {
-            .Ok(n) => { at += n }
-            .Err(e) => if !(e.kind is .WouldBlock) || !(is_ready(fd.borrow(), .Writable, ends - now) ?? false) { return }
+        at += std.sys.Net.send_from(fd, reply, at) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => if is_ready(fd.borrow(), .Writable, ends - now) ?? false { continue } else { return }
+            std.sys.IoError { .. } => return
         }
     }
 }
 
-priv fn serve_caller(h: Host, fd: std.os.Fd) needs { Work, std.sys.Net, native.Peers } {
+priv fn serve_caller(h: Context, fd: std.os.Fd) needs { Work, std.sys.Net, native.Peers } {
     let .Some(uid) = native.Peers.uid(fd) else { return }
     if uid != h.config.uid && uid != h.settings.root_uid { return }
     // Room for any line at once, because it can hold a password and growing would leave a copy behind.
@@ -54,25 +54,23 @@ priv fn serve_caller(h: Host, fd: std.os.Fd) needs { Work, std.sys.Net, native.P
 }
 
 /// Serves `listener` until its scope is cancelled.
-priv fn serve_local(h: Host, listener: std.os.Fd) needs { Work, std.sys.Net, native.Peers, std.tasks.Tasks } {
+priv fn serve_local(h: Context, listener: std.os.Fd) needs { Work, std.sys.Net, native.Peers, std.tasks.Tasks } {
     std.tasks.parallel_for(WORKERS) { _ =>
         while !std.tasks.scope_cancelled() {
-            // `accept` can't be cancelled in Blood 0.0.22, so wait first. All the tasks wake for one caller, and all
-            // but one find nobody to accept.
-            let next = try {
+            // Wait for readiness so cancellation can stop the workers. Only one worker accepts each caller.
+            let fd = try {
                 if !is_ready(listener.borrow(), .Readable, 3600 * core.SECOND)? { continue }
                 std.sys.Net.accept_nonblocking(listener)?
-            }
-            match move next {
-                .Ok(fd) => {
-                    serve_caller(h, fd)
-                    std.sys.Net.close_quiet(move fd)
-                }
-                .Err(e) => if !(e.kind is .WouldBlock) {
+            } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue
+                e => {
                     log("accept - ${e.kind}")
                     std.sys.Clock.sleep(std.time.millis(100))
+                    continue
                 }
             }
+            serve_caller(h, fd)
+            std.sys.Net.close_quiet(move fd)
         }
     }
 }

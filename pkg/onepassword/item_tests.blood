@@ -11,7 +11,7 @@ priv fn login(fields: str) -> Item fails { core.Failure } {
 priv fn username_of(fields: str) -> str {
     let i = login(fields) catch { f => return f.status() }
     defer Item.close(move i)
-    match (try i.username()) { .Ok(u) => u.to_owned(), .Err(f) => f.status() }
+    try { i.username()?.to_owned() } catch { f => f.status() }
 }
 
 test "fields are found by id, then by label, and otp is the code" {
@@ -44,8 +44,14 @@ test "a secret goes only to a saved site" {
     defer Item.close(move i)
     assert [s.text() for s in i.sites] == ["https://a.com", "http://b.com:81"]
     for (to, want) in [("https://a.com/other", "ok"), ("http://b.com:81", "wrong_site"), ("http://a.com", "wrong_site"), ("https://a.com:444", "wrong_site"), ("https://x.a.com", "wrong_site"), ("http://b.com", "wrong_site")] {
-        let .Some(o) = core.Origin.read(to) else { assert false; return }
-        assert (match (try i.metadata("Demo").allow(o)) { .Ok(_) => "ok", .Err(f) => f.status() }) == want
+        let .Some(o) = core.Origin.read(to) else {
+            assert false
+            return
+        }
+        assert (try {
+            i.metadata("Demo").allow(o)?
+            "ok"
+        } catch { f => f.status() }) == want
         let none = login("[]")?
         defer Item.close(move none)
         assert (try none.metadata("Demo").allow(o)) is .Err(.NoSite)
@@ -56,7 +62,9 @@ test "a secret goes only to a saved site" {
 }
 
 priv fn refusal(answer: str, vault: str, title: str) -> str {
-    match move (try Item.read(std.bytes.of_str(answer), vault, title)) { .Ok(i) => { Item.close(move i); "ok" }, .Err(f) => f.status() }
+    let i = Item.read(std.bytes.of_str(answer), vault, title) catch { f => return f.status() }
+    Item.close(move i)
+    "ok"
 }
 
 test "the answer must be about the item that was asked for" {

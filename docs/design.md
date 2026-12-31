@@ -54,6 +54,6 @@ Setup stages the executable and settings, checks the copied binary's digest, tes
 
 ## Implementation dependencies
 
-The application uses [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), an early toolchain. Signing, sealing and hashing use libsodium, passkey signature verification uses HACL* P-256, and HTTPS uses system libcurl. The [build guard](../tests/guard/main.blood) restricts native code, system access in the decision layer and direct use of Blood's cryptography or TLS. Test-only settings belong to `pkg/trial` and are excluded from the installed program.
+The application uses [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), an early toolchain. Signing, sealing and hashing use libsodium, passkey signature verification uses HACL* P-256, and HTTPS uses system libcurl. The [build guard](../tests/guard/main.blood) restricts native code, system access in the decision layer and direct use of Blood's cryptography or TLS. Test-only settings belong to `pkg/trial` and are excluded from the installed program.
 
 [Build and test](build.md) · [Operate or repair](maintenance.md) · [Roadmap](roadmap.md)

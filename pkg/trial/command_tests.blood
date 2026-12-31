@@ -64,7 +64,10 @@ priv fn ask(listener: std.os.Fd, cmd: std.sys.Command, input: str, bytes: [u8]) 
     needs { std.sys.Host } fails { std.sys.IoError, std.Malformed }
 {
     let child = launch(cmd, input)?
-    let question = answer(listener, bytes) catch { e => { child.abort(); fail e } }
+    let question = answer(listener, bytes) catch { e => {
+        child.abort()
+        fail e
+    } }
     (child.close()?, question)
 }
 
@@ -145,7 +148,8 @@ test "phone setup keeps asking with the code until it is used or expires" {
         setup(dir)?
         let listener = std.sys.Unix.listen("$dir/state/run/request.sock", 4)?
         defer std.sys.Net.close_quiet(move listener)
-        for (last, code, out, err) in [(r#"{"status":"enrolled","phones":"2"}"#, 0u8, "enrolled\n", "and with it 2 can."), (r#"{"status":"expired"}"#, 1, "", "No phone used the code in time.")] {
+        let cases: Vec<(str, u8, str, str)> = [(r#"{"status":"enrolled","phones":"2"}"#, 0, "enrolled\n", "and with it 2 can."), (r#"{"status":"expired"}"#, 1, "", "No phone used the code in time.")]
+        for (last, code, out, err) in cases {
             let child = launch(client(dir, ["enroll"])?, "")?
             let asked = try {
                 let first = r#"{"status":"open","address":"https://a.example/enroll","setup":"AAAA-BBBB"}"#
@@ -153,11 +157,14 @@ test "phone setup keeps asking with the code until it is used or expires" {
                 let all: Vec<str> = []
                 for reply in [first, open.clone(), open, last.clone()] { all.push(answer(listener, "$reply\n")?) }
                 all
-            } catch { e => { child.abort(); fail e } }
+            } catch { e => {
+                child.abort()
+                fail e
+            } }
             let r = child.close()?
             let again = r#"{"action":"enroll","code":"AAAA-BBBB"}"#
             assert asked == [r#"{"action":"enroll"}"#, again.clone(), again.clone(), again]
-            assert r.status == (std.sys.Exit.Code { code }) && r.stdout == out
+            assert r.status == (.Code { code }) && r.stdout == out
             assert r.stderr.contains(err) && r.stderr.contains("https://a.example/enroll\n    AAAA-BBBB\n")
         }
     }
@@ -217,7 +224,7 @@ priv fn blocked_pipe(signal: i32, script: str, code: u8)
         assert !waiting(listener, 20)?
     }
     assert !waiting(listener, 200)?
-    assert p.try_wait()? == .Some(std.sys.Exit.Code { code })
+    assert p.try_wait()? == .Some(.Code { code })
     assert (try std.sys.Process.kill(child, 0)) is .Err(_)
 }
 

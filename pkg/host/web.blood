@@ -19,7 +19,7 @@ priv const WAITING: u32 = 12
 priv const POST_MOST: u64 = 65536
 
 /// Runs on the server's own thread, so nothing here may wait for long.
-pub layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange needs { Desk, Bell, Keys, Lines, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, native.Raw, sodium.Raw, p256.Raw } {
+priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange needs { Desk, Bell, Keys, Lines, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, native.Raw, sodium.Raw, p256.Raw } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/", ROOT, .Discard)?
         b.add_with_plan(.Get, "/a/{id}", REQUEST, .Discard)?
@@ -48,7 +48,7 @@ pub layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange nee
         // Said before the rest is read, so that nobody can take up connections with answers to nothing. Only the page itself
         // may answer, and a browser always says where a POST comes from.
         if meta.route_id == DECIDE || meta.route_id == REGISTER {
-            if req.header("origin") != Option<str>.Some(site.text()) { return .Reply(refused(400, "bad")) }
+            if req.header("origin") != .Some(site.text()) { return .Reply(refused(400, "bad")) }
             let id = req.param(0) ?? ""
             if meta.route_id == DECIDE && Desk.open(id) is .None { return .Reply(refused(404, Desk.ended(id))) }
             if meta.route_id == REGISTER && Desk.setup(id) is .None { return .Reply(refused(404, "gone")) }
@@ -83,6 +83,7 @@ pub layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange nee
             }
             DECIDE | REGISTER => {
                 let .Ok(from) = try core.Ask.read(req.body_bytes()) else { return .Reply(refused(400, "bad")) }
+                defer from.wipe()
                 if meta.route_id == DECIDE { decide(site, s, id, from) } else { register(site, name, s, id, from) }
             }
             _ => refused(404, "none")
@@ -143,17 +144,12 @@ priv fn may_look(s: core.Settings, cookies: str) -> bool needs { std.sys.Fs, sod
 
 /// What is waiting, for whichever phone may look. The titles are what a notification says.
 priv fn waiting(s: core.Settings, name: str, cookies: str) -> http.Response needs { Desk, std.sys.Fs, sodium.Raw, p256.Raw } {
-    match (try may_look(s, cookies)) {
-        .Ok(true) => {
-            // From their file, so a restart doesn't hide a phone that somebody else added.
-            let .Ok(phones) = try read_passkeys(s.state) else { return refused(500, "unavailable") }
-            let news = [core.News { title: "A phone was added that can approve. If you don't know it, run this on $name: sudo bloodpact enroll --replace", at: p.added } for p in phones]
-            for n in Desk.news() { news.push(n.clone()) }
-            http.Response.json(200, Rows { host: name.clone(), waiting: [Row { id: c.id.clone(), title: c.notice().title } for c in Desk.waiting()], news })
-        }
-        .Ok(false) => refused(403, "not_yet")
-        .Err(_) => refused(500, "unavailable")
-    }
+    if !(may_look(s, cookies) ?? { return refused(500, "unavailable") }) { return refused(403, "not_yet") }
+    // From their file, so a restart doesn't hide a phone that somebody else added.
+    let phones = read_passkeys(s.state) ?? { return refused(500, "unavailable") }
+    let news = [core.News { title: "A phone was added that can approve. If you don't know it, run this on $name: sudo bloodpact enroll --replace", at: p.added } for p in phones]
+    for n in Desk.news() { news.push(n.clone()) }
+    http.Response.json(200, Rows { host: name.clone(), waiting: [Row { id: c.id.clone(), title: c.notice().title } for c in Desk.waiting()], news })
 }
 
 /// The owner's answer. "No" needs no Face ID.
@@ -167,9 +163,8 @@ priv fn decide(site: core.Origin, s: core.Settings, id: str, from: core.Ask) -> 
 /// A new passkey, while phone setup is open.
 priv fn register(site: core.Origin, name: str, s: core.Settings, id: str, from: core.Ask) -> http.Response needs { Desk, Bell, std.sys.Fs, std.sys.Clock, std.sys.Stdio, sodium.Raw, p256.Raw } {
     let .Some(new) = Desk.setup(id) else { return refused(404, "gone") }
-    let k: core.Passkey = match (try core.registered(new.challenge, from, site, wall())) {
-        .Ok(k) => k
-        .Err(f) => return if f is .WrongSite { refused(409, "manager") } else { refused(403, "not_verified") }
+    let k = core.registered(new.challenge, from, site, wall()) catch {
+        f => return if f is .WrongSite { refused(409, "manager") } else { refused(403, "not_verified") }
     }
     // A damaged file stops here, unless root said that the new phone is to replace whatever is there.
     let .Ok(all) = try { if new.alone { [] } else { read_passkeys(s.state)? } } else { return refused(500, "unavailable") }

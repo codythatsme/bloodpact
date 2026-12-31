@@ -24,7 +24,7 @@ priv fn bytes(s: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_ve
 
 priv fn flip(b: [u8], i: u64) -> Vec<u8> {
     let changed = b.to_vec()
-    changed[i] = changed[i] ^ (1u8 << (i % 8).to_u8())
+    changed[i] = changed[i] ^ (1 << (i % 8).to_u8())
     changed
 }
 
@@ -48,10 +48,9 @@ test "the peer opens the sealed boxes from noble" {
 }
 
 priv fn reads(message: [u8], host: core.wire.HostKeys) -> bool needs { sodium.Raw } {
-    match move (try core.wire.read(message, host)) {
-        .Ok(q) => { core.wire.Question.close(move q); true }
-        .Err(_) => false
-    }
+    let q = core.wire.read(message, host) catch { sodium.Refused.Forged => return false }
+    core.wire.Question.close(move q)
+    true
 }
 
 priv fn received(message: [u8], w: core.wire.Waiting, host: core.wire.HostCard) -> Option<str> needs { sodium.Raw } {
@@ -131,9 +130,9 @@ test "the two implementations exchange host files, questions and answers in both
         let other = core.wire.HostKeys.from_file(bytes(initial[3])?, wrapping)?
         defer core.wire.HostKeys.close(move other)
         assert initial[2] == hex(other.card().bytes())
-        match move (try core.wire.HostKeys.from_file(bytes(initial[4])?, wrapping)) {
-            .Ok(keys) => { core.wire.HostKeys.close(move keys); assert false }
-            .Err(_) => ()
+        if move (try core.wire.HostKeys.from_file(bytes(initial[4])?, wrapping)) is .Ok(keys) {
+            core.wire.HostKeys.close(move keys)
+            assert false
         }
         for text in ["", "{}", std.text.repeat("x", 255), std.text.repeat("x", 256), std.text.repeat("x", 257), "{\"é\":\"🔑\"}", std.text.repeat("y", 262144)] {
             both_ways(mut p, host, me, text)?
@@ -220,10 +219,12 @@ test "a whole question must be known, in time and heard only once" {
         for c in late.start.chars() { assert (c >= 'A' && c <= 'F') || (c >= '0' && c <= '9') }
         let text = request.replace("\"x\"", "\"${late.start}\"")
         let question = posted(mut p, text, "known")?
-        for (later, status) in [(0u64, "heard list"), (1000, "repeated"), (119000, "repeated"), (121000, "late")] {
+        let delays: Vec<(u64, str)> = [(0, "heard list"), (1000, "repeated"), (119000, "repeated"), (121000, "late")]
+        for (later, status) in delays {
             assert say(mut p, mut board, host, question, later)?.status == status
         }
-        for (by, status) in [(200000u64, "heard list"), (321000, "late"), (0, "late")] {
+        let offsets: Vec<(u64, str)> = [(200000, "heard list"), (321000, "late"), (0, "late")]
+        for (by, status) in offsets {
             let q = posted(mut p, text.replace("$noon", "${noon + by}"), "known")?
             assert say(mut p, mut board, host, q, 200000)?.status == status
         }

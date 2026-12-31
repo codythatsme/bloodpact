@@ -168,7 +168,7 @@ priv fn Board.claim(mut b: Board, key: str, secret: str, now: u64) -> Machine ne
 /// `late`; for the rest the status is the answer. If it doesn't fail, `done` must follow once the question is answered.
 pub fn Board.hear(mut b: Board, key: str, id: Vec<u8>, d: Dated, now: u64) -> Sender needs { sodium.Raw } fails { Failure } {
     let known = b.machines.with_key(key)
-    let inviting = match b.invite { .Some(i) => now < i.ends, .None => false }
+    let inviting = b.invite is .Some(i) && now < i.ends
     if known is .None && !(inviting && d.ask.text("action") == "join") { fail .NotKnown }
     let time = b.time(now)
     if d.start != b.start || std.num.max(d.at, time) - std.num.min(d.at, time) > LATE { fail .Late }
@@ -249,7 +249,7 @@ pub fn Board.post(mut b: Board, c: Challenge, now: u64) fails { Failure } {
     if c.action.kind is .Create | .Give | .Use && (b.changing || c.generation != b.generation) { fail .Cancelled }
     let joins = c.action.kind is .Join
     // The owner may have ended the invite since the question came.
-    let invited = match b.invite { .Some(i) => i.key == c.machine.key, .None => false }
+    let invited = b.invite is .Some(i) && i.key == c.machine.key
     if joins && !invited { fail .NoInvite }
     let n = b.place(if joins { JOINING } else { c.machine.key.clone() })?
     if b.places[n].waiting is .Some(_) { fail .Busy }
@@ -259,7 +259,7 @@ pub fn Board.post(mut b: Board, c: Challenge, now: u64) fails { Failure } {
 
 /// Where the request with this id waits.
 priv fn Board.find(b: Board, id: str) -> Option<u64> {
-    b.places.find_index { p => match p.waiting { .Some(w) => w.challenge.id == id, .None => false } }
+    b.places.find_index { p => p.waiting is .Some(w) && w.challenge.id == id }
 }
 
 /// Takes a request away again, however it ended.

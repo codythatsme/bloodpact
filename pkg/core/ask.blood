@@ -20,14 +20,14 @@ priv fn parsed(from: [u8]) -> Ask fails { Failure, std.json.Bad } {
     errdefer Ask.wipe(mut a)
     let p = std.json.Pull.with_surrogates(from, .Reject)
     p.enter_object()?
-    loop {
-        let name = match p.next_field_key()? { .Some(raw) => std.json.key_str(raw)?, .None => break }
+    while p.next_field_key()? is .Some(raw) {
+        let name = std.json.key_str(raw)?
         // The same name twice could mean one thing to us and another to whoever wrote it.
-        if a.names.contains(name) || a.names.len() == NAMES_MOST { fail Failure.Invalid }
+        if a.names.contains(name) || a.names.len() == NAMES_MOST { fail .Invalid }
         a.values.push(p.read_str()?)
         a.names.push(move name)
     }
-    if !p.at_end() { fail Failure.Error }
+    if !p.at_end() { fail .Error }
     a
 }
 
@@ -58,7 +58,7 @@ pub fn Dated.read(from: [u8]) -> Dated fails { Failure } {
     try {
         let c = whole(from)?
         Dated { at: c.field("at")?.as_u64()?, start: c.field("start")?.as_str()?, ask: Ask.read(c.field("ask")?.raw()?)? }
-    } catch { _ => fail Failure.NotKnown }
+    } catch { _ => fail .NotKnown }
 }
 
 /// All of `from`, which must be one JSON value and nothing else.

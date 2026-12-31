@@ -54,7 +54,7 @@ priv layer LocalKeyring(state: str): provider.Vault needs { std.sys.Fs } {
     }
 }
 
-priv fn decide_for_test(h: Host, caller: std.os.BorrowedFd, answer: core.Answer) -> str needs { Work, std.tasks.Tasks } {
+priv fn decide_for_test(h: Context, caller: std.os.BorrowedFd, answer: core.Answer) -> str needs { Work, std.tasks.Tasks } {
     scope {
         let reply = fork { std.text.from_utf8_lossy(answer_line(h, caller, h.settings.root_uid, LOCAL_GIVE)) }
         let deadline = native.ticks() + 3 * core.SECOND
@@ -65,7 +65,7 @@ priv fn decide_for_test(h: Host, caller: std.os.BorrowedFd, answer: core.Answer)
     }
 }
 
-priv fn check_keyring(h: Host, caller: std.os.BorrowedFd) needs { Work, std.tasks.Tasks } fails { core.Failure, std.sys.IoError } {
+priv fn check_keyring(h: Context, caller: std.os.BorrowedFd) needs { Work, std.tasks.Tasks } fails { core.Failure, std.sys.IoError } {
     let s = h.settings
     let root = s.root_uid
     let paired = r#"{"action":"pair","method":"key-handle","credential":"handle://local/123"}"#
@@ -101,7 +101,7 @@ test "a read-only keyring pairs and releases only after approval through the pro
             let caller = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
             defer std.sys.Net.close_quiet(move caller)
             let config = core.Config.read(r#"{"uid":501,"name":"Lab","origin":"https://approve.example.org","port":7790,"pins":{}}"#)?
-            let h = Host { settings: s.clone(), config }
+            let h = Context { settings: s.clone(), config }
             let ears: Option<core.wire.HostKeys> = .None
             let mouth: Option<core.wire.HostKeys> = .None
             provide { Desk.Memory("Lab", core.Machines.new(), 0), Bell.Live, Roll.File(s.state), Keys.Held(move ears, move mouth), LocalKeyring(s.state) } {

@@ -2,9 +2,9 @@
 namespace app
 
 @derive(std.Json)
-priv struct UseRequest { action: str = "use", title: str, url: str, method: str, headers: str, body: str }
+priv struct UseArgs.Request { action: str = "use", title: str, url: str, method: str, headers: str, body: str }
 
-pub fn run_use(h: Here, u: UseArgs) -> u8 needs { Asking, std.sys.Fs, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
+priv fn run_use(h: Here, u: UseArgs) -> u8 needs { Asking, std.sys.Fs, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
     let body = u.data.clone() ?? ""
     if body.starts_with("@") {
         let file = body[1..].clone()
@@ -19,7 +19,7 @@ pub fn run_use(h: Here, u: UseArgs) -> u8 needs { Asking, std.sys.Fs, std.sys.St
     if output is .Some(file) { check_can_write(file)? }
     let method = std.text.upper(filled(u.method) ?? if body.is_empty() { "GET" } else { "POST" })
     std.sys.Stdio.eprintln(WAITING)
-    let answer = ask(h, std.json.encode(UseRequest { title: u.title.clone(), url: u.url.clone(), method, headers: std.json.encode(headers), body }))?
+    let answer = ask(h, std.json.encode(UseArgs.Request { title: u.title.clone(), url: u.url.clone(), method, headers: std.json.encode(headers), body }))?
     if answer.status != "sent" { return report(answer)? }
 
     let code = answer.code ?? { fail unavailable() }

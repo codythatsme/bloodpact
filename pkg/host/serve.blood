@@ -18,15 +18,19 @@ pub fn serve(s: core.Settings) -> u8 needs { System } {
         log("start - config.json ${f.status()}")
         return NO_START
     } }
-    if config.notify is .None { log("start - notifications disabled") }
-    if (try catalog()) is .Err(_) { log("start - invalid password provider catalog"); return NO_START }
-    let h = Host { settings: s.clone(), config }
+    let h = Context { settings: s.clone(), config }
+    defer h.config.wipe()
+    if h.config.notify is .None { log("start - notifications disabled") }
+    if (try catalog()) is .Err(_) {
+        log("start - invalid password provider catalog")
+        return NO_START
+    }
     let door = open_door(s.state) catch { std.sys.IoError { path, kind } => {
         log("start - $path $kind")
         return NO_START
     } }
     defer std.sys.Net.close_quiet(move door)
-    let (server, handle) = http.BoundServer.bind(web_settings(h.config.port)) catch { std.sys.IoError { kind, .. } => {
+    let (server, handle) = bind(h.config.port) catch { std.sys.IoError { kind, .. } => {
         log("start - port ${h.config.port} $kind")
         return STOPPED
     } }
@@ -53,7 +57,18 @@ pub fn service_user(s: core.Settings) -> Option<u32> needs { std.os.Libc, std.sy
 }
 
 priv fn is_service(s: core.Settings) -> bool needs { std.os.Libc, std.sys.Fs } {
-    if service_user(s) is .Some(uid) { std.os.current_euid() == Option<u32>.Some(uid) } else { false }
+    if service_user(s) is .Some(uid) { std.os.current_euid() == .Some(uid) } else { false }
+}
+
+/// During a rapid restart the old listener can outlive its process by a few milliseconds.
+priv fn bind(port: u16) -> (http.BoundServer, http.ServerHandle) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    http.BoundServer.bind(web_settings(port)) catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EADDRINUSE => {
+            std.sys.Clock.sleep(std.time.millis(50))
+            http.BoundServer.bind(web_settings(port))?
+        }
+        _ => ?
+    }
 }
 
 /// One request on each connection, and ten seconds to make it. At most half of the connections can be questions that are
@@ -76,7 +91,7 @@ priv fn open_door(state: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std
 }
 
 /// Both doors, until the web server ends.
-priv fn run(h: Host, door: std.os.Fd, move server: http.BoundServer) needs { System } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run(h: Context, door: std.os.Fd, move server: http.BoundServer) needs { System } fails { std.sys.IoError, http.RouteConflict } {
     let s = h.settings.clone()
     let (ears, mouth, machines) = open_machines(s)
     provide {
@@ -99,13 +114,10 @@ priv fn run(h: Host, door: std.os.Fd, move server: http.BoundServer) needs { Sys
 /// The host's keys, twice, and the machines that know them. If either file is damaged, there are no keys, and no
 /// machine is answered. The host's own agents don't need any of it.
 priv fn open_machines(s: core.Settings) -> (Option<core.wire.HostKeys>, Option<core.wire.HostKeys>, core.Machines) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
-    let all: core.Machines = match (try read_machines(s.state)) {
-        .Ok(all) => all
-        .Err(f) => {
-            log("start - machines.json ${f.status()}, so no other machine is answered")
-            return (.None, .None, core.Machines.new())
-        }
-    }
+    let all = read_machines(s.state) catch { f => {
+        log("start - machines.json ${f.status()}, so no other machine is answered")
+        return (.None, .None, core.Machines.new())
+    } }
     try {
         if !has_host_keys(s.state)? {
             let made = new_host_keys(s)?
@@ -118,13 +130,10 @@ priv fn open_machines(s: core.Settings) -> (Option<core.wire.HostKeys>, Option<c
             log("start - made new host keys")
         }
         let ears = read_host_keys(s)?
-        let mouth = match move (try read_host_keys(s)) {
-            .Ok(k) => move k
-            .Err(f) => {
-                core.wire.HostKeys.close(move ears)
-                fail f
-            }
-        }
+        let mouth = read_host_keys(s) catch { f => {
+            core.wire.HostKeys.close(move ears)
+            fail f
+        } }
         (.Some(move ears), .Some(move mouth), all)
     } catch { f => {
         log("start - host.sealed ${f.status()}, so no other machine is answered")
@@ -144,21 +153,21 @@ priv fn check_files(s: core.Settings) -> u8 needs { System, provider.Vault } {
     }
     sodium.start()
     let bad: Vec<str> = []
-    if (try read_config(s)) is .Err(f) { bad.push(if f is .BadNotify { "notify in config.json" } else { "config.json" }) }
-    match move (try read_key(s)) {
-        .Err(_) => bad.push("wrapping.key")
-        .Ok(key) => {
-            sodium.Secret.close(move key)
-            // Not there before a vault is paired, which is fine.
-            if (try is_paired(s)) != Result<bool, core.Failure>.Ok(false) {
-                match move (try read_account(s)) { .Ok(a) => core.Account.close(move a), .Err(_) => bad.push("account.sealed") }
-            }
+    try {
+        let config = read_config(s)?
+        config.wipe()
+    } catch { f => bad.push(if f is .BadNotify { "notify in config.json" } else { "config.json" }) }
+    if move (try read_key(s)) is .Ok(key) {
+        sodium.Secret.close(move key)
+        // Not there before a vault is paired, which is fine.
+        if (try is_paired(s)) != .Ok(false) {
+            if move (try read_account(s)) is .Ok(a) { core.Account.close(move a) } else { bad.push("account.sealed") }
         }
-    }
+    } else { bad.push("wrapping.key") }
     if (try read_passkeys(s.state)) is .Err(_) { bad.push("passkeys.json") }
     // Not there either if somebody deleted a damaged one. The service makes new ones when it starts.
-    if (try has_host_keys(s.state)) != Result<bool, core.Failure>.Ok(false) {
-        match move (try read_host_keys(s)) { .Ok(k) => core.wire.HostKeys.close(move k), .Err(_) => bad.push("host.sealed") }
+    if (try has_host_keys(s.state)) != .Ok(false) {
+        if move (try read_host_keys(s)) is .Ok(k) { core.wire.HostKeys.close(move k) } else { bad.push("host.sealed") }
     }
     if (try read_machines(s.state)) is .Err(_) { bad.push("machines.json") }
     let said = if bad.is_empty() { "ok" } else { "failed: ${std.text.join(bad, ", ")}" }

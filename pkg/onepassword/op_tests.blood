@@ -6,10 +6,8 @@ priv fn temporary_root() -> str { if std.os.target() is .MacOs { "/private/tmp" 
 priv const QUICK: u64 = 5 * core.SECOND
 
 priv fn sh(script: str, input: str, most: u64, limit: u64) -> str needs { std.sys.Process, native.Raw } {
-    match (try run_program("/bin/sh", ["-c", script.clone()], ["PATH=/usr/bin:/bin"], "/", std.bytes.of_str(input), limit, most)) {
-        .Ok(b) => std.text.from_utf8_lossy(b)
-        .Err(f) => "!${f.status()}"
-    }
+    let b = run_program("/bin/sh", ["-c", script.clone()], ["PATH=/usr/bin:/bin"], "/", input, limit, most) catch { f => return "!${f.status()}" }
+    std.text.from_utf8_lossy(b)
 }
 
 test "the 1Password program gets our arguments and exactly our environment" {

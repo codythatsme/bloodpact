@@ -7,32 +7,33 @@ pub struct Origin { pub secure: bool, pub host: str, pub port: u64 }
 /// The origin of an address such as `https://example.com/login`, or of just `example.com`. None for anything unusual:
 /// a user name, a host that isn't plain letters, digits, dots and dashes, or a scheme that isn't the web's.
 pub fn Origin.read(address: str) -> Option<Origin> {
-    let whole = if address.contains("://") { address.clone() } else { "https://$address" }
-    let low = std.text.ascii_lower_str(whole)
-    let secure = low.starts_with("https://")
-    if !secure && !low.starts_with("http://") { return .None }
-    let from: u64 = if secure { 8 } else { 7 }
-    let to = low.len()
-    for i in from..low.len() { if has_byte("/?#", low.byte(i)) { to = i; break } }
-    let place = std.bytes.of_str(low)[from..to].to_vec()
-    let colon = std.bytes.find_byte(place, 0, place.len(), ':')
-    let host = place.view_of()[..colon]
-    let n = host.len()
-    if n == 0 || n > 253 || !is_low(host, ".-") || !is_low_alnum(host[0]) || !is_low_alnum(host[n - 1]) { return .None }
-    let port: u64 = if secure { 443 } else { 80 }
-    if colon + 1 < place.len() {
-        let digits = std.text.from_utf8_lossy(place.view_of()[colon + 1..])
-        if digits.len() > 5 || !is_digits(digits) { return .None }
-        port = std.num.parse_u64(digits) ?? 0
-        if port == 0 || port > 65535 { return .None }
-    }
-    .Some(Origin { secure, host: std.text.from_utf8_lossy(host), port })
+    if !address.contains("://") { return read_origin("https://$address") }
+    read_origin(address)
 }
 
-priv fn is_digits(s: [u8]) -> bool {
-    for c in s { if !std.text.is_ascii_digit(c) { return false } }
-    !s.is_empty()
+priv fn read_origin(address: str) -> Option<Origin> {
+    let colon = std.bytes.find_byte(address, 0, address.len(), ':')
+    let scheme = address[..colon]
+    let secure = std.text.eq_ignore_ascii_case(scheme, "https")
+    if (!secure && !std.text.eq_ignore_ascii_case(scheme, "http")) || !std.text.matches_at(address, colon, "://") { return .None }
+    let start = colon + 3
+    // Stored login paths may contain spaces. Only the scheme and authority determine the origin.
+    let end = for i in start..address.len() {
+        if has_byte("/?#", address.byte(i)) { break i }
+    } else { address.len() }
+    let authority = address[start..end]
+    if authority.contains("@") { return .None }
+    let url = std.url.parse_view(address[..end]) ?? { return .None }
+    let host = std.text.ascii_lower_str(url.host.to_owned())
+    let n = host.len()
+    if n == 0 || n > 253 || !is_low(host, ".-") || !is_low_alnum(host.byte(0)) || !is_low_alnum(host.byte(n - 1)) { return .None }
+    // At most a colon and five digits, including leading zeroes.
+    if authority.len() > n + 6 || url.port is .Some(0) { return .None }
+    let port: u64 = if url.port is .Some(p) { p.to_u64() } else if secure { 443 } else { 80 }
+    .Some(Origin { secure, host, port })
 }
+
+priv fn is_digits(s: [u8]) -> bool { !s.is_empty() && s.all { c => std.text.is_ascii_digit(c) } }
 
 /// `https://example.com`, with the port only when it isn't the usual one.
 pub fn Origin.text(o: Origin) -> str { "${if o.secure { "https" } else { "http" }}://${o.site()}" }

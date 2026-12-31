@@ -4,9 +4,9 @@ namespace app
 @derive(std.Json)
 priv struct UsernameRequest { action: str = "username", title: str }
 @derive(std.Json)
-priv struct GiveRequest { action: str = "give", title: str, fields: str, purpose: str }
+priv struct GiveArgs.Request { action: str = "give", title: str, fields: str, purpose: str }
 
-pub const WAITING: str = "Waiting for approval on the owner's phone (3 minutes)…"
+priv const WAITING: str = "Waiting for approval on the owner's phone (3 minutes)…"
 
 /// How many seconds a value stays on the clipboard.
 priv const CLIPBOARD_FOR: u64 = 60
@@ -44,7 +44,7 @@ priv fn place(h: Here, give: GiveArgs) -> Place needs { std.sys.Env, std.sys.Fs,
     if names.is_empty() { .Stdin { command } } else { .Env { command, names } }
 }
 
-/// Blood 0.0.22 hands our environment on as text, so a variable that isn't text reaches the command changed.
+/// We pass the child environment as text, so a variable that isn't text reaches the command changed.
 priv fn warn_of_changed_variables() needs { std.sys.Env, std.sys.Stdio } {
     for v in std.sys.Env.vars_bytes() {
         if (try v.key.to_str()) is .Ok(_) && (try v.value.to_str()) is .Ok(_) { continue }
@@ -59,7 +59,7 @@ priv fn is_name(text: str) -> bool {
     std.bytes.of_str(text).all({ b => std.text.is_ascii_alnum(b) || b == '_' })
 }
 
-pub fn run_give(h: Here, give: GiveArgs) -> u8 needs { Asking, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
+priv fn run_give(h: Here, give: GiveArgs) -> u8 needs { Asking, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Usage, Refused, std.sys.IoError } {
     let to = place(h, give)?
     let fields: Vec<str> = []
     let shown = "clipboard"
@@ -74,43 +74,64 @@ pub fn run_give(h: Here, give: GiveArgs) -> u8 needs { Asking, std.sys.Env, std.
     if fields.is_empty() { fields.push(filled(give.field) ?? "password") }
     if !(to is .Clipboard(_)) { warn_of_changed_variables() }
 
-    let answer = Answer { status: "missing_field" }
     if fields == ["username"] {
         // A username needs no approval. A custom field that is only labelled "username" still does.
-        answer = ask(h, std.json.encode(UsernameRequest { title: give.title.clone() }))?
+        let answer = ask(h, std.json.encode(UsernameRequest { title: give.title.clone() }))?
         if answer.status == "username" {
-            answer.status = "given"
-            answer.values.insert("username", answer.username.clone() ?? { fail unavailable() })
+            let .Some(name) = answer.username else { fail unavailable() }
+            let values = core.Secrets.new()
+            values.set("username", name)
+            return hand_over(move to, fields, move values)?
         }
+        if answer.status != "missing_field" { return report(answer)? }
     }
-    if answer.status == "missing_field" {
-        std.sys.Stdio.eprintln(WAITING)
-        answer = ask(h, std.json.encode(GiveRequest {
-            title: give.title.clone(), fields: std.text.join(fields, "\n"), purpose: one_line("${give.purpose} ($shown)")
-        }))?
-    }
+    std.sys.Stdio.eprintln(WAITING)
+    let text = ask_for_text(h, std.json.encode(GiveArgs.Request {
+        title: give.title.clone(), fields: std.text.join(fields, "\n"), purpose: one_line("${give.purpose} ($shown)")
+    }))?
+    defer text.zeroize()
+    let answer = std.json.decode_bytes<Answer>(text) catch { _ => fail unavailable() }
     if answer.status != "given" { return report(answer)? }
-
-    let hidden: Vec<Vec<u8>> = []
-    for name in answer.values.keys_view() {
-        if name != "username" { hidden.append_move(forms(value(answer, name)?)) }
-    }
-    match to {
-        .Clipboard(clipboard) => {
-            to_clipboard(clipboard, std.bytes.of_str(value(answer, fields[0])?), CLIPBOARD_FOR)?
-            0
-        },
-        .Stdin { command } => deliver(command, .Stdin { secret: std.bytes.of_str(value(answer, fields[0])?) }, hidden)?,
-        .Env { command, names } => {
-            let values: Vec<(str, str)> = []
-            for n in names { values.push((n.0.clone(), value(answer, n.1)?)) }
-            deliver(command, .Env { values }, hidden)?
-        },
-    }
+    let values = core.Secrets.given(text, fields) catch { _ => fail unavailable() }
+    text.zeroize()
+    hand_over(move to, fields, move values)?
 }
 
-priv fn value(answer: Answer, field: str) -> str fails { Refused } {
-    answer.values.lookup(field) ?? { fail unavailable() }
+priv fn hand_over(move to: Place, fields: Vec<str>, move values: core.Secrets) -> u8
+    needs { std.sys.Process, std.sys.Signals, std.sys.Poll, std.sys.Stdio, std.sys.Env } fails { Refused, std.sys.IoError }
+{
+    let hidden: Vec<Vec<u8>> = []
+    defer wipe_patterns(mut hidden)
+    // Release the decoded reply before starting a command that may run indefinitely.
+    let (command, give) = {
+        defer core.Secrets.close(move values)
+        let .Some(first) = fields.get_view(0) else { fail unavailable() }
+        let .Some(value) = values.get(first) else { fail unavailable() }
+        if !(to is .Clipboard(_)) {
+            for field in fields {
+                if field == "username" { continue }
+                let .Some(secret) = values.get(field) else { fail unavailable() }
+                core.add_echoes(mut hidden, secret, .Command)
+            }
+        }
+        match move to {
+            .Clipboard(clipboard) => {
+                to_clipboard(clipboard, value, CLIPBOARD_FOR)?
+                return 0
+            }
+            .Stdin { command } => (command, Handover.Stdin { secret: std.bytes.of_str(value) })
+            .Env { command, names } => {
+                let entries = inherited_env(names)
+                errdefer wipe_env(mut entries)
+                for (name, field) in names {
+                    let .Some(secret) = values.get(field) else { fail unavailable() }
+                    entries.push("$name=$secret")
+                }
+                (command, Handover.Env { entries: std.mem.take(mut entries) })
+            }
+        }
+    }
+    deliver(command, move give, hidden)?
 }
 
 priv const LONGEST_PURPOSE: u64 = 300
@@ -121,8 +142,15 @@ priv fn one_line(text: str) -> str {
     let n: u64 = 0
     let gap = false
     for c in text.chars() {
-        if std.text.is_whitespace(c) { gap = n > 0; continue }
-        if gap { out.push(" "); n += 1; gap = false }
+        if std.text.is_whitespace(c) {
+            gap = n > 0
+            continue
+        }
+        if gap {
+            out.push(" ")
+            n += 1
+            gap = false
+        }
         out.push_char(c)
         n += 1
     }

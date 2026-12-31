@@ -37,7 +37,7 @@ enum {
     ACCEPT_ENCODING = P + 102, NOPROXY = P + 177, PROTOCOLS_STR = P + 318,
     DEBUGFUNCTION = F + 94, DEBUGDATA = P + 95, VERBOSE = L + 41, HEADER_OUT = 2,
     WRITEDATA = P + 1, HEADERDATA = P + 29, XFERINFODATA = P + 57, PREREQDATA = P + 313,
-    WRITEFUNCTION = F + 11, HEADERFUNCTION = F + 79, XFERINFOFUNCTION = F + 219, PREREQFUNCTION = F + 312, SOCKOPTFUNCTION = F + 148,
+    WRITEFUNCTION = F + 11, HEADERFUNCTION = F + 79, XFERINFOFUNCTION = F + 219, PREREQFUNCTION = F + 312, SOCKOPTFUNCTION = F + 148, SOCKOPTDATA = P + 149,
     SSLVERSION = L + 32, NOPROGRESS = L + 43, POST = L + 47, FOLLOWLOCATION = L + 52, SSL_VERIFYPEER = L + 64, FORBID_REUSE = L + 75,
     SSL_VERIFYHOST = L + 81, HTTP_VERSION = L + 84, NOSIGNAL = L + 99, TIMEOUT_MS = L + 155,
     CONNECTTIMEOUT_MS = L + 156, CERTINFO = L + 172, PROTOCOLS = L + 181, TCP_KEEPALIVE = L + 213, PATH_AS_IS = L + 234,
@@ -116,7 +116,7 @@ typedef struct {
     CURL *curl;
     pthread_t thread;
     int done;          /* closed when the thread is finished */
-    atomic_int stop;
+    atomic_int stop, owners;
     /* What to send, and the limits. */
     char *url, *method;
     struct curl_slist *lines;
@@ -225,7 +225,9 @@ static int system_trusts(Http *h, const struct curl_certinfo *info) { (void)h; (
 /* Runs once the TLS handshake is done and before any of the request is sent. */
 static int before_send(void *p, char *ip, char *local, int port, int local_port) {
     (void)ip; (void)local; (void)port; (void)local_port;
-    Http *h = p; struct curl_certinfo *info = NULL;
+    Http *h = p;
+    if (h->stop) return 1;
+    struct curl_certinfo *info = NULL;
     if (C.getinfo(h->curl, INFO_CERTINFO, &info) == 0 && info && info->num_of_certs > 0
         && (h->pinned ? is_pinned(h, info) : system_trusts(h, info))) return 0;
     if (!h->refused[0]) snprintf(h->refused, sizeof h->refused, "the site's certificate can't be read");
@@ -234,7 +236,13 @@ static int before_send(void *p, char *ip, char *local, int port, int local_port)
 }
 
 /* A program started while a request runs must not inherit its connection. */
-static int on_socket(void *p, int fd, int purpose) { (void)p; (void)purpose; fcntl(fd, F_SETFD, FD_CLOEXEC); return 0; }
+static int on_socket(void *p, int fd, int purpose) {
+    (void)purpose;
+    /* A resolver can return after the caller has stopped waiting. */
+    if (((Http *)p)->stop) return 1;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return 0;
+}
 
 static char *text(const uint8_t *d, size_t n) {
     if (n && memchr(d, 0, n)) return NULL;
@@ -262,9 +270,11 @@ uint64_t bp_http_new(const uint8_t *method, size_t mn, const uint8_t *url, size_
     if (bp_http_state(pn != 0) != OK || (pn != 0 && pn != 32)) return 0;
     Http *h = calloc(1, sizeof *h);
     if (!h) return 0;
+    atomic_init(&h->owners, 1);
+    atomic_init(&h->stop, 0);
     h->method = text(method, mn); h->url = text(url, un); h->most = most; h->idle_ms = idle_ms;
     if (pn) { h->pinned = 1; memcpy(h->pin, pin, 32); }
-    if (!h->method || !h->url || !(h->curl = C.init())) { free(h->method); free(h->url); free(h); return 0; }
+    if (!h->method || !h->url || !(h->curl = C.init())) { free(h->method); if (h->url) wipe(h->url, un); free(h->url); free(h); return 0; }
     return (uint64_t)(uintptr_t)h;
 }
 
@@ -296,7 +306,7 @@ static int run(Http *h) {
     SET(DEBUGFUNCTION, on_trace); SET(DEBUGDATA, h);
     if (!bad) SET(VERBOSE, 1L);
     SET(HEADERFUNCTION, on_head); SET(HEADERDATA, h); SET(WRITEFUNCTION, on_body); SET(WRITEDATA, h);
-    SET(XFERINFOFUNCTION, on_tick); SET(XFERINFODATA, h); SET(NOPROGRESS, 0L); SET(SOCKOPTFUNCTION, on_socket);
+    SET(XFERINFOFUNCTION, on_tick); SET(XFERINFODATA, h); SET(NOPROGRESS, 0L); SET(SOCKOPTFUNCTION, on_socket); SET(SOCKOPTDATA, h);
     SET(CONNECTTIMEOUT_MS, (long)h->connect_ms); SET(TIMEOUT_MS, (long)h->total_ms); SET(MAXFILESIZE_LARGE, (int64_t)h->most);
     if (bad) { snprintf(h->error, sizeof h->error, "libcurl refused an option"); return INVALID; }
     h->last_ms = now_ms();
@@ -316,9 +326,17 @@ static int run(Http *h) {
     }
 }
 
-static void *work(void *p) { Http *h = p; h->result = run(h); close(h->done); return NULL; }
+void bp_http_free(uint64_t id);
+
+static void *work(void *p) {
+    Http *h = p;
+    h->result = run(h);
+    close(h->done);
+    bp_http_free((uint64_t)(uintptr_t)h);
+    return NULL;
+}
 /* Runs the request on a thread of its own, so it holds none of the caller's task slots. Answers a
- * descriptor that reads end-of-file once it's done, or -1. Always follow it with bp_http_finish. */
+ * descriptor that reads end-of-file once it's done, or -1. Follow success with finish or abandon. */
 int32_t bp_http_start(uint64_t id, const uint8_t *body, size_t n, uint64_t connect_ms, uint64_t total_ms) {
     Http *h = (Http *)(uintptr_t)id; int ends[2]; sigset_t all, old;
     h->connect_ms = connect_ms; h->total_ms = total_ms;
@@ -327,13 +345,21 @@ int32_t bp_http_start(uint64_t id, const uint8_t *body, size_t n, uint64_t conne
     h->done = ends[1];
     /* Signals go to the program's own threads. */
     sigfillset(&all); pthread_sigmask(SIG_SETMASK, &all, &old);
+    atomic_fetch_add(&h->owners, 1);
     int bad = pthread_create(&h->thread, NULL, work, h);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
-    if (bad) { close(ends[0]); close(ends[1]); return -1; }
+    if (bad) { bp_http_free(id); close(ends[0]); close(ends[1]); return -1; }
     return ends[0];
 }
 
-/* Ends a running request within about a second. */
+/* Only join after EOF. A synchronous resolver can block even curl's progress callback.
+ * The worker owns a separate reference and uses no borrowed Blood storage. */
+void bp_http_abandon(uint64_t id, int32_t fd) {
+    Http *h = (Http *)(uintptr_t)id;
+    h->stop = 1;
+    close(fd);
+    pthread_detach(h->thread);
+}
 void bp_http_stop(uint64_t id) { ((Http *)(uintptr_t)id)->stop = 1; }
 int32_t bp_http_finish(uint64_t id, int32_t fd) { Http *h = (Http *)(uintptr_t)id; pthread_join(h->thread, NULL); close(fd); return h->result; }
 int32_t bp_http_curl_code(uint64_t id) { return ((Http *)(uintptr_t)id)->code; }
@@ -351,6 +377,9 @@ size_t bp_http_size(uint64_t id, uint32_t which) { return pick(id, which).len; }
 size_t bp_http_read(uint64_t id, uint32_t which, uint8_t *out, size_t n) { Buf b = pick(id, which); if (n > b.len) n = b.len; if (n) memcpy(out, b.at, n); return n; }
 void bp_http_free(uint64_t id) {
     Http *h = (Http *)(uintptr_t)id;
+    if (atomic_fetch_sub(&h->owners, 1) != 1) return;
     for (struct curl_slist *s = h->lines; s; s = s->next) { size_t n = strlen(s->data); wipe(s->data, n); }
-    C.cleanup(h->curl); C.free_all(h->lines); drop(&h->head); drop(&h->body); drop(&h->send); free(h->method); free(h->url); free(h);
+    C.cleanup(h->curl); C.free_all(h->lines); drop(&h->head); drop(&h->body); drop(&h->send);
+    wipe(h->url, strlen(h->url)); free(h->url); free(h->method);
+    wipe(h, sizeof *h); free(h);
 }

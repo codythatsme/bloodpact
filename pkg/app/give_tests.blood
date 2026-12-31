@@ -20,7 +20,10 @@ priv fn wrong(words: str) -> str needs { std.sys.Host } fails { cli.Usage } {
     let .Give(give) = cli.parse<Command>(std.text.split_whitespace("give --title T --for x $words"))? else { return "not give" }
     let board = core.Pasteboard.Private { name: "org.local.bloodpact.test.give" }
     let s = core.Settings { root: "", state: "", service_uid: 1, root_uid: 1, helper: "", lifetime_ms: 1, gap_ms: 1, pasteboard: board }
-    try { let _ = place(Here { settings: s, platform: paths(false).1, home: "", spot: .Host }, give)?; "nothing" } catch {
+    try {
+        let _ = place(Here { settings: s, platform: paths(false).1, home: "", spot: .Host }, give)?
+        "nothing"
+    } catch {
         Usage { message } => message
         Refused { message } => message
     }
@@ -40,5 +43,19 @@ test "what's wrong with the words after give, or with this computer, is found fi
         for missing in ["no-such-program", "/etc/hosts", "/etc"] {
             assert wrong("-- $missing")? == "There's no program called \"$missing\", so nothing was asked for."
         }
+    }
+}
+
+test "empty commands and failed spawns cannot deliver values" {
+    provide { std.sys.Host } {
+        assert (try deliver([], .Stdin { secret: b"synthetic".to_vec() }, [])) is .Err(std.sys.IoError { kind: .Invalid, .. })
+        assert (try deliver(["/no/such/bloodpact-test-program"], .Env { entries: ["TOKEN=synthetic"] }, [])) is .Err(_)
+    }
+}
+
+test "a child that closes its input keeps its own exit status" {
+    provide { std.sys.Host } {
+        let bytes: Vec<u8> = Vec.filled(4 * 1024 * 1024, 'x')
+        assert deliver(["/bin/sh", "-c", "exec 0<&-; exit 17"], .Stdin { secret: move bytes }, [])? == 17
     }
 }

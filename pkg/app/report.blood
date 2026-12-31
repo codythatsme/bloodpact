@@ -2,10 +2,10 @@
 namespace app
 
 /// Words on the command line that don't make sense together, found after the parser let them through.
-pub struct Usage { message: str }
+priv struct Usage { priv message: str }
 
 /// Why nothing more can be done, in words for whoever ran the command.
-pub struct Refused { message: str }
+priv struct Refused { priv message: str }
 
 priv fn advice(status: str) -> str {
     match status {
@@ -55,7 +55,7 @@ priv fn report_test(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sy
     report(answer)?
 }
 
-pub fn report(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn report(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let good = answer.status is "approved" | "created" | "paired" | "ready" | "revoked" | "sent"
     if good { std.sys.Stdio.write_out("${answer.status}\n")? } else { std.sys.Stdio.eprintln(answer.status) }
     let words = advice(answer.status)
@@ -66,9 +66,9 @@ pub fn report(answer: Answer) -> u8 needs { std.sys.Stdio } fails { std.sys.IoEr
 }
 
 /// Lists the vault's titles. They are data from the vault, so each stays on one line, in quotes.
-pub fn show(answer: Answer, words: Vec<str>) -> u8 needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn show(answer: Answer, words: Vec<str>) -> u8 needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let items = answer.items.clone() ?? { fail unavailable() }
-    items.sort_by({ (a: Item, b: Item) -> Ordering => fold(a.title).cmp(fold(b.title)) })
+    items.sort_by({ (a: ListedItem, b: ListedItem) -> Ordering => fold(a.title).cmp(fold(b.title)) })
     let out = ""
     for i in items {
         let text = fold("${i.title} ${std.text.join(i.sites, " ")}")

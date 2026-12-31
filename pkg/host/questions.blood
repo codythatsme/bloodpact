@@ -14,10 +14,10 @@ priv const TASKS: u64 = 68
 priv const PIECE: u64 = 65_536
 
 /// A question that was let through. `line` is the connection it came on, and `caller` closes when that does.
-linear struct Job { line: u64, from: core.Sender, ask: core.Ask, question: core.wire.Question, caller: std.os.Fd }
+priv linear struct Job { priv line: u64, priv from: core.Sender, priv ask: core.Ask, priv question: core.wire.Question, priv caller: std.os.Fd }
 
 /// The connections that questions come on, by the number that the web server gives each.
-pub shareable service Lines {
+priv shareable service Lines {
     /// Before anything but the head of a question is read. `from` is the address it seems to come from, or empty. False
     /// if too many are coming in.
     fn expect(line: u64, from: str) -> bool
@@ -129,25 +129,19 @@ priv fn stranger() -> http.Response needs { Desk, std.sys.Clock, std.sys.Stdio }
 /// wants to join while an invite is open.
 priv fn hear(line: u64, body: [u8]) -> http.Outcome needs { Desk, Keys, Lines, std.sys.Unix, std.sys.Clock, std.sys.Stdio, sodium.Raw } {
     let .Ok(question) = move (try Keys.read(body)) else { return .Reply(stranger()) }
-    let d: core.Dated = match move (try core.Dated.read(question.text.view())) {
-        .Ok(d) => move d
-        .Err(_) => {
+    let d = core.Dated.read(question.text.view()) ?? {
+        core.wire.Question.close(move question)
+        return .Reply(stranger())
+    }
+    let from = Desk.hear(question.key, question.id, d) catch { f => {
+        d.ask.wipe()
+        if f is .NotKnown {
             core.wire.Question.close(move question)
             return .Reply(stranger())
         }
-    }
-    let from: core.Sender = match move (try Desk.hear(question.key, question.id, d)) {
-        .Ok(from) => move from
-        .Err(f) => {
-            d.ask.wipe()
-            if f is .NotKnown {
-                core.wire.Question.close(move question)
-                return .Reply(stranger())
-            }
-            if f is .Repeated && Desk.count_repeat(question.key) is .Some(n) { log("repeat - $n refused${by(Desk.machines().with_key(question.key) ?? core.Machine { name: "a new machine", key: "" })}") }
-            return tell(move question, if f is .Late { Desk.late() } else { core.said(f.status()) })
-        }
-    }
+        if f is .Repeated && Desk.count_repeat(question.key) is .Some(n) { log("repeat - $n refused${by(Desk.machines().with_key(question.key) ?? core.Machine { name: "a new machine", key: "" })}") }
+        return tell(move question, if f is .Late { Desk.late() } else { core.said(f.status()) })
+    } }
     let .Ok((caller, end)) = move (try std.sys.Unix.pair()) else {
         d.ask.wipe()
         Desk.done(from)
@@ -168,7 +162,7 @@ priv fn tell(move question: core.wire.Question, said: std.bytes.Bytes) -> http.O
 }
 
 /// Works on questions until the host stops.
-priv fn answer_questions(h: Host) needs { Work, Lines, std.sys.Net, std.tasks.Tasks } {
+priv fn answer_questions(h: Context) needs { Work, Lines, std.sys.Net, std.tasks.Tasks } {
     scope {
         let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..TASKS { all.push_linear(fork { while move Lines.next() is .Some(job) { work_on(h, move job) } }) }
@@ -176,7 +170,7 @@ priv fn answer_questions(h: Host) needs { Work, Lines, std.sys.Net, std.tasks.Ta
     }
 }
 
-priv fn work_on(h: Host, move job: Job) needs { Work, Lines, std.sys.Net } {
+priv fn work_on(h: Context, move job: Job) needs { Work, Lines, std.sys.Net } {
     let Job { line, from, ask, question, caller } = move job
     defer std.sys.Net.close_quiet(move caller)
     defer Desk.done(from)

@@ -1,36 +1,39 @@
 /// What agents may ask, here and on other machines, and what happens then.
 namespace host
 
-pub struct Host { pub settings: core.Settings, pub config: core.Config }
+priv struct Context { priv settings: core.Settings, priv config: core.Config }
 
-pub bundle Work = { Vault, Desk, Bell, Roll, Keys, Waits, native.curl.Raw, p256.Raw, std.sys.Clock, std.sys.Stdio }
+priv bundle Work = { Vault, Desk, Bell, Roll, Keys, Waits, native.curl.Raw, p256.Raw, std.sys.Clock, std.sys.Stdio }
 
+/// One plain timestamped line for the service manager. Callers select the public fields.
 priv fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
-    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.time.Timestamp { ns: (wall() * core.SECOND).to_i64() })} $line")
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: (wall() * core.SECOND).to_i64() })
+    let safe = line.replace("\r", " ").replace("\n", " ")
+    std.sys.Stdio.eprintln("$stamp $safe")
 }
 
 /// Who asked, for the log. Nothing if it was one of the host's own agents.
 priv fn by(m: core.Machine) -> str { if m.key == core.HOST_KEY { "" } else { " | ${m.name}" } }
 
 /// Milliseconds since 1970.
-priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
+pub fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.time.wall_ns(), 0).to_u64() / 1_000_000 }
 
 /// Seconds since 1970.
 priv fn wall() -> u64 needs { std.sys.Clock } { wall_ms() / 1000 }
 
 /// The answer to a line from the socket. `caller` is the connection it came on, and `uid` whose program sent it.
-priv fn answer_line(h: Host, caller: std.os.BorrowedFd, uid: u32, line: [u8]) -> std.bytes.Bytes needs { Work } {
-    let ask: core.Ask = match move (try core.Ask.read(line)) { .Ok(ask) => move ask, .Err(f) => return core.said(f.status()) }
+priv fn answer_line(h: Context, caller: std.os.BorrowedFd, uid: u32, line: [u8]) -> std.bytes.Bytes needs { Work } {
+    let ask: core.Ask = core.Ask.read(line) catch { f => return core.said(f.status()) }
     defer ask.wipe()
     answer(h, caller, core.Sender { machine: core.Machine { name: h.config.name.clone(), key: core.HOST_KEY }, rank: if uid == h.settings.root_uid { .Root } else { .Owner } }, ask)
 }
 
 /// The answer to one request, whichever door it came through. `caller` can be read from once whoever asked has left.
-priv fn answer(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } {
+priv fn answer(h: Context, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } {
     try { handle(h, caller, from, ask)? } catch { f => core.said(f.status()) }
 }
 
-priv fn handle(h: Host, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+priv fn handle(h: Context, caller: std.os.BorrowedFd, from: core.Sender, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
     let s = h.settings
     let me = from.machine
     from.may(ask.text("action"))?
@@ -111,7 +114,7 @@ priv fn username(caller: std.os.BorrowedFd, s: core.Settings, title: str) -> std
 
 /// Phone setup. Without a code it opens one, which only root's terminal sees: whoever types it first can approve from then
 /// on. With that code it waits for the phone, for a minute at a time.
-priv fn enroll(h: Host, caller: std.os.BorrowedFd, ask: core.Ask) -> std.bytes.Bytes needs { Desk, Waits, std.sys.Fs, std.sys.Clock, std.sys.Stdio, p256.Raw } fails { core.Failure } {
+priv fn enroll(h: Context, caller: std.os.BorrowedFd, ask: core.Ask) -> std.bytes.Bytes needs { Desk, Waits, std.sys.Fs, std.sys.Clock, std.sys.Stdio, p256.Raw } fails { core.Failure } {
     let code = ask.text("code").to_owned()
     if code.is_empty() {
         let alone = ask.text("replace") == "yes"
@@ -135,7 +138,7 @@ priv fn enroll(h: Host, caller: std.os.BorrowedFd, ask: core.Ask) -> std.bytes.B
 }
 
 /// Everything that a person has to approve.
-priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+priv fn request(h: Context, caller: std.os.BorrowedFd, from: core.Machine, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
     let a = if ask.text("action") == "join" { core.Action { kind: .Join } } else { core.Action.read(ask)? }
     defer a.wipe()
     let s = h.settings
@@ -155,7 +158,10 @@ priv fn request(h: Host, caller: std.os.BorrowedFd, from: core.Machine, ask: cor
                 log("$what - ${why.status()}$line")
                 return reply
             }
-            .Window { name, grant } => { key = name; access = grant }
+            .Window { name, grant } => {
+                key = name
+                access = grant
+            }
         }
         let since = native.ticks()
         if !key.is_empty() && Desk.covers(from.key, key) {
@@ -303,14 +309,14 @@ priv fn is_wanted(caller: std.os.BorrowedFd, leave: Leave) -> bool needs { Desk,
 }
 
 /// Check again after waiting. The connection stays fixed until the final delivery check and dispatch.
-priv fn release(h: Host, caller: std.os.BorrowedFd, a: core.Action, access: Access, key: str, tag: str, line: str, leave: Leave) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+priv fn release(h: Context, caller: std.os.BorrowedFd, a: core.Action, access: Access, key: str, tag: str, line: str, leave: Leave) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
     let generation = Desk.enter_vault()?
     defer Desk.leave_vault()
     still_may(caller, key, leave)?
     let account = open_access(access, h.settings, generation)?
     defer core.Account.close(move account)
     let .Some(read) = access.read else { fail .Unexpected }
-    let until = match leave { .Answer { ends, .. } => ends, .Window { .. } => std.u64.MAX }
+    let until = match leave { .Answer { ends, .. } => ends, .Window => std.u64.MAX }
     let r = provider.Vault.reveal(caller, account, read, until) catch { f => {
         still_may(caller, key, leave)?
         fail f

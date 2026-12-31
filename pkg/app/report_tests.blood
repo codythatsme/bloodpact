@@ -1,6 +1,6 @@
 namespace app
 
-priv fn item(title: str, type: str, sites: Vec<str>) -> Item { Item { title: title.clone(), type: type.clone(), sites: sites.clone() } }
+priv fn item(title: str, type: str, sites: Vec<str>) -> ListedItem { ListedItem { title: title.clone(), type: type.clone(), sites: sites.clone() } }
 
 priv fn vault() -> Answer {
     let items = [
@@ -22,13 +22,13 @@ priv const HIDDEN: str = "Not shown because they can't be used here: 2 (document
 test "titles are quoted and sorted, and a title that's there twice says so" {
     let twice = "DUPLICATE TITLE, can't be used until the owner renames one"
     let all = "\"apple \\\"pie\\\"\"  api credential\n\"Twin\"  login  https://a.example  https://b.example  $twice\n\"Twin\"  password  $twice\n\"Zebra\"  login  https://zebra.example\n\"Émile\"  secure note\n"
-    assert shown([]) == (0u8, all, HIDDEN)
+    assert shown([]) == (0, all, HIDDEN)
 }
 
 test "every word must be in the title or a website, whatever its case" {
-    assert shown(["EXAMPLE", "zeb"]) == (0u8, "\"Zebra\"  login  https://zebra.example\n", HIDDEN)
-    assert shown(["ÉMI"]) == (0u8, "\"Émile\"  secure note\n", HIDDEN)
-    assert shown(["nothing"]) == (1u8, "", "Nothing matches. The vault has 5 items; run it without a word to see them all.\n$HIDDEN")
+    assert shown(["EXAMPLE", "zeb"]) == (0, "\"Zebra\"  login  https://zebra.example\n", HIDDEN)
+    assert shown(["ÉMI"]) == (0, "\"Émile\"  secure note\n", HIDDEN)
+    assert shown(["nothing"]) == (1, "", "Nothing matches. The vault has 5 items; run it without a word to see them all.\n$HIDDEN")
 }
 
 test "a status goes to standard output only when it is good news" {

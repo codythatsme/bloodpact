@@ -1,7 +1,7 @@
 /// One resumable host setup. The operating system starts a service before the owner verifies the HTTPS address.
 namespace app
 
-pub bundle Setup = { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Tty }
+priv bundle Setup = { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Tty }
 
 priv const INTRO: str = "This computer will run Bloodpact under a dedicated system user.
 Quit your agents before enrolling a phone or entering credentials.
@@ -45,7 +45,8 @@ priv fn owner(h: Here) -> u64 needs { std.sys.Env } fails { Refused } {
     who
 }
 
-pub fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u64>, notify: Option<std.json.Value>) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+priv fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u64>, move notify: Option<std.json.Value>) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+    defer wipe_change(std.mem.take(mut notify))
     let owner = owner(h)?
     if h.spot is .Machine { fail Refused { message: "This computer has joined a host. To make it a host of its own, first run bloodpact leave." } }
     require_https(false)?
@@ -54,43 +55,48 @@ pub fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u6
     let code = as_root(h, owner, Job { what: "mend" })?
     if code != 0 { return code }
     let old = read_settings(h)?
-    let wanted: Map<str, std.json.Value> = match filled(change) {
-        .Some(path) => read_object(path, "Use a plain UTF-8 JSON object.")?,
-        .None => Map.new(),
-    }
+    let missing = old.is_none()
+    let new = (move old) ?? first_settings(h.platform, owner)
+    defer wipe_change(new.shift_remove("notify"))
+    let old_origin = new.lookup("origin")
+    let wanted: Map<str, std.json.Value> = if filled(change) is .Some(path) {
+        read_object(path, "Use a plain UTF-8 JSON object.")?
+    } else { Map.new() }
+    defer wipe_change(wanted.shift_remove("notify"))
     if origin is .Some(value) { wanted.insert("origin", .Str { value: value.clone() }) }
-    if port is .Some(n) { wanted.insert("port", number(n)) }
-    if notify is .Some(value) { wanted.insert("notify", value.clone()) }
+    if port is .Some(n) { wanted.insert("port", std.json.Value.from_u64(n)) }
+    if std.mem.take(mut notify) is .Some(value) { wanted.insert("notify", move value) }
     let is_new = !(std.sys.Fs.exists("${h.settings.state}/passkeys.json") ?? true)
     let lost_key = !is_new && !(std.sys.Fs.exists("${h.settings.root}/wrapping.key") ?? true)
     if lost_key {
         say("The host's wrapping key is missing. Your phone can no longer open the request list.\nSet up the phone again, reconnect the vault and rejoin other computers.")
         let _ = read_shown("Return goes on, Ctrl-C stops: ")?
     }
-    if old is .None { say(if is_new { INTRO } else { LOST }) }
-    let new = match old { .Some(all) => all.clone(), .None => first_settings(h.platform, owner) }
-    let changes = take_changes(mut new, wanted, change ?? "", h.platform.port)?
-    if (is_new || old is .None) && wanted.lookup("origin") is .None {
-        let local = (new.lookup("port") ?? .Null).encode()
-        let address = ask_address(new.lookup("origin"), local)?
+    if missing { say(if is_new { INTRO } else { LOST }) }
+    let prompt = (is_new || missing) && !wanted.contains("origin")
+    let changes = take_changes(mut new, mut wanted, change ?? "", h.platform.port)?
+    if prompt {
+        let local = if new.get_view("port") is .Some(v) { v.encode() } else { "null" }
+        let address = ask_address(new.get_view("origin"), local)?
         new.insert("origin", .Str { value: address })
     }
     let text = std.json.encode(new)
     defer std.text.zeroize(mut text)
-    let config = core.Config.read(std.bytes.of_str(text)) catch {
+    let config = core.Config.read(text) catch {
         f => fail Refused { message: if f is .BadNotify { BAD_NOTIFY } else { BAD_SETTINGS } }
     }
+    defer config.wipe()
     if !config.pins.is_empty() { require_https(true)? }
     if !config.site.secure || config.site.host == "localhost" { fail Refused { message: BAD_SETTINGS } }
-    if !changes.is_empty() && (old is .Some(_) || change is .Some(_)) {
+    if !changes.is_empty() && (!missing || change is .Some(_)) {
         say("This changes:\n${std.text.join(changes, "\n")}")
         let _ = read_shown("Return goes on, Ctrl-C stops: ")?
     }
-    let moved = old is .Some(all) && all.lookup("origin") != new.lookup("origin")
-    if old is .None { say("\n2 of 4  Install the service") }
+    let moved = !missing && !(old_origin is .Some(old) && new.get_view("origin") is .Some(now) && old == now)
+    if missing { say("\n2 of 4  Install the service") }
     let helpers = provider_helpers(h)?
     say("Installing Bloodpact ${core.VERSION}. The local service listens on http://127.0.0.1:${config.port}.")
-    let code = as_root(h, owner, Job { what: "install", me: me.0.clone(), sum: me.1.clone(), helpers, settings: text.clone(), moved })?
+    let code = as_root(h, owner, Job { what: "install", me: me.0.clone(), sum: me.1.clone(), helpers, settings: std.mem.take(mut text), moved })?
     if code != 0 { return code }
     if trouble_at(config.site, config.port.to_u64(), 20_000) is .Some(why) {
         fail Refused { message: "${config.site.text()} doesn't lead to this host. $why\nForward it to http://127.0.0.1:${config.port} and preserve the Host header.\nThen run sudo bloodpact host setup again. See ${core.PROJECT}/blob/main/docs/address.md" }
@@ -106,10 +112,13 @@ pub fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u6
     let now = ask(host, plain("status"))?
     if !(now.status is "ready" | "unpaired") { return report(now)? }
     // A repeat after an interrupted or failed phone test must pass the test before pairing too.
-    if is_new || lost_key || old is .None || !changes.is_empty() || now.status == "unpaired" {
+    if is_new || lost_key || missing || !changes.is_empty() || now.status == "unpaired" {
         say("\nApprove this test on your phone. It releases nothing. Open ${config.site.text()} to see requests.\n$WAITING")
         let result = report_test(ask(host, plain("test"))?)?
-        if result != 0 { say("The phone test didn't pass. Run sudo bloodpact host setup to try again.\nIf the phone says No access yet, run sudo bloodpact enroll first."); return result }
+        if result != 0 {
+            say("The phone test didn't pass. Run sudo bloodpact host setup to try again.\nIf the phone says No access yet, run sudo bloodpact enroll first.")
+            return result
+        }
     }
     if now.status == "unpaired" {
         say("\n4 of 4  Connect your password manager")
@@ -123,7 +132,7 @@ pub fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u6
     0
 }
 
-pub fn uninstall(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
+priv fn uninstall(h: Here) -> u8 needs { Setup } fails { Refused, std.sys.IoError } {
     let code = as_root(h, owner(h)?, Job { what: "uninstall" })?
     if code == 0 { say("Revoke the vault credential at your password manager and delete your phone's Bloodpact passkey.") }
     code
@@ -136,8 +145,12 @@ priv fn notifications(h: Here, off: bool) -> u8 needs { Setup } fails { Refused,
     let input = read_secret("Webhook URL (hidden): ", 2048)?
     defer input.zeroize()
     let url = input.to_str() ?? { fail Refused { message: BAD_NOTIFY } }
-    let value = std.json.decode<std.json.Value>("{\"url\":${std.json.encode(url)}}") catch { _ => fail Refused { message: BAD_NOTIFY } }
-    set_up(h, .None, .None, .None, .Some(value))?
+    input.zeroize()
+    let value: std.json.Value = .Str { value: move url }
+    let bell = std.json.object()
+    bell.push("url", value)
+    core.wipe_setting(move value)
+    set_up(h, .None, .None, .None, .Some(bell.finish()))?
 }
 
 // ---- settings
@@ -156,38 +169,44 @@ priv fn read_object(path: str, hint: str) -> Map<str, std.json.Value> needs { st
 }
 
 /// What a person may change with a file, and a line about each change. A null takes a setting away.
-priv fn take_changes(mut all: Map<str, std.json.Value>, wanted: Map<str, std.json.Value>, path: str, port: u64) -> Vec<str> fails { Refused } {
+priv fn take_changes(mut all: Map<str, std.json.Value>, mut wanted: Map<str, std.json.Value>, path: str, port: u64) -> Vec<str> fails { Refused } {
     let lines: Vec<str> = []
-    for key in wanted.keys_view() {
+    for key in wanted.keys_view().to_vec() {
         if !(key is "origin" | "name" | "port" | "pins" | "notify") { fail Refused { message: "$path has ${quoted(key)} in it, which isn't a setting. There are origin, name, port, pins and notify. Nothing was changed." } }
-        let from = all.lookup(key)
-        match wanted.lookup(key) ?? .Null {
-            // These two have to be there, so taking one away puts back what it was at first.
-            .Null if key == "pins" => all.insert("pins", no_pins()),
-            .Null if key == "port" => all.insert("port", number(port)),
-            .Null => { let _ = all.shift_remove(key) },
-            // Written as the rest expects it, for example without a slash at the end.
-            .Str { value } if key == "origin" => all.insert("origin", .Str { value: clean_origin(value)? }),
-            value => all.insert(key.clone(), value),
+        let change = wanted.shift_remove(key) ?? .Null
+        // The installer compares the encoded files byte for byte. Keep each key in place.
+        let before = match move change {
+            .Null if key == "pins" => all.replace("pins", std.json.object().finish()),
+            .Null if key == "port" => all.replace("port", std.json.Value.from_u64(port)),
+            .Null => all.shift_remove(key)
+            .Str { value } if key == "origin" => all.replace("origin", .Str { value: clean_origin(value)? }),
+            value => all.replace(key.clone(), move value),
         }
-        let to = all.lookup(key)
-        let (now, was) = (setting(key, to), setting(key, from))
-        if from != to { lines.push("  $key: $now\n    it was: ${was}") }
+        defer wipe_change(move before)
+        let current = all.get_view(key)
+        if before is .Some(old) && current is .Some(new) && old == new { continue }
+        if before.is_none() && current.is_none() { continue }
+        let was = if before is .Some(v) { setting(key, v) } else { "nothing" }
+        let now = if current is .Some(v) { setting(key, v) } else { "nothing" }
+        lines.push("  $key: $now\n    it was: ${was}")
     }
     lines
 }
 
+priv fn wipe_change(move value: Option<std.json.Value>) {
+    if (move value) is .Some(v) { core.wipe_setting(move v) }
+}
+
 /// A setting for the screen. The rest of `notify` may have a key in it.
-priv fn setting(key: str, value: Option<std.json.Value>) -> str {
-    let .Some(v) = value else { return "nothing" }
-    if key == "notify" { "configured (hidden)" } else { std.json.encode(v) }
+priv fn setting(key: str, value: std.json.Value) -> str {
+    if key == "notify" { "configured (hidden)" } else { value.encode() }
 }
 
 priv fn first_settings(platform: Platform, owner: u64) -> Map<str, std.json.Value> needs { std.sys.Fs, std.sys.Process } {
     let all: Map<str, std.json.Value> = Map.new()
-    all.insert("uid", number(owner))
-    all.insert("port", number(platform.port))
-    all.insert("pins", no_pins())
+    all.insert("uid", std.json.Value.from_u64(owner))
+    all.insert("port", std.json.Value.from_u64(platform.port))
+    all.insert("pins", std.json.object().finish())
     all.insert("name", .Str { value: computer_name(platform) })
     all
 }
@@ -202,17 +221,13 @@ priv fn clean_origin(input: str) -> str fails { Refused } {
     site.text()
 }
 
-priv fn ask_address(saved: Option<std.json.Value>, port: str) -> str needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn ask_address(saved: Option<view std.json.Value>, port: str) -> str needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let offer = if saved is .Some(.Str { value }) { value.clone() } else { "" }
     say("Forward a stable HTTPS address to http://127.0.0.1:$port on this computer.\nYour phone and any clients must be able to open it. Private networks work.")
     if !offer.is_empty() { say("Your phone will open $offer") }
     let typed = read_shown(if offer.is_empty() { "Your address: " } else { "Return to use it, or type another HTTPS address: " })?
     clean_origin(if typed.is_empty() { offer } else { typed })?
 }
-
-priv fn no_pins() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
-
-priv fn number(n: u64) -> std.json.Value { std.json.decode<std.json.Value>("$n") ?? .Null }
 
 /// What the phone calls this computer: its own name, without the characters that a machine can't have either.
 priv fn computer_name(platform: Platform) -> str needs { std.sys.Fs, std.sys.Process } {
@@ -260,11 +275,9 @@ priv fn card(address: str, host: str, wait_ms: u64) -> (u64, Vec<u8>) needs { As
 /// Why the address doesn't lead to this host, if it doesn't.
 priv fn trouble_at(site: core.Origin, port: u64, wait_ms: u64) -> Option<str> needs { Asking } {
     let own = try card("http://127.0.0.1:$port", site.site(), 10_000)
-    match (try card(site.text(), "", wait_ms)) {
-        .Err(e) => .Some(e.detail.clone())
-        .Ok((421, _)) => .Some("whatever passes it on changes the Host header.")
-        .Ok((code, body)) => if own is .Ok(mine) && code == 200 && mine.0 == code && body.len() == 64 && mine.1 == body { .None } else { .Some("something else answers there.") }
-    }
+    let (code, body) = card(site.text(), "", wait_ms) catch { e => return .Some(e.detail) }
+    if code == 421 { return .Some("whatever passes it on changes the Host header.") }
+    if own is .Ok(mine) && code == 200 && mine.0 == code && body.len() == 64 && mine.1 == body { .None } else { .Some("something else answers there.") }
 }
 
 // ---- root's part
@@ -273,7 +286,8 @@ priv fn trouble_at(site: core.Origin, port: u64, wait_ms: u64) -> Option<str> ne
 priv struct Job { what: str, me: str = "", sum: str = "", helpers: str = "", settings: str = "", moved: bool = false }
 
 /// Runs install.sh and answers its exit status. It is given nothing of this program's environment.
-priv fn as_root(h: Here, owner: u64, job: Job) -> u8 needs { Setup } fails { std.sys.IoError } {
+priv fn as_root(h: Here, owner: u64, move job: Job) -> u8 needs { Setup } fails { std.sys.IoError } {
+    defer std.text.zeroize(mut job.settings)
     let s = h.settings
     let run = std.sys.command("/bin/bash")
     for w in ["-p", "-c", "$PLATFORM_INSTALL\n$PROVIDER_INSTALL\n$INSTALL", "bloodpact"] { std.sys.arg(mut run, w) }
@@ -284,16 +298,16 @@ priv fn as_root(h: Here, owner: u64, job: Job) -> u8 needs { Setup } fails { std
     ])
     // Ctrl-C reaches the script too, which then puts everything back. This program has to wait for that.
     let signals = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
-    defer { let _ = try signals.close() }
+    defer signals.close() ?? ()
     let child = std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     // By then it has ended. If it hasn't, the next run puts everything back.
     defer child.abort()
     // It may refuse before it has read them.
-    if (try child.write_all(std.bytes.of_str(job.settings))) is .Err(e) && !(e.kind is .BrokenPipe) { fail e }
+    if (try child.write_all(job.settings)) is .Err(e) && !(e.kind is .BrokenPipe) { fail e }
     child.close_stdin()
     loop {
-        if child.wait_within(200_000_000)? is .Some(exit) { return match exit { .Code { code } => code, _ => 1 } }
-        while std.sys.Signals.try_recv(signals)? is .Some(signal) { pass_on(signal, child.pid()) }
+        if child.wait_within(200_000_000)? is .Some(exit) { return if exit is .Code { code } { code } else { 1 } }
+        while std.sys.Signals.try_recv(signals)? is .Some(signal) { pass_on(signal, child.pid())? }
     }
 }
 

@@ -55,7 +55,7 @@ priv fn save(h: Here, name: str, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } 
         let (pid, nonce) = std.sys.Fs.temp_seed(name)
         let temp = "$dir/.$name.$pid.$nonce"
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o600)?
-        errdefer { let _ = try std.sys.Fs.remove(temp) }
+        errdefer std.sys.Fs.remove(temp) ?? ()
         {
             defer std.sys.Fs.close_quiet(move fd)
             std.sys.Fs.write_all(fd, bytes)?
@@ -78,10 +78,14 @@ priv fn forget(h: Here, name: str) needs { std.sys.Fs } fails { Refused } {
 }
 
 /// Deletes what a save that was cut off left behind, because a key can be in it.
-priv fn sweep(h: Here) needs { std.sys.Fs } {
-    let .Ok(dir) = try folder(h) else { return }
-    for e in std.sys.Fs.list(dir) ?? [] {
-        if [JOINED, JOINING, CLOCK].any({ n => e.name.starts_with(".$n.") }) { let _ = try std.sys.Fs.remove("$dir/${e.name}") }
+priv fn sweep(h: Here) needs { std.sys.Fs } fails { Refused } {
+    let dir = folder(h)?
+    let files = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        _ => fail Refused { message: "Can't check for interrupted saves in $dir." }
+    }
+    for e in files {
+        if [JOINED, JOINING, CLOCK].any({ n => e.name.starts_with(".$n.") }) { forget(h, e.name)? }
     }
 }
 

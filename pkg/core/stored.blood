@@ -4,7 +4,7 @@ namespace core
 // ---- config.json, written by the installer
 
 @derive(std.Json)
-priv struct Written { uid: u32, origin: str, port: u16, pins: Map<str, str>, name: str, notify: std.json.Value = .Null }
+priv struct Written { uid: u32, origin: str, port: u16, pins: Map<str, str>, name: str }
 
 pub struct Pin { pub site: str, pub hash: Vec<u8> }
 
@@ -29,14 +29,14 @@ pub fn Config.read(file: [u8]) -> Config fails { Failure } {
     if site.text() != c.origin || !site.can_be_home() { fail .Invalid }
     let pins: Vec<Pin> = []
     for name in c.pins.keys_view() {
-        let hash: str = c.pins.get(name) catch { _ => fail .Invalid }
+        let .Some(hash) = c.pins.get_view(name) else { fail .Invalid }
         let colon = std.bytes.find_byte(name, 0, name.len(), ':')
         let port = if colon < name.len() { name[colon + 1..].clone() } else { "" }
         if colon == 0 || !is_low(std.bytes.of_str(name)[..colon], ".-") || !is_digits(port) || port.len() > 5 { fail .Invalid }
         if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail .Invalid }
         pins.push(Pin { site: name.clone(), hash: std.enc.hex_decode_vec(hash) catch { _ => fail .Invalid } })
     }
-    Config { uid: c.uid, notify: if c.notify is .Null { .None } else { .Some(read_doorbell(c.notify)?) }, site, port: c.port, pins, name: c.name.clone() }
+    Config { uid: c.uid, notify: notification(file)?, site, port: c.port, pins, name: c.name.clone() }
 }
 
 /// The certificate that a site must show, if it is pinned to one.
@@ -135,7 +135,7 @@ pub fn read_passkeys(file: [u8]) -> Vec<Passkey> needs { p256.Raw } fails { Fail
 pub fn write_passkeys(all: Vec<Passkey>) -> str {
     let lines: Vec<Line> = []
     for k in all {
-        let point: Vec<u8> = [4u8]
+        let point: Vec<u8> = [4]
         point.push_bytes(k.key)
         lines.push(Line { id: k.id.clone(), key: std.enc.base64_str(point, .Standard), added: k.added })
     }

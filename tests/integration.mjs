@@ -19,7 +19,7 @@ const port = await quietPort();
 const origin = `http://localhost:${port}`, phone = aaguid => makePhone(origin, aaguid), me = phone(), other = phone();
 
 // ---- the programs under test
-const build = entry => { const out = `${base}/${entry}`; execFileSync(os.homedir() + '/.blood/bin/blood', ['build', entry, '-o', out], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.22'}, stdio: ['ignore', 'ignore', 'inherit']}); return out; };
+const build = entry => { const out = `${base}/${entry}`; execFileSync(os.homedir() + '/.blood/bin/blood', ['build', entry, '-o', out], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.28'}, stdio: ['ignore', 'ignore', 'inherit']}); return out; };
 const trial = path.resolve(process.env.TRIAL || build('trial.main'));
 const fenced = (...command) => [...fence(), ...command];
 

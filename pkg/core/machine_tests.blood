@@ -16,14 +16,17 @@ test "a name has no letter that only looks like a Latin one, or that nobody can 
     for c in 0..0x110000 {
         if c >= 0xd800 && c < 0xe000 { continue }
         let s = std.text.from_scalar(c.to_u32())
-        if is_name(s) { allowed += 1; assert !same_name("x", "x$s") }
+        if is_name(s) {
+            allowed += 1
+            assert !same_name("x", "x$s")
+        }
     }
     assert allowed == 26 + 26 + 10 + 192 - 2
 }
 
 test "machines come and go, and are found by name or key" {
     let m = two_machines()?
-    assert m.with_key(key_of(2)) == Option<Machine>.Some(named_machine("Laptop", 2)) && m.with_key(key_of(3)) is .None && m.with_key("") is .None && m.with_key(HOST_KEY) is .None
+    assert m.with_key(key_of(2)) == .Some(named_machine("Laptop", 2)) && m.with_key(key_of(3)) is .None && m.with_key("") is .None && m.with_key(HOST_KEY) is .None
     for (who, why) in [(named_machine("LINUX-box", 3), Failure.NameTaken), (named_machine("", 3), .BadName), (named_machine("New", 2), .Error), (Machine { name: "New", key: "x" }, .Error), (Machine { name: "New", key: HOST_KEY }, .Error)] { assert (try m.add(who, 0)) is .Err(f) && f == why }
     for i in 2..16 { m.add(named_machine("Machine $i", 10 + i.to_u8()), i)? }
     assert m.all.len() == 16 && (try m.add(named_machine("One more", 99), 0)) is .Err(.TooMany) && (try m.has_room("Laptop")) is .Err(.NameTaken)
@@ -95,7 +98,10 @@ test "who may ask for what" {
     for row in table {
         for (rank, want) in [(Rank.Root, row.1.clone()), (.Owner, row.2.clone()), (.Machine, row.3.clone()), (.Newcomer, row.4.clone())] {
             let s = Sender { machine: named_machine("x", 1), rank }
-            let said = match (try s.may(row.0)) { .Ok(_) => "yes", .Err(f) => f.status() }
+            let said = try {
+                s.may(row.0)?
+                "yes"
+            } catch { f => f.status() }
             assert said == want
         }
     }

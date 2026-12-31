@@ -61,7 +61,10 @@ pub fn with_items(all: Vec<Listed>) -> std.bytes.Bytes {
     w.key("items")
     w.begin_array()
     for i in all {
-        if !i.is_usable() { hidden += 1; continue }
+        if !i.is_usable() {
+            hidden += 1
+            continue
+        }
         w.begin_object()
         w.field_str("title", i.title)
         w.field_str("type", i.category)
@@ -91,6 +94,35 @@ pub fn with_values(i: Secrets, fields: Vec<str>) -> std.bytes.Bytes fails { Fail
     w.end_object()
     w.end_object()
     w.finish_bytes()
+}
+
+/// Decode only the requested names, directly into their wipeable owner. Never build a map
+/// of arbitrary names from the wire, even for an authenticated reply.
+pub fn Secrets.given(bytes: [u8], fields: Vec<str>) -> Secrets fails { Failure } {
+    if fields.is_empty() || fields.len() > FIELDS_MOST { fail .Invalid }
+    let values = Secrets.new()
+    errdefer Secrets.close(move values)
+    try {
+        let reply = whole(bytes)?
+        let found = false
+        while reply.next_field()? is .Some(member) {
+            if std.json.key_str(member.key_raw)? != "values" { continue }
+            if found { fail .Invalid }
+            found = true
+            let entries = member.value
+            while entries.next_field()? is .Some(entry) {
+                let name = std.json.key_str(entry.key_raw)?
+                if !fields.contains(name) || values.get(name).is_some() { fail .Invalid }
+                values.all.push(Named { name, value: entry.value.as_str()? })
+            }
+        }
+        if values.all.len() != fields.len() { fail .Invalid }
+        for field in fields { let _ = values.value(field)? }
+    } catch {
+        std.json.Bad { .. } => fail .Invalid
+        _ => ?
+    }
+    move values
 }
 
 /// A site's answer to a `use`, with every secret in it hidden. Cookies are cut to their name and value, and headers

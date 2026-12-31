@@ -19,11 +19,17 @@ priv fn tokens(source: str) -> Vec<str> {
         let i: u64 = 0
         while i < line.len() {
             let c = line.byte(i)
-            if c == 'r' && i + 2 < line.len() && line.byte(i + 1) == '#' && word(line.byte(i + 2)) { i += 2; continue }
+            if c == 'r' && i + 2 < line.len() && line.byte(i + 1) == '#' && word(line.byte(i + 2)) {
+                i += 2
+                continue
+            }
             let start = i
             i += 1
             if std.text.is_ascii_space(c) { continue }
-            if c >= 128 { out.push("?"); continue }
+            if c >= 128 {
+                out.push("?")
+                continue
+            }
             if word(c) { while i < line.len() && word(line.byte(i)) { i += 1 } }
             out.push(line[start..i].clone())
         }
@@ -63,8 +69,14 @@ priv fn scan(pkg: str, dir: str, mut found: Vec<str>) -> u64 needs { std.sys.Fs 
     let files: u64 = 0
     for entry in std.sys.Fs.list(dir)? {
         let path = "$dir/${entry.name}"
-        if entry.kind is .Dir { files += scan(pkg, path, mut found)?; continue }
-        let source = if path.ends_with(".blood") { files += 1; std.sys.Fs.read_text(path)? } else { "" }
+        if entry.kind is .Dir {
+            files += scan(pkg, path, mut found)?
+            continue
+        }
+        let source = if path.ends_with(".blood") {
+            files += 1
+            std.sys.Fs.read_text(path)?
+        } else { "" }
         for rule in broken(pkg, path, source) { found.push("$path: $rule") }
     }
     files
@@ -78,12 +90,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
         for entry in std.sys.Fs.list("pkg")? {
             if entry.kind is .Dir { files += scan(entry.name, "pkg/${entry.name}", mut found)? }
         }
-        if files == 0 { std.sys.Stdio.eprintln("guard: no Blood source in pkg"); return 1 }
-        if !found.is_empty() { std.sys.Stdio.eprintln("Not allowed here:\n  ${std.text.join(found, "\n  ")}"); return 1 }
+        if files == 0 {
+            std.sys.Stdio.eprintln("guard: no Blood source in pkg")
+            return 1
+        }
+        if !found.is_empty() {
+            std.sys.Stdio.eprintln("Not allowed here:\n  ${std.text.join(found, "\n  ")}")
+            return 1
+        }
         std.sys.Stdio.write_out("guard: $files files keep the rules\n")?
         0
     } catch {
-        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("guard: $path $kind"); 1 }
-        std.Malformed { .. } => { std.sys.Stdio.eprintln("guard: invalid source text"); 1 }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("guard: $path $kind")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("guard: invalid source text")
+            1
+        }
     }
 }

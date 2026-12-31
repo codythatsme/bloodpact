@@ -33,7 +33,7 @@ priv fn refused_input(s: core.Settings, bytes: [u8], also: Vec<str>) needs { Rea
     let fd = std.sys.Unix.connect("${s.state}/run/request.sock")?
     defer std.sys.Net.close_quiet(move fd)
     // For long inputs the host can close the connection before the write finishes.
-    if (try std.sys.Net.send(fd, bytes)) is .Err(e) { assert e.kind is .BrokenPipe | .Other { .. } }
+    if (try std.sys.Net.send(fd, bytes)) is .Err(e) { assert e.kind is .BrokenPipe | .Other }
     let status = read_status(fd)?
     assert status is "invalid" | "error" | "closed" || also.contains(status)
     assert ask(s, STATUS)? == ready_reply()
@@ -94,13 +94,16 @@ priv fn slow_callers(s: core.Settings) needs { Real } fails { std.sys.IoError } 
     let from = native.ticks()
     for _ in 0..8 {
         let fd = std.sys.Unix.connect("${s.state}/run/request.sock")?
-        if (try std.sys.Net.send(fd, "{")) is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
+        if (try std.sys.Net.send(fd, "{")) is .Err(e) {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
         fds.push_linear(move fd)
     }
     assert !is_ready(fds[0].borrow(), .Readable, core.SECOND / 10)?
     assert ask(s, STATUS)? == ready_reply() && native.ticks() - from < 10 * core.SECOND
     let done = Vec.filled(8, false)
-    for tick in 1..11u64 {
+    for tick in 1..11 {
         let until = from + tick * core.SECOND
         for i in 0..fds.len() {
             if done[i] { continue }
@@ -111,7 +114,10 @@ priv fn slow_callers(s: core.Settings) needs { Real } fails { std.sys.IoError } 
                 assert took > 2 * core.SECOND && took < 10 * core.SECOND
                 done[i] = true
             } else if i % 2 == 1 {
-                let _ = try std.sys.Net.send(fds[i], STATUS[tick..tick + 1])
+                std.sys.Net.send(fds[i], STATUS[tick..tick + 1]) catch {
+                    std.sys.IoError { kind: .BrokenPipe, .. } => continue
+                    e => fail e
+                }
             }
         }
         if !done.contains(false) { return }

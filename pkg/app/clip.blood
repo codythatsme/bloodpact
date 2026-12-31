@@ -2,21 +2,21 @@
 namespace app
 
 /// A clipboard that is there.
-pub enum Clipboard {
+priv enum Clipboard {
     Mac { board: core.Pasteboard }
     /// The command that holds a value on it, and what it needs in its environment.
     Linux { command: Vec<str>, vars: Vec<(str, str)> }
 }
 
 /// Looks for the clipboard, before anyone is asked for anything. A value stays on it for `seconds`.
-pub fn find_clipboard(board: core.Pasteboard, seconds: u64) -> Clipboard needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } fails { Refused } {
+priv fn find_clipboard(board: core.Pasteboard, seconds: u64) -> Clipboard needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } fails { Refused } {
     if !(std.os.target() is .MacOs) { return linux_clipboard(seconds)? }
     let looked = std.sys.Process.run_status(script(board, LOOK)) catch { _ => fail no_clipboard("There's no clipboard here") }
     if looked.stdout.trim() != "false" { fail no_clipboard("There's no clipboard here") }
     .Mac { board: board.clone() }
 }
 
-pub fn to_clipboard(clipboard: Clipboard, value: [u8], seconds: u64) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn to_clipboard(clipboard: Clipboard, value: [u8], seconds: u64) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     match clipboard {
         .Mac { board } => mac_copy(board, value, seconds)?,
         .Linux { command, vars } => if !hold(command, vars, value)? {
@@ -82,35 +82,54 @@ priv fn has_x11() -> bool needs { std.sys.Env, std.sys.Net, std.sys.Unix } {
 
 /// Whether anyone listens at the socket `path`. Its file can stay behind after a desktop has ended.
 priv fn answers(path: str) -> bool needs { std.sys.Net, std.sys.Unix } {
-    match move (try std.sys.Unix.connect(path)) {
-        .Ok(fd) => { std.sys.Net.close_quiet(move fd); true },
-        .Err(_) => false,
-    }
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
 }
 
 /// Starts the command that holds `value`, which outlives us. False if something else has taken over the clipboard already.
 priv fn hold(command: Vec<str>, vars: Vec<(str, str)>, value: [u8]) -> bool needs { std.sys.Env, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if command.is_empty() { fail clipboard_failed() }
     let run = std.sys.command(command[0])
     for word in command.view_of()[1..] { std.sys.arg(mut run, word) }
-    run.env = .Some(child_env(vars))
+    let entries = inherited_env(vars)
+    for (name, setting) in vars { entries.push("$name=$setting") }
+    run.env = .Some(move entries)
+    defer wipe_command(mut run)
     let holder = std.sys.spawn_io(run, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true,
     })?
-    // A closed pipe only means that it has already failed, which its exit says better.
-    let _ = try holder.write_all(value)
-    holder.close_stdin()
-    let ended = try holder.wait_within(500_000_000)
+    write_clipboard(mut holder, value) catch { e => {
+        holder.abort()
+        fail e
+    } }
+    let ended = holder.wait_within(500_000_000) catch { e => {
+        holder.abort()
+        fail e
+    } }
     leave_running(move holder)
     match ended {
-        .Ok(.None) => true,
-        .Ok(.Some(.Code { code: 0 })) => false,
-        _ => fail Refused { message: "The desktop didn't take the value onto its clipboard. Give it to a command with -- instead." },
+        .None => true,
+        .Some(.Code { code: 0 }) => false,
+        _ => fail clipboard_failed(),
     }
 }
 
+priv fn clipboard_failed() -> Refused {
+    Refused { message: "The desktop didn't take the value onto its clipboard. Give it to a command with -- instead." }
+}
+
+priv fn write_clipboard(mut child: std.sys.IoChild, value: [u8]) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    child.write_all(value) catch {
+        std.sys.IoError { kind: .BrokenPipe, .. } => fail clipboard_failed()
+        e => fail e
+    }
+    child.close_stdin()
+}
+
 /// Only Windows can refuse that.
-priv fn leave_running(move child: std.sys.IoChild) needs { std.sys.Process } {
-    match move child.detach() {
+priv fn leave_running(move process: std.sys.IoChild) needs { std.sys.Process } {
+    match move process.detach() {
         .Ok(_) => (),
         .Err(std.sys.IoDetachError { child, .. }) => child.abort(),
     }
@@ -125,9 +144,12 @@ priv const LOOK: str = "ObjC.import('AppKit');BOARD.isNil()"
 /// Copies to this Mac only (option 1), marked as concealed so that clipboard managers skip it.
 priv fn mac_copy(board: core.Pasteboard, value: [u8], seconds: u64) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
     let copy = std.sys.spawn_io(script(board, COPY), std.sys.SpawnOptions.piped())?
-    // A closed pipe only means that it has already failed, which its answer says better.
-    let _ = try copy.write_all(value)
+    write_clipboard(mut copy, value) catch { e => {
+        copy.abort()
+        fail e
+    } }
     let done = copy.close()?
+    if !(done.status is .Code { code: 0 }) { fail clipboard_failed() }
     let count = std.num.parse_u64(done.stdout.trim()) catch { _ => fail Refused { message: "macOS wouldn't put the value on the clipboard." } }
     let clear = CLEAR.replace("SECONDS", "$seconds").replace("COUNT", "$count")
     let waiting = std.sys.spawn_io(script(board, clear), std.sys.SpawnOptions {
