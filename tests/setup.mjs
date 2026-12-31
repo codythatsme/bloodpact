@@ -136,7 +136,7 @@ int main(int n, char **a) {
   for (int i = 1; i <= n; i++) all[k++] = a[i];
   execv(all[0], all); return 126;
 }`);
-    execFileSync('/usr/bin/clang', [to(file) + '.c', '-o', to(file)]); fs.rmSync(to(file) + '.c'); execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', to(file)], {stdio: 'ignore'}); return file;
+    execFileSync('/usr/bin/clang', [to(file) + '.c', '-o', to(file)]); fs.rmSync(to(file) + '.c'); execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime,library', to(file)], {stdio: 'ignore'}); return file;
   };
 
   // The owner operates the HTTPS proxy. It has no connection to the service installer.

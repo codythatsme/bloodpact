@@ -27,7 +27,7 @@ identity() {
 app=$(identity Application)
 installer=$(identity Installer)
 file=$payload/usr/local/bin/bloodpact
-codesign --keychain "$chain" --force --timestamp --options runtime --sign "$app" "$file"
+codesign --keychain "$chain" --force --timestamp --options runtime,library --sign "$app" "$file"
 codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$file"
 pkgbuild --root "$payload" --install-location / --identifier org.local.bloodpact.cli --version "$version" \
     --keychain "$chain" --sign "$installer" --timestamp "$package"

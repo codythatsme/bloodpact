@@ -54,7 +54,7 @@ else
 fi
 "$BLOOD" build fetch.main -o "$FETCH"
 if [[ $mode == all && $target == macos-arm64 ]]; then
-    codesign --force --sign - --options runtime "$REAL"
+    codesign --force --sign - --options runtime,library "$REAL"
     codesign --verify --strict "$REAL"
 fi
 test_blood "$@"
