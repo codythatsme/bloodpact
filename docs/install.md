@@ -14,18 +14,15 @@ Linux needs `libcurl.so.4` with [HTTP/0.9 controls](https://curl.se/libcurl/c/CU
 
 ## Get the program
 
-Check [Releases](https://github.com/codythatsme/bloodpact/releases) for a published version. **If no release is available**, follow the [source build](build.md#build-locally). On a client you can install the tested result as follows.
+Run the [latest release](https://github.com/codythatsme/bloodpact/releases/latest) installer as your own user.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-install -m 755 build/bloodpact "$HOME/.local/bin/bloodpact"
-export PATH="$HOME/.local/bin:$PATH"
-bloodpact --version
+curl -fsSL https://github.com/codythatsme/bloodpact/releases/latest/download/install.sh | bash
 ```
 
-On a host, run `sudo ./build/bloodpact host setup` directly after the build. Setup installs the CLI in `/usr/local/bin`. Keep just one executable on your `PATH`.
+The installer checks the archive against the checksum embedded in the script, checks the executable version and uses sudo to install `/usr/local/bin/bloodpact`. It refuses to replace an existing installation. This trusts the release script. For independent signature verification or a user-local install, use the [signed downloads](#signed-downloads) below.
 
-### Published public releases
+### Signed downloads
 
 Choose a tag from Releases. Use Bash, curl, tar and [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Use the download script from a trusted checkout or an independently reviewed copy of the standalone `download.sh` release asset. The script checks the [Sigstore signature](https://docs.sigstore.dev/cosign/verifying/verify/) on the release manifest against this project's publishing workflow on `main`, the requested tag and the exact asset digest. You still need to trust the script and workflow.
 
@@ -111,7 +108,7 @@ Only the host needs vault access. Leave the password manager's desktop integrati
 
 ## Set up a host
 
-Quit agents and run `sudo bloodpact host setup` from your own account. For a source build use `sudo ./build/bloodpact host setup`. You can also specify the address and port up front.
+Quit agents and run `sudo bloodpact host setup` from your own account. You can also specify the address and port up front.
 
 ```sh
 sudo bloodpact host setup --origin https://approve.example.org --port 7790
@@ -125,7 +122,7 @@ Setup installs a background service and verifies the HTTPS address. Scan the QR 
 
 ## Join a host
 
-[Install the client](#get-the-program) as your own user. Only the host needs 1Password. You can invite up to 16 computers.
+[Install the client](#signed-downloads) as your own user. Only the host needs 1Password. You can invite up to 16 computers.
 
 1. On the host, run `bloodpact invite "Linux box"`. Choose a distinct name for the new computer.
 2. Within ten minutes, run the printed command in your own terminal on the new computer. To keep the code out of shell history, run `bloodpact join https://approve.example.org` with your host's address and enter the code at the prompt.
@@ -160,4 +157,4 @@ The last command checks for a nonempty password on standard input. A successful 
 
 Trust the host administrator, the HTTPS endpoint serving the approval page and every device that can use your passkey. Access through another signed-in password manager can bypass Bloodpact. Read the [trust boundaries](design.md#trust-boundaries) and [privacy and terms](privacy-and-terms.md) before using real credentials.
 
-[Connect an agent](../README.md#connect-an-agent) · [Agent commands and examples](../skill/bloodpact-secrets/SKILL.md) · [Update or remove](maintenance.md)
+[Connect an agent](../README.md#connect-claude-code-or-codex) · [Agent commands and examples](../skill/bloodpact-secrets/SKILL.md) · [Update or remove](maintenance.md)
