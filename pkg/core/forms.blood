@@ -47,17 +47,18 @@ pub enum Form { Header, Json, Web, Text }
 priv struct Named { name: str, value: str }
 
 /// The values of one login. Close it on every path, which wipes them.
-pub linear struct Secrets { priv all: Vec<Named> }
+pub linear struct Secrets { priv all: Vec<Named>, priv public_username: bool = false }
 
 pub fn Secrets.new() -> Secrets { Secrets { all: Vec.with_capacity(FIELDS_MOST) } }
 
 pub fn Secrets.close(move s: Secrets) {
-    let Secrets { all } = move s
+    let Secrets { all, .. } = move s
     for n in mut all { std.text.zeroize(mut n.value) }
 }
 
 /// The last value given for a name counts.
 pub fn Secrets.set(mut s: Secrets, name: str, value: str) {
+    if name == "username" { s.public_username = false }
     for n in mut s.all {
         if n.name == name {
             std.text.zeroize(mut n.value)
@@ -67,6 +68,14 @@ pub fn Secrets.set(mut s: Secrets, name: str, value: str) {
     }
     s.all.push(Named { name: name.clone(), value: value.clone() })
 }
+
+/// Only the provider's ordinary username may pass through output filters.
+pub fn Secrets.set_public_username(mut s: Secrets, value: str) {
+    s.set("username", value)
+    s.public_username = true
+}
+
+pub fn Secrets.must_hide(s: Secrets, name: str) -> bool { name != "username" || !s.public_username }
 
 pub fn Secrets.get(s: Secrets, name: str) -> Option<view str> {
     for n in s.all { if n.name == name { return .Some(n.value) } }
@@ -155,11 +164,11 @@ priv fn push_percent(mut out: std.bytes.Bytes, value: [u8], keep: [u8], case: st
     }
 }
 
-/// `data` with every value hidden, in any of the ways `add_echoes` knows. The username isn't a secret.
+/// `data` with secret values hidden, in any of the ways `add_echoes` knows.
 pub fn Secrets.hide(s: Secrets, data: [u8]) -> Vec<u8> {
     let hidden: Vec<u8> = Vec.filled(data.len(), 0)
     for n in s.all {
-        if n.name == "username" { continue }
+        if !s.must_hide(n.name) { continue }
         let all: Vec<Vec<u8>> = []
         add_echoes(mut all, n.value, .Site)
         for e in mut all {

@@ -173,8 +173,9 @@ int main(int n, char **a) {
     const {host, hostname} = new URL(address), me = makePhone(address), headers = {host, origin: address}, right = b => { const c = Buffer.from(b); sha(hostname).copy(c, 0); return c; }, get = async (p, more) => JSON.parse((await call(port, p, {method: 'GET', headers: {...headers, ...more}})).body); let cookie = '';
     return {me, headers, async enroll(screen) {
       const [, typed] = /\n {4}([0-9A-Z]{4}-[0-9A-Z]{4})\n/.exec(screen); assert.equal(scan(screen), `${address}/enroll#${typed}`); assert(screen.includes(`\n    ${address}/enroll\n`));
-      const door = '/api/enroll/' + typed, r = await call(port, door, {headers, body: J(me.enroll((await get(door)).challenge, 0x45, right))}); assert.equal(r.status, 200, String(r.body)); cookie = r.headers['set-cookie'][0].split(';')[0];
-    }, async answer(no) { let id; const end = Date.now() + 15000; while (!id) { if (Date.now() >= end) throw Error("No pending approval visible to this phone"); await sleep(100); id = (await get('/api/waiting', {cookie})).waiting?.[0]?.id; } const {once} = await get('/api/request/' + id); assert.equal((await call(port, '/api/decide/' + id, {headers, body: J(no ? {decision: 'deny'} : me.sign(once, {rp: hostname}))})).status, 200); },
+      const start = await call(port, '/api/enroll/start', {headers, body: J({code: typed})}); assert.equal(start.status, 200);
+      const r = await call(port, '/api/enroll/finish', {headers, body: J({code: typed, ...me.enroll(JSON.parse(start.body).challenge, 0x45, right)})}); assert.equal(r.status, 200, String(r.body)); cookie = r.headers['set-cookie'][0].split(';')[0];
+    }, async answer(no) { let id; const end = Date.now() + 15000; while (!id) { if (Date.now() >= end) throw Error("No pending approval visible to this phone"); await sleep(100); id = (await get('/api/waiting', {cookie})).waiting?.[0]?.id; } const {once} = await get('/api/request/' + id, {cookie}); assert.equal((await call(port, '/api/decide/' + id, {headers: {...headers, cookie}, body: J(no ? {decision: 'deny'} : me.sign(once, {rp: hostname}))})).status, 200); },
     yes() { return this.answer(false); }, no() { return this.answer(true); }};
   };
   /** What `enroll --replace` with another phone leaves. */

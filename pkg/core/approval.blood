@@ -1,9 +1,6 @@
 /// One request in front of the owner: what the phone is told, what the page shows, and what Face ID signs.
 namespace core
 
-/// How much of a long request body the page shows.
-priv const BODY_SHOWN: u64 = 1200
-
 pub struct Challenge {
     pub id: str
     priv nonce: str
@@ -131,10 +128,7 @@ pub fn Challenge.page(c: Challenge, site: str, keys: Vec<Passkey>, around: Aroun
             w.begin_array()
             for f in a.fills() ?? [] { w.str(f) }
             w.end_array()
-            let (body, cut) = first(a.body, BODY_SHOWN)
-            w.field_str("body", body)
-            // How many characters of the body the page leaves out, which it says next to the buttons.
-            w.field_u64("cut", cut)
+            w.field_str("body", a.body)
             w.key("headers")
             w.begin_array()
             for h in a.headers { w.str("${h.name}: ${h.value}") }

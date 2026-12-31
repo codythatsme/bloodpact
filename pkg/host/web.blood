@@ -14,6 +14,8 @@ priv const REGISTER: u32 = 9
 priv const HOST: u32 = 10
 priv const ASK: u32 = 11
 priv const WAITING: u32 = 12
+priv const START_UNLOCK: u32 = 13
+priv const UNLOCK: u32 = 14
 
 /// Everything a phone sends is far smaller.
 priv const POST_MOST: u64 = 65536
@@ -29,8 +31,10 @@ priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange ne
         b.add_with_plan(.Get, "/api/waiting", WAITING, .Discard)?
         b.add_with_plan(.Get, "/api/request/{id}", LOOK, .Discard)?
         b.add_with_plan(.Post, "/api/decide/{id}", DECIDE, .Buffer { max_bytes: .Some(POST_MOST) })?
-        b.add_with_plan(.Get, "/api/enroll/{id}", LOOK_SETUP, .Discard)?
-        b.add_with_plan(.Post, "/api/enroll/{id}", REGISTER, .Buffer { max_bytes: .Some(POST_MOST) })?
+        b.add_with_plan(.Post, "/api/enroll/start", LOOK_SETUP, .Buffer { max_bytes: .Some(256) })?
+        b.add_with_plan(.Post, "/api/enroll/finish", REGISTER, .Buffer { max_bytes: .Some(POST_MOST) })?
+        b.add_with_plan(.Post, "/api/unlock/start", START_UNLOCK, .Buffer { max_bytes: .Some(256) })?
+        b.add_with_plan(.Post, "/api/unlock/finish", UNLOCK, .Buffer { max_bytes: .Some(POST_MOST) })?
         b.add_with_plan(.Get, "/v1/host", HOST, .Discard)?
         b.add_with_plan(.Post, "/v1/ask", ASK, .Buffer { max_bytes: .Some(core.wire.QUESTION_MOST) })?
     }
@@ -45,13 +49,9 @@ priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange ne
             if Keys.card() is .None { return .Reply(refused(503, "unavailable")) }
             if meta.route_id == ASK && !Lines.expect(meta.request_id, req.header("x-forwarded-for") ?? "") { return .Reply(refused(503, "busy")) }
         }
-        // Said before the rest is read, so that nobody can take up connections with answers to nothing. Only the page itself
-        // may answer, and a browser always says where a POST comes from.
-        if meta.route_id == DECIDE || meta.route_id == REGISTER {
+        // Only the page itself may answer. A browser always says where a POST comes from.
+        if meta.route_id is DECIDE | LOOK_SETUP | REGISTER | START_UNLOCK | UNLOCK {
             if req.header("origin") != .Some(site.text()) { return .Reply(refused(400, "bad")) }
-            let id = req.param(0) ?? ""
-            if meta.route_id == DECIDE && Desk.open(id) is .None { return .Reply(refused(404, Desk.ended(id))) }
-            if meta.route_id == REGISTER && Desk.setup(id) is .None { return .Reply(refused(404, "gone")) }
         }
         .Proceed
     }
@@ -65,6 +65,11 @@ priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange ne
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == ASK { return hear(meta.request_id, req.body_bytes()) }
+        // A link identifies the request. Only an enrolled browser may read or answer it.
+        if meta.route_id is WAITING | LOOK | DECIDE {
+            let .Ok(known) = try may_look(s, req.header("cookie") ?? "") else { return .Reply(refused(500, "unavailable")) }
+            if !known { return .Reply(refused(403, "locked")) }
+        }
         let id = req.param(0) ?? ""
         .Reply(match meta.route_id {
             ROOT | SETUP => text(HTML, "text/html")
@@ -75,16 +80,21 @@ priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange ne
                 .Some(card) => http.Response.bytes(200, card.bytes()).with_content_type("application/octet-stream")
                 .None => refused(503, "unavailable")
             }
-            WAITING => waiting(s, name, req.header("cookie") ?? "")
+            WAITING => waiting(s, name)
             LOOK => look(site, s.state, id)
-            LOOK_SETUP => match Desk.setup(id) {
-                .Some(new) => http.Response.json(200, Setup { rp: site.host.clone(), host: name.clone(), challenge: core.url64(new.challenge), user: core.url64(sodium.random(32)) })
-                .None => refused(404, "gone")
-            }
-            DECIDE | REGISTER => {
+            START_UNLOCK => http.Response.json(200, Unlock { rp: site.host.clone(), challenge: Desk.start_unlock() })
+            DECIDE | LOOK_SETUP | REGISTER | UNLOCK => {
                 let .Ok(from) = try core.Ask.read(req.body_bytes()) else { return .Reply(refused(400, "bad")) }
                 defer from.wipe()
-                if meta.route_id == DECIDE { decide(site, s, id, from) } else { register(site, name, s, id, from) }
+                match meta.route_id {
+                    DECIDE => decide(site, s, id, from)
+                    UNLOCK => unlock(site, s, from)
+                    REGISTER => register(site, name, s, from.text("code"), from)
+                    _ => match Desk.setup(from.text("code").to_owned()) {
+                        .Some(new) => http.Response.json(200, Setup { rp: site.host.clone(), host: name.clone(), challenge: core.url64(new.challenge), user: core.url64(sodium.random(32)) })
+                        .None => refused(404, "gone")
+                    }
+                }
             }
             _ => refused(404, "none")
         })
@@ -96,6 +106,7 @@ priv layer Web(site: core.Origin, name: str, s: core.Settings): http.Exchange ne
 }
 
 @derive(std.Json) priv struct Setup { rp: str, host: str, challenge: str, user: str }
+@derive(std.Json) priv struct Unlock { rp: str, challenge: str }
 @derive(std.Json) priv struct Row { id: str, title: str }
 @derive(std.Json) priv struct Rows { host: str, waiting: Vec<Row>, news: Vec<core.News> }
 @derive(std.Json) priv struct Refusal { error: str }
@@ -120,11 +131,8 @@ priv fn look(site: core.Origin, state: str, id: str) -> http.Response needs { De
 
 priv const PASS: str = "__Host-vault-list"
 
-/// `answer`, with a cookie that lets this phone see what is waiting. It only gets one right after Face ID, so that nothing
-/// ever has to ask for Face ID just to look: Face ID always means yes to the one request on the screen. The browser keeps
-/// it as long as it may, which is 400 days, and every approval starts that again.
+/// Remember this browser after enrollment, an explicit unlock or approval.
 priv fn with_pass(move answer: http.Response, s: core.Settings, passkey: str) -> http.Response needs { std.sys.Fs, sodium.Raw } {
-    // Without it, the phone only can't see the list.
     let .Ok(key) = move (try read_key(s)) else { return answer }
     defer sodium.Secret.close(move key)
     http.Response.with_header(move answer, "Set-Cookie", "$PASS=${core.list_pass(key, passkey)}; Path=/; Max-Age=34560000; Secure; HttpOnly; SameSite=Strict")
@@ -132,6 +140,7 @@ priv fn with_pass(move answer: http.Response, s: core.Settings, passkey: str) ->
 
 /// Whether one of the phones that can approve has such a cookie.
 priv fn may_look(s: core.Settings, cookies: str) -> bool needs { std.sys.Fs, sodium.Raw, p256.Raw } fails { core.Failure } {
+    if !cookies.contains("$PASS=") { return false }
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
     let known = [core.list_pass(key, k.id) for k in read_passkeys(s.state)?]
@@ -142,9 +151,15 @@ priv fn may_look(s: core.Settings, cookies: str) -> bool needs { std.sys.Fs, sod
     false
 }
 
+/// Restore the browser cookie with a registered passkey. No request is opened or decided here.
+priv fn unlock(site: core.Origin, s: core.Settings, from: core.Ask) -> http.Response needs { Desk, std.sys.Fs, sodium.Raw, p256.Raw } {
+    let .Ok(signed) = try { core.verified_challenge(from, read_passkeys(s.state)?, site)? } else { return refused(403, "not_verified") }
+    if !Desk.finish_unlock(signed) { return refused(403, "not_verified") }
+    with_pass(move done("unlocked"), s, from.text("id"))
+}
+
 /// What is waiting, for whichever phone may look. The titles are what a notification says.
-priv fn waiting(s: core.Settings, name: str, cookies: str) -> http.Response needs { Desk, std.sys.Fs, sodium.Raw, p256.Raw } {
-    if !(may_look(s, cookies) ?? { return refused(500, "unavailable") }) { return refused(403, "not_yet") }
+priv fn waiting(s: core.Settings, name: str) -> http.Response needs { Desk, std.sys.Fs, p256.Raw } {
     // From their file, so a restart doesn't hide a phone that somebody else added.
     let phones = read_passkeys(s.state) ?? { return refused(500, "unavailable") }
     let news = [core.News { title: "A phone was added that can approve. If you don't know it, run this on $name: sudo bloodpact enroll --replace", at: p.added } for p in phones]

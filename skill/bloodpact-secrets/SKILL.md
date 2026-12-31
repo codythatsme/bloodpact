@@ -24,7 +24,9 @@ These lookups need no approval. Search titles and websites first. Check the comp
 
 ## Deliver a secret
 
-Tell the owner what you're about to request. Give them three minutes to respond, plus time for delivery. Describe your purpose clearly in `--for`.
+Tell the owner what you're about to request. Give them three minutes to respond, plus time for delivery. For `give`, put the specific task and the command that receives the secret first in `--for`. Keep it short. The host logs this text and the command arguments.
+
+For a pipeline or a sequence of requests, show the owner the step that uses the credential before asking. Name the receiving program or HTTP method and destination, what will change, and where the output goes next. Show only the relevant command or request excerpt with placeholders. Never include real values, session data or sensitive arguments. Explain each operation separately, even within a 15-minute approval.
 
 ```sh
 # Standard input

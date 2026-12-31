@@ -1,6 +1,8 @@
 # Notifications
 
-Open the host address in your enrolled browser to check for requests at any time. To get alerts as well, connect one webhook on the host. A notification includes a link to the page. Approval still requires Face ID or Touch ID.
+Open the host address in your enrolled browser to check for requests at any time. To get alerts as well, connect one webhook on the host. A notification links to the request. The link alone doesn't let anyone read it or deny it.
+
+If the browser has lost its cookie, tap **Unlock requests** and use your existing passkey. This restores access to the inbox and the linked request. To approve, review the details, tap **Approve** and confirm separately with your passkey.
 
 ## Connect a webhook
 
@@ -99,8 +101,7 @@ For Discord, create a webhook and keep `wait=true` to request confirmation.
 {"notify": {"url": "https://discord.com/api/webhooks/YOUR/WEBHOOK?wait=true", "body": {"content": "{{title}}\n{{link}}"}}}
 ```
 
-Some chat apps open links in a browser of their own, which may lack your enrollment cookie. If that happens, look in the
-app's settings for a way to open links in Safari or Chrome.
+Some chat apps open links in their own browser. If it can't use your passkey, open the link in Safari or Chrome.
 
 ## Anything else
 
@@ -115,6 +116,7 @@ Omit `body` to receive the default JSON event.
 | `request` | An agent asks for something | that request |
 | `join` | A new computer wants to join | the characters to compare |
 | `removed` | A computer can no longer ask | what is waiting |
+| `removal_unsaved` | A computer is blocked until restart and the owner needs to retry removal | what is waiting |
 | `phone` | One more phone can approve | what is waiting |
 
 Within `"v": 1` no field is renamed or removed, and none gets another meaning. New fields and new kinds of event may be

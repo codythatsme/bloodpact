@@ -5,7 +5,7 @@ priv const PASSWORD: str = "Ab/c\"d\\e &+=%é<{{otp}}>"
 
 priv fn filled() -> Secrets {
     let s = Secrets.new()
-    s.set("username", "someone")
+    s.set_public_username("someone")
     s.set("password", PASSWORD)
     s.set("otp", "123456")
     s.set("basic", "c29tZW9uZTp4")
@@ -74,9 +74,11 @@ test "hidden wherever it is, also where copies touch or overlap" {
     let s = Secrets.new()
     defer Secrets.close(move s)
     s.set("password", "abab")
-    s.set("username", "someone")
+    s.set_public_username("someone")
     assert shown(s.hide(b"xababy ababab ababababz")) == "x[hidden by bloodpact]y [hidden by bloodpact] [hidden by bloodpact]z"
     assert shown(s.hide(b"someone")) == "someone" && s.hide("").is_empty()
+    s.set("username", "concealed")
+    assert shown(s.hide(b"concealed")) == "[hidden by bloodpact]"
     assert s.hide(b"\x00\xffabab\xfe") == b"\x00\xff[hidden by bloodpact]\xfe".to_vec()
 }
 

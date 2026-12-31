@@ -169,6 +169,7 @@ export function makePhone(origin, aaguid = 'fbfc3007154e4ecc8c0b6e020557d7bd') {
 }
 
 // ---- independent fixtures for the service files
+export const browserCookie = (wrapping, phone) => '__Host-vault-list=' + b64u(sha(Buffer.concat([wrapping, Buffer.from('bloodpact list 1\n' + phone.id)])));
 export const passkeys = phones => JSON.stringify(phones.map(p => ({id: p.id, key: p.key.toString('base64'), added: p.added}))).replaceAll('/', '\\/');
 const bindingContext = Buffer.from("bloodpact provider connection 1");
 export const connection = (scope = account, credential = token, instance = hex(16)) => ({provider: '1password', method: 'service-account', scope, instance, credential});

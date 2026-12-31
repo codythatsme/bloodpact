@@ -41,8 +41,9 @@ function lines(e, opened) {
 
 /** Opens a page as `phone` would, with the cookie it has. `agent` is what its browser calls itself. `text()` is what shows, `text(true)` with "Full request" opened, and `went` where a button led. */
 export async function openPage(url, phone, agent = 'Mozilla/5.0 (iPhone)') {
-  const {origin, pathname, hash} = new URL(url), page = {went: null}; let closed = false;
+  const {origin, pathname, hash} = new URL(url), page = {went: null, requests: []}; let closed = false;
   const get = async (p, o = {}) => {
+    page.requests.push([o.method || 'GET', p]);
     const r = await fetch(new URL(p, origin), {...o, headers: {origin, ...(phone.cookie && {cookie: phone.cookie}), ...o.headers}, signal: AbortSignal.timeout(10000)}), [set, ...more] = r.headers.getSetCookie();
     // A phone keeps a cookie with this name only if all of these are there and nothing else is.
     if (set) { const [kept, ...rest] = set.split('; '); if (more.length || !/^__Host-[a-z-]+=[\w-]+$/.test(kept) || rest.join() !== 'Path=/,Max-Age=34560000,Secure,HttpOnly,SameSite=Strict') throw Error('the phone would not keep this cookie: ' + set); phone.cookie = kept; }
@@ -52,7 +53,7 @@ export async function openPage(url, phone, agent = 'Mozilla/5.0 (iPhone)') {
   const timers = [], b = x => b64u(Buffer.from(Array.from(x))), raw = s => Buffer.from(s, 'base64url');
   const strict = k => { if (k.userVerification !== 'required' && k.authenticatorSelection?.userVerification !== 'required') throw Error('the page did not ask for Face ID'); };
   const credentials = {
-    async get({publicKey: k}) { strict(k); if (!k.allowCredentials.some(c => b(c.id) === phone.id)) throw Error('the page did not ask for this phone'); const a = phone.sign(b(k.challenge), {rp: k.rpId, from: origin}); return {rawId: raw(a.id), response: {clientDataJSON: raw(a.client), authenticatorData: raw(a.auth), signature: raw(a.signature)}}; },
+    async get({publicKey: k}) { strict(k); if (k.allowCredentials.length && !k.allowCredentials.some(c => b(c.id) === phone.id)) throw Error('the page did not ask for this phone'); const a = phone.sign(b(k.challenge), {rp: k.rpId, from: origin}); return {rawId: raw(a.id), response: {clientDataJSON: raw(a.client), authenticatorData: raw(a.auth), signature: raw(a.signature)}}; },
     async create({publicKey: k}) { strict(k); const a = phone.enroll(b(k.challenge)); return {response: {clientDataJSON: raw(a.client), getAuthenticatorData: () => raw(a.auth)}}; }};
   const location = {pathname, origin, hash, get href() { return url; }, set href(to) { page.went = new URL(to, url).href; }}, later = f => (...a) => { if (closed) return 0; const t = f(...a).unref(); timers.push(t); return t; };
   const document = watched({title: '', hidden: false, body, getElementById: i => ids[i] ?? null, createElement: t => new Element(t), createTextNode: String});

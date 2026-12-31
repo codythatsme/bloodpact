@@ -116,7 +116,7 @@ priv fn set_up(h: Here, change: Option<str>, origin: Option<str>, port: Option<u
         say("\nApprove this test on your phone. It releases nothing. Open ${config.site.text()} to see requests.\n$WAITING")
         let result = report_test(ask(host, plain("test"))?)?
         if result != 0 {
-            say("The phone test didn't pass. Run sudo bloodpact host setup to try again.\nIf the phone says No access yet, run sudo bloodpact enroll first.")
+            say("The phone test didn't pass. Unlock requests with your passkey, then run sudo bloodpact host setup to try again.\nIf you don't have the passkey, run sudo bloodpact enroll first.")
             return result
         }
     }

@@ -44,7 +44,7 @@ A proxy error is expected until [host setup](../README.md#set-up-a-host) starts 
 - Use an HTTPS hostname with an optional port, such as `https://approve.example.org:8443`. Omit paths, queries, credentials and fragments.
 - Forward every path and keep the original `Host` header, including a nonstandard external port. Preserve the browser's `Origin`, cookies and response headers. Leave `Origin` absent when the client sends none.
 - Forward request and response bodies unchanged, including binary data and streaming responses. Disable caching, retries, challenge pages and redirects. Pass client disconnects upstream. Allow long requests to stay open for several minutes.
-- Keep local HTTP on loopback. [Restrict access to the proxy](../SECURITY.md#trust-boundaries) and avoid logging cookies, bodies, query strings or authorization headers.
+- Keep local HTTP on loopback. [Restrict access to the proxy](../SECURITY.md#trust-boundaries). Keep request paths, query strings, bodies, cookies and authorization headers out of logs. Enrollment codes travel in POST bodies.
 
 ## Check the connection
 
@@ -57,6 +57,6 @@ Run `bloodpact doctor` on the host to check that HTTPS reaches the local service
 | HTTP 421 | Preserve the original hostname and external port. |
 | Something else answers | Check the upstream, any login page in front of the proxy, redirects and caches. |
 | Requests time out or continue after cancellation | Check proxy buffering, idle timeouts, retry settings and disconnect handling. |
-| Phone says it has no access | Use the browser you enrolled. If its cookie is gone, [enroll again](maintenance.md#phones-and-computers). |
+| Requests locked | Tap **Unlock requests** and use your existing passkey. If you no longer have the passkey, [enroll again](maintenance.md#phones-and-computers). |
 
 If you [change the public origin](maintenance.md#change-settings), enroll the phone again and reconnect joined computers.

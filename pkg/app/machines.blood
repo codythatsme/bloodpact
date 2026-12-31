@@ -86,11 +86,13 @@ priv fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, st
         fail Refused { message: if h.spot is .Host { "This computer is the host. Run this on a computer that joined it." } else { "This computer hasn't joined a host, so there's nothing to leave." } }
     }
     defer core.Joined.close(move j)
+    let unsaved = false
     let why = try {
         match ask_host(h, j, plain("leave"))? {
             .None => "it doesn't know this computer, or something on the way said so."
             .Some(text) => {
                 let said = std.json.decode_bytes<Status>(text) catch { _ => fail unavailable() }
+                unsaved = said.status == "removal_unsaved"
                 if said.status is "left" | "removed" { "" } else { "it said ${said.status}." }
             }
         }
@@ -100,6 +102,7 @@ priv fn leave(h: Here) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, st
     }
     for name in [CLOCK, JOINING, JOINED] { forget(h, name)? }
     sweep(h)?
+    if unsaved { fail Refused { message: "Deleted the local key. ${unsaved_removal(j.name)}" } }
     std.sys.Stdio.write_out("left\n")?
     if !why.is_empty() { std.sys.Stdio.eprintln("The host didn't confirm it: ${why.lines()[0]}\nThis computer can't ask any more. To make sure that it is off the host's list, run there: bloodpact remove ${quoted(j.name)}") }
     0
@@ -149,12 +152,16 @@ priv fn ago(then: u64, now: u64) -> str {
     "$n $unit${if n == 1 { "" } else { "s" }} ago"
 }
 
+priv fn unsaved_removal(name: str) -> str {
+    "The host blocked ${quoted(name)} but couldn't save the removal. A copy of its key could work after a restart.\nFix storage on the host, then run there before restarting: bloodpact remove ${quoted(name)}"
+}
+
 priv fn remove(h: Here, name: str) -> u8 needs { Asking, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let answer = ask(h, std.json.encode(NameRequest { action: "remove", name: name.clone() }))?
+    if answer.status == "removal_unsaved" { fail Refused { message: unsaved_removal(answer.name) } }
     // The same word without a name would be about whoever asked.
     if answer.status != "removed" || answer.name.is_empty() { return report(answer)? }
     std.sys.Stdio.write_out("removed\n")?
-    if answer.unsaved == "yes" { std.sys.Stdio.eprintln("The host couldn't save that, so after a restart ${quoted(answer.name)} could ask again. Its log says why. Make room on the disk if it is full, then run this once more.") }
     std.sys.Stdio.eprintln("${quoted(answer.name)} can't ask any more. It may still have what it was given before, so change those passwords and keys if you don't trust it.")
     0
 }

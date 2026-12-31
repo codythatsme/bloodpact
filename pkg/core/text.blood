@@ -56,14 +56,3 @@ pub fn is_low(s: [u8], extra: str) -> bool {
 priv fn is_low_alnum(c: u8) -> bool { std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) }
 
 priv fn has_byte(s: [u8], c: u8) -> bool { s.find_byte(0, s.len(), c) < s.len() }
-
-/// The start of `s`, at most `most` characters, and how many characters that leaves out.
-priv fn first(s: str, most: u64) -> (str, u64) {
-    let out = ""
-    let n: u64 = 0
-    for c in s.chars() {
-        if n < most { out.push_scalar(c) }
-        n += 1
-    }
-    (out, if n > most { n - most } else { 0 })
-}

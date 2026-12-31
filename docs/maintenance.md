@@ -12,7 +12,7 @@ Live checks and lookups count toward [1Password limits](https://www.1password.de
 
 For clipboard delivery on Linux, install `timeout` and a desktop tool (`wl-clipboard` for Wayland, `xclip` or `xsel` for X11). Run `bloodpact give --help` for other destinations.
 
-Keep logs private. They can include titles, machine names, websites and timestamps.
+Keep logs private. They can include titles, field names, machine names, website paths, command arguments, reasons and timestamps.
 
 ```sh
 # Linux
@@ -24,9 +24,12 @@ sudo tail -n 30 /private/var/db/org.local.bloodpact/bloodpact.log
 ## Phones and computers
 
 - **Add a phone** with `sudo bloodpact enroll` on the host. Keep the QR code and manual code private.
+- **Cleared browser data** — Tap **Unlock requests** and use your existing passkey. This restores viewing and denial access without approving anything or using another enrollment slot.
 - **Lost phone** — Run `sudo bloodpact enroll --replace` on the host. Completing enrollment replaces all existing approval devices. Remove the lost device from passkey sync and check `bloodpact machines` for unexpected joins.
 - **Lost computer** — Run `bloodpact remove "Linux box"` on the host using the name from `bloodpact machines`. If the change couldn't be saved, fix the storage problem and retry before restarting. Revoking an approval alone still allows new requests.
 - **Leaving a host** — Run `bloodpact leave` on the client. If the host didn't confirm, remove the computer on the host too. Never copy `host.json` between accounts or computers.
+
+If the host can't save a removal, `remove` and `leave` exit with an error. The host blocks the computer immediately and `leave` deletes its local key. A retained key could work again after a restart. Fix storage and retry `bloodpact remove NAME` on the host before restarting, even if the computer has disappeared from the list.
 
 If you suspect compromise, revoke the service account in [1Password](https://start.1password.com/developer-tools/active) from a trusted device. Review the log, rotate exposed credentials and sign out affected sessions.
 

@@ -3,7 +3,7 @@ namespace host
 
 priv const HTML: str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Bloodpact</title><link rel="stylesheet" href="/app.css"></head>
 <body><main><p class="eyebrow" id="host">Bloodpact</p><h1 id="title">Checking…</h1><p id="check"></p><p id="lead"></p><dl id="facts"></dl><details id="more" hidden><summary>Full request</summary><pre id="raw"></pre></details></main>
-<footer><p id="cut"></p><label id="ask" hidden>Setup code<input id="code" maxlength="12" placeholder="ABCD-2345" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label><p id="note" role="status"></p><div id="actions"></div></footer><script src="/app.js"></script></body></html>"#
+<footer><p id="warning"></p><label id="ask" hidden>Setup code<input id="code" maxlength="12" placeholder="ABCD-2345" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label><p id="note" role="status"></p><div id="actions"></div></footer><script src="/app.js"></script></body></html>"#
 
 priv const STYLE: str = r#":root{--bg:#f4f5f3;--card:#fff;--ink:#17201d;--soft:#5c6863;--line:#dfe4e0;--go:#0f6b55;--goink:#fff;--bad:#a4262c}
 @media(prefers-color-scheme:dark){:root{--bg:#111513;--card:#1b211e;--ink:#eef2ef;--soft:#a3b0aa;--line:#2d3632;--go:#4cc3a1;--goink:#06231b;--bad:#ff8a8a}}
@@ -15,10 +15,10 @@ main{flex:1;width:100%;max-width:520px;margin:0 auto;padding:max(28px,env(safe-a
 dl{margin:0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px 16px}dl:empty{display:none}
 dl div{padding:12px 0;border-bottom:1px solid var(--line)}dl div:last-child{border:0}dt{font-size:14px;color:var(--soft)}dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere;overflow:hidden}
 details{margin:14px 0 0;color:var(--soft);font-size:15px}summary{min-height:44px;display:flex;align-items:center;cursor:pointer}summary::after{content:"›";margin-left:8px;transition:transform .15s}[open] summary::after{transform:rotate(90deg)}pre{margin:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monospace}
-#note{margin:0 0 12px;font-size:15px;color:var(--soft)}#note.bad{color:var(--bad)}#note:empty,#cut:empty{display:none}
+#note{margin:0 0 12px;font-size:15px;color:var(--soft)}#note.bad{color:var(--bad)}#note:empty,#warning:empty{display:none}
 footer{position:sticky;bottom:0;width:100%;max-width:520px;margin:0 auto;padding:12px 20px max(20px,env(safe-area-inset-bottom));background:var(--bg)}
 footer::before{content:"";position:absolute;inset:-28px 0 100%;background:linear-gradient(transparent,var(--bg));pointer-events:none}
-#actions{display:grid;gap:10px}#cut{margin:0 0 12px;font-size:15px;font-weight:600;color:var(--bad);white-space:pre-line}
+#actions{display:grid;gap:10px}#warning{margin:0 0 12px;font-size:15px;font-weight:600;color:var(--bad);white-space:pre-line}
 label{display:block;font-size:15px;color:var(--soft)}label[hidden]{display:none}input{width:100%;min-height:60px;margin:6px 0 12px;padding:8px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font:700 28px ui-monospace,monospace;letter-spacing:.08em;text-align:center;text-transform:uppercase}
 button{min-height:52px;overflow-wrap:anywhere;padding:8px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);font:600 17px -apple-system,system-ui,sans-serif;text-wrap:balance}
 button.go{border-color:var(--go);background:var(--go);color:var(--goink)}button:disabled{opacity:.5}button:focus-visible{outline:3px solid var(--go);outline-offset:2px}"#
@@ -36,24 +36,45 @@ function facts(rows){$("facts").replaceChildren(...rows.filter(r=>r[1]).map(([k,
 function buttons(list){$("actions").replaceChildren(...list.map(([label,go,run])=>{const b=document.createElement("button");b.textContent=label;if(go)b.className="go";b.onclick=run;return b}))}
 function check(code){$("check").replaceChildren(...code.split("-").filter(Boolean).map(t=>{const s=document.createElement("span");s.textContent=t;return s}))}
 function busy(on){for(const b of $("actions").children)b.disabled=on}
-function finish(title,lead){clearInterval(clock);facts([]);$("ask").hidden=true;$("more").hidden=true;$("cut").textContent="";check("");buttons([["Requests",false,()=>{location.href="/"}]]);show(title,lead)}
+function finish(title,lead){clearInterval(clock);facts([]);$("ask").hidden=true;$("more").hidden=true;$("raw").textContent="";$("warning").textContent="";check("");buttons([["Requests",false,()=>{location.href="/"}]]);show(title,lead)}
 async function post(path,body){const r=await fetch(path,{method:"POST",body:JSON.stringify(body)});return[r.ok,await r.json().catch(()=>({}))]}
 // Some apps open links in a browser of their own, where Face ID never works for this page.
 function failed(e,what){say((e.name==="NotAllowedError"?"Cancelled.":"Couldn't "+what+": "+e.message+".")+" If it keeps failing, use Safari or Chrome.",true)}
 const ends={approved:"Already approved",denied:"Already denied",gone:"Request closed"},closed=how=>finish(ends[how]||ends.gone);
+async function proof(o,challenge){
+  const allowCredentials=(o.keys||[]).map(k=>({type:"public-key",id:bytes(k),transports:["internal"]}));
+  const c=await navigator.credentials.get({publicKey:{rpId:o.rp,challenge:bytes(challenge),userVerification:"required",timeout:120000,allowCredentials}});
+  return {id:text(c.rawId),client:text(c.response.clientDataJSON),auth:text(c.response.authenticatorData),signature:text(c.response.signature)};
+}
+function locked(){
+  drawn="";finish("Requests locked","Use your passkey to see requests in this browser. Unlocking won't approve anything.");
+  buttons([["Unlock requests",true,unlock],["Set up this phone",false,()=>{location.href="/enroll"}]]);
+}
+async function unlock(){
+  busy(true);say("");
+  try{
+    const[ready,o]=await post("/api/unlock/start",{});
+    if(!ready)throw Error("No connection");
+    const[ok]=await post("/api/unlock/finish",await proof(o,o.challenge));
+    if(ok)return kind==="a"&&id?request().catch(()=>closed()):home();
+    say("Passkey not accepted. Use a passkey enrolled on this host.",true);
+  }catch(e){failed(e,"unlock requests")}
+  busy(false);
+}
 async function approve(o,challenge){
   busy(true);say("");
   try{
-    const c=await navigator.credentials.get({publicKey:{rpId:o.rp,challenge:bytes(challenge),userVerification:"required",timeout:120000,allowCredentials:o.keys.map(k=>({type:"public-key",id:bytes(k),transports:["internal"]}))}});
-    const[ok,r]=await post("/api/decide/"+id,{decision:"allow",id:text(c.rawId),client:text(c.response.clientDataJSON),auth:text(c.response.authenticatorData),signature:text(c.response.signature)});
+    const[ok,r]=await post("/api/decide/"+id,{decision:"allow",...await proof(o,challenge)});
     if(ok)return finish("Approved");
+    if(r.error==="locked")return locked();
     if(ends[r.error])return closed(r.error);
     say(r.error?"Not accepted. Try again.":"No connection. Try again.",true);
   }catch(e){failed(e,"approve")}
   busy(false);
 }
 async function request(){
-  const r=await fetch("/api/request/"+id);if(!r.ok)return closed((await r.json().catch(()=>({}))).error);
+  const r=await fetch("/api/request/"+id);if(r.status===403)return locked();
+  if(!r.ok)return closed((await r.json().catch(()=>({}))).error);
   const o=await r.json(),m=o.machine,warn=[],type={use:"Web request",give:"Release",create:"New login",join:"New computer",test:"Test"}[o.kind];
   const names={username:"username",password:"password",credential:"API key",otp:"one-time code",basic:"username and password"},list=f=>f.map(x=>names[x]||x).join(", ");
   $("host").textContent=o.host;
@@ -64,8 +85,8 @@ async function request(){
   if(o.kind==="use"){
     show(o.title);
     card(["From",m],["Goes to",o.site],["Sends",list(Object.keys(names).filter(f=>o.fills.includes(f)))],["Request",o.request]);
-    $("raw").textContent=[...o.headers,"",o.body].join("\n").trim();$("more").hidden=!$("raw").textContent;
-    if(o.cut)warn.push(o.cut===1?"Last character not shown":"Last "+o.cut.toLocaleString("en")+" characters not shown");
+    $("raw").textContent=[o.request,...o.headers,"",o.body].join("\n");
+    $("more").hidden=!o.headers.length&&!o.body;
   }else if(o.kind==="give"){show(o.title);card(["Goes to",m],["Sends",list(o.fields)],["Agent's reason",o.purpose])}
   else if(o.kind==="create"){show(o.title);card(["From",m],["Website",o.site],["Username",o.username])}
   else if(o.kind==="join"){
@@ -78,7 +99,7 @@ async function request(){
     $("lead").textContent="Approve once, or let "+m+" repeat without asking for "+o.minutes+" minutes. This covers "+scope+".";
   }
   if(o.others.length)warn.push("Also requested by "+o.others.join(" and "));
-  $("cut").textContent=warn.join("\n");
+  $("warning").textContent=warn.join("\n");
   const choices=[["Approve",true,()=>approve(o,o.once)]];
   if(o.window)choices.push(["Approve for "+o.minutes+" minutes",false,()=>approve(o,o.window)]);
   choices.push(["Deny",false,async()=>{
@@ -86,6 +107,7 @@ async function request(){
     try{
       const[ok,r]=await post("/api/decide/"+id,{decision:"deny"});
       if(ok)return finish("Denied");
+      if(r.error==="locked")return locked();
       if(ends[r.error])return closed(r.error);
     }catch{}
     busy(false);say("Not sent. Try again.",true);
@@ -94,18 +116,16 @@ async function request(){
   const tick=()=>{const left=o.expires-Math.floor(Date.now()/1000);if(left<=0)return closed();document.title=left+"s left · Bloodpact"};
   clock=setInterval(tick,1000);tick();
 }
-// What is waiting. It never asks for Face ID: that always means yes to the one request on the screen.
+// Poll only while unlocked. A passkey prompt always needs a tap.
 let drawn="";
 async function home(){
   try{
     if(!document.hidden){
       const r=await fetch("/api/waiting");
-      if(!r.ok&&r.status!==403)throw 0;
+      if(r.status===403)return locked();
+      if(!r.ok)throw 0;
       const text=await r.text();
-      if(r.status===403&&text!==drawn){
-        drawn=text;finish("No access yet","Approve a request in this browser first.");
-        buttons([["Set up this phone",false,()=>{location.href="/enroll"}]]);
-      }else if(text!==drawn){
+      if(text!==drawn){
         const o=JSON.parse(text);drawn=text;$("host").textContent=o.host;
         show(o.waiting.length?"Requests":"No requests");
         facts(o.news.map(n=>[new Date(n.at*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),n.title]));
@@ -121,9 +141,9 @@ function enroll(){
   $("ask").hidden=false;
   buttons([["Continue",true,async()=>{
     const t=$("code").value.toUpperCase().replace(/[^A-Z0-9]/g,""),code=t.slice(0,4)+"-"+t.slice(4);
-    busy(true);const r=await fetch("/api/enroll/"+code).catch(()=>({}));busy(false);
-    if(!r.ok)return say(r.status===404?"Code wrong, expired or used. "+NOT_YOU:"No connection. Try again.",true);
-    register(code,await r.json());
+    busy(true);const[ok,r]=await post("/api/enroll/start",{code}).catch(()=>[false,{}]);busy(false);
+    if(!ok)return say(r.error==="gone"?"Code wrong, expired or used. "+NOT_YOU:"No connection. Try again.",true);
+    $("code").value="";register(code,r);
   }]]);
   $("code").onkeydown=e=>{if(e.key==="Enter")$("actions").firstChild.click()};
   // The square on the host's screen has the code in it. It doesn't stay in the address, which other apps may see.
@@ -136,7 +156,7 @@ function register(code,o){
     busy(true);say("");
     try{
       const c=await navigator.credentials.create({publicKey:{rp:{id:o.rp,name:"Bloodpact"},user:{id:bytes(o.user),name:o.host+" approvals",displayName:o.host+" approvals"},challenge:bytes(o.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],authenticatorSelection:{authenticatorAttachment:"platform",residentKey:"required",userVerification:"required"},attestation:"none",timeout:300000}});
-      const[ok,e]=await post("/api/enroll/"+code,{client:text(c.response.clientDataJSON),auth:text(c.response.getAuthenticatorData())});
+      const[ok,e]=await post("/api/enroll/finish",{code,client:text(c.response.clientDataJSON),auth:text(c.response.getAuthenticatorData())});
       if(ok){finish("Phone added","Add the next page to your Home Screen.");return buttons([["Requests",true,()=>{location.href="/"}]])}
       if(e.error==="gone"){enroll();return say("Code expired or used. "+NOT_YOU,true)}
       say(e.error==="manager"?"That password manager cannot hold the approval passkey. Delete it there, then choose "+keeper+".":e.error==="full"?"Limit of 3 phones reached.":e.error==="unavailable"?"Not added. "+o.host+" can't read its passkeys.":"Passkey not verified. Try again.",true);

@@ -48,6 +48,8 @@ priv shareable service Desk {
     /// Opens a window for an answer that came at `answered`, unless all were ended since.
     fn allow(machine: str, window: str, minutes: u64, answered: u64) -> bool
     fn revoke(machine: str)
+    fn start_unlock() -> str
+    fn finish_unlock(signed: str) -> bool
     fn open_setup(alone: bool) -> str
     fn setup(code: str) -> Option<core.Setup>
     fn is_set_up(code: str) -> Option<bool>
@@ -96,6 +98,8 @@ pub layer Desk.Memory(name: str, machines: core.Machines, gap: u64): Desk needs 
     fn were_ended(machine: str, since: u64) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.were_ended(machine, since) } }
     fn allow(machine: str, window: str, minutes: u64, answered: u64) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.allow(machine, window, minutes, answered, native.ticks()) } }
     fn revoke(machine: str) { std.sync.Shared.with_mutex(board) { mut b => b.revoke(machine, native.ticks()) } }
+    fn start_unlock() -> str { std.sync.Shared.with_mutex(board) { mut b => b.start_unlock(native.ticks()) } }
+    fn finish_unlock(signed: str) -> bool { std.sync.Shared.with_mutex(board) { mut b => b.finish_unlock(signed, native.ticks()) } }
     fn open_setup(alone: bool) -> str { std.sync.Shared.with_mutex(board) { mut b => b.open_setup(alone, native.ticks()) } }
     fn setup(code: str) -> Option<core.Setup> { std.sync.Shared.with_mutex(board) { mut b => b.setup(code, native.ticks()) } }
     fn is_set_up(code: str) -> Option<bool> { std.sync.Shared.with_mutex(board) { mut b => b.is_set_up(code, native.ticks()) } }

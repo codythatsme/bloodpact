@@ -88,7 +88,7 @@ priv fn handle(h: Context, caller: std.os.BorrowedFd, from: core.Sender, ask: co
         "leave" => {
             let gone = Roll.leave(me.key)?
             tell_removed("leave", gone)
-            core.said("left")
+            core.said(if gone.saved { "left" } else { "removal_unsaved" })
         }
         // The answer to its first one may have been lost, so it can ask again. It's the same machine as before.
         "join" if from.rank is .Machine => joined(h, me)

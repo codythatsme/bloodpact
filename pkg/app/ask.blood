@@ -35,8 +35,6 @@ priv struct Answer {
     priv local_port: str = ""
     priv setup: str = ""
     priv phones: str = ""
-    /// "yes" if the host did it, but it will be undone at its next start.
-    priv unsaved: str = ""
 }
 
 priv const UNAVAILABLE: str = "Bloodpact is unavailable or the input was invalid. Check status before retrying."
