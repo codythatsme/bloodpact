@@ -11,7 +11,7 @@ for file in /usr/bin/bloodpact /usr/local/bin/bloodpact; do
     [[ ! -e $file && ! -L $file ]] || { echo "Refusing to replace $file."; exit 1; }
 done
 if [[ $target == macos-arm64 ]]; then
-    if [[ ! -e $base.pkg && ${PRIVATE_BUILD:-} == true ]]; then exit 0; fi
+    if [[ ! -e $base.pkg && -n ${RELEASE_TAG:-} ]]; then exit 0; fi
     if pkgutil --pkg-info org.local.bloodpact.cli >/dev/null 2>&1; then exit 1; fi
     cli=/usr/local/bin/bloodpact
     sudo -n installer -pkg "$base.pkg" -target /

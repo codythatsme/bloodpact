@@ -12,7 +12,7 @@ for t in $(bloodpact_targets); do
     [[ -f $sums && ! -L $sums ]] || { echo "Missing checksums for $t." >&2; exit 1; }
     expected=("bloodpact-$t.tar.gz")
     if [[ $t == linux-* ]]; then expected+=("bloodpact-$t.deb" "bloodpact-$t.rpm")
-    elif [[ ${PRIVATE_BUILD:-} != true || -f bloodpact-$t.pkg ]]; then expected+=("bloodpact-$t.pkg"); fi
+    elif [[ -f bloodpact-$t.pkg ]]; then expected+=("bloodpact-$t.pkg"); fi
     for f in "${expected[@]}"; do
         [[ -s $f && -f $f && ! -L $f ]] || { echo "Missing or invalid release asset $f." >&2; exit 1; }
     done

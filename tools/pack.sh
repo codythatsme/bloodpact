@@ -33,12 +33,13 @@ if [[ $target == macos-arm64 ]]; then
     cp "$box/bloodpact/"{LICENSE,THIRD-PARTY-NOTICES} "$payload/usr/local/share/doc/bloodpact/"
     if [[ ${1:-} == --local ]]; then
         pkgbuild --root "$payload" --install-location / --identifier org.local.bloodpact.cli --version "$version" "$out/$base.pkg"
-    elif [[ -n ${APPLE_CERTIFICATES:-} ]]; then
+    elif [[ -n ${APPLE_CERTIFICATES:-} || -n ${APPLE_CERTIFICATES_PASSWORD:-} || -n ${APPLE_TEAM_ID:-} ||
+            -n ${NOTARY_KEY:-} || -n ${NOTARY_KEY_ID:-} || -n ${NOTARY_ISSUER:-} ]]; then
+        # Any signing configuration requires the complete set of credentials.
         tools/sign-mac.sh "$payload" "$version" "$out/$base.pkg"
         cp "$payload/usr/local/bin/bloodpact" "$box/bloodpact/bloodpact"
-    elif [[ ${PRIVATE_BUILD:-} != true ]]; then
-        echo 'Developer ID signing and notarization are required for public releases.' >&2
-        exit 1
+    else
+        echo 'No Apple credentials configured. Packaging the ad hoc signed Mac archive only.'
     fi
     codesign --verify --strict "$box/bloodpact/bloodpact"
     COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel -C "$box" -czf "$out/$base.tar.gz" bloodpact

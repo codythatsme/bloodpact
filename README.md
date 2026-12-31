@@ -8,6 +8,8 @@ Bloodpact lets coding agents request 1Password logins from the command line. You
 curl -fsSL https://github.com/codythatsme/bloodpact/releases/latest/download/install.sh | bash
 ```
 
+**macOS** — This build has no Apple Developer ID signature or notarization. A signed binary is coming soon.
+
 Hosts run on Linux with systemd or macOS 15+ on Apple silicon. [Check prerequisites](docs/install.md#host-prerequisites) and use disposable logins during the beta.
 
 ## Set up a host

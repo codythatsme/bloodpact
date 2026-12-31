@@ -23,7 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
             pkgutil --expand-full "$base.pkg" "$tmp/expanded"
             cmp "$file" "$tmp/expanded/Payload/usr/local/bin/bloodpact"
             if [[ -n ${RELEASE_TAG:-} ]]; then pkgutil --check-signature "$base.pkg"; xcrun stapler validate "$base.pkg"; fi
-        else [[ ${PRIVATE_BUILD:-} == true ]]; fi
+        else [[ -n ${RELEASE_TAG:-} ]]; fi
     else
         [[ $(ar t "$base.deb") == $'debian-binary\ncontrol.tar.xz\ndata.tar.xz' ]]
         [[ $(dpkg-deb -f "$base.deb" Architecture) == "$(dpkg --print-architecture)" ]]
