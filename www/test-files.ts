@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 const html = readFileSync('dist/index.html', 'utf8')
 const installer = readFileSync('installer.html', 'utf8').match(/<code>(.+)<\/code>/)?.[1]
-assert.ok(installer && readFileSync('../README.md', 'utf8').includes('\n' + installer + '\n'))
+assert.ok(installer && readFileSync('../README.md', 'utf8').includes('\n' + installer.replaceAll('<wbr>', '') + '\n'))
 assert.equal(html.includes(installer), process.env.BLOODPACT_INSTALLER === '1')
 assert.equal(html.includes('First release pending'), process.env.BLOODPACT_INSTALLER !== '1')
 assert.equal(html.includes('{{'), false)
