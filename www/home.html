@@ -25,7 +25,6 @@
           <source src="assets/handoff.webm" type="video/webm">
         </video>
       </div>
-      <button class="replay" hidden aria-label="Replay handoff" title="Replay handoff"><i data-icon="replay"></i></button>
     </section>
     <section class="story" id="how">
       <div class="wrap">
@@ -35,16 +34,16 @@
             <div class="drawing">
               <div class="console sketch">
                 <div><b></b><b></b><b></b><small>Agent session</small></div>
-                <code><strong>$</strong> bloodpact give<br>&nbsp; --title Staging …<br><em>Waiting for approval…</em></code>
+                <code><strong>$</strong> bloodpact give<br>&nbsp; --title GitHub …<br><em>Waiting for approval…</em></code>
               </div>
             </div>
             <h3>The agent asks</h3>
-            <p>Claude Code or Codex requests a password from your dedicated 1Password vault.</p>
+            <p>Claude Code or Codex requests a password or token from your dedicated 1Password vault.</p>
           </li>
           <li>
             <div class="drawing">
               <div class="mobile sketch"><div>9:41</div></div>
-              <div class="alert sketch"><img src="/key.svg" alt="" width="34" height="34"><div><b>Release Staging to Mac</b><small>An agent on Mac wants to use this.</small></div></div>
+              <div class="alert sketch"><img src="/key.svg" alt="" width="34" height="34"><div><b>Release GitHub to Mac</b><small>An agent on Mac wants to use this.</small></div></div>
             </div>
             <h3>You get a notification</h3>
             <p>Open the request from a webhook alert, or check the approval page on your iPhone.</p>
@@ -86,10 +85,9 @@
       <button class="close" aria-label="Close demo" autofocus><i data-icon="close"></i></button>
       <div class="demo">
         <div class="walkthrough">
-          <small class="eyebrow">Interactive demo</small>
           <h2 id="demo-title">Try a request</h2>
           <div class="steps">
-            <button data-step="request"><span>1</span><strong>Request</strong><small>Codex needs the Staging password to sign in to a test registry.</small></button>
+            <button data-step="request"><span>1</span><strong>Request</strong><small>Codex needs a GitHub token to check CI in a private repo.</small></button>
             <button data-step="notification"><span>2</span><strong>Notification</strong><small>Tap the alert on the lock screen to open the request in Safari.</small></button>
             <button data-step="approval"><span>3</span><strong>Approval</strong><small>Check the login and destination. Approve once with Face ID or deny the request.</small></button>
             <button data-step="machines"><span>4</span><strong>Computers</strong><small>Invite up to 16 computers, one at a time. Only the Mac hosting Bloodpact needs 1Password.</small></button>
@@ -100,12 +98,12 @@
             <div class="terminal">
               <div class="titlebar"><i></i><i></i><i></i>Codex · Mac</div>
               <div class="session">
-                <p>› Check the registry login.</p>
-                <pre>$ bloodpact give --title Staging \
-  --for "Check registry login" \
-  -- docker login registry.test \
-  -u demo --password-stdin</pre>
-                <p>Ready to request the password</p>
+                <p>› Which checks failed on PR #42?</p>
+                <pre>$ bloodpact give --title GitHub \
+  --env GH_TOKEN=token \
+  --for "Check CI on PR #42" \
+  -- gh pr checks 42</pre>
+                <p>Ready to request the GitHub token</p>
               </div>
             </div>
             <button class="cta" data-step="notification">Send request <i data-icon="arrow"></i></button>
@@ -148,7 +146,7 @@
                 <div class="lock-time"><span>Tuesday, September 9</span>9:41</div>
                 <button class="notification" data-step="approval">
                   <span class="app"><i data-icon="bell"></i></span>
-                  <span><b>Release Staging to Mac</b>An agent on Mac wants to use this.</span>
+                  <span><b>Release GitHub to Mac</b>An agent on Mac wants to use this.</span>
                   <small>now</small>
                 </button>
                 <div class="shortcuts" aria-hidden="true"><i data-icon="torch"></i><i data-icon="camera"></i></div>
@@ -156,12 +154,12 @@
               <div class="safari" hidden>
                 <div id="approval" class="review">
                   <small>approve.example</small>
-                  <h3>Staging</h3>
+                  <h3>GitHub</h3>
                   <dl>
                     <div><dt>Type</dt><dd>Release</dd></div>
                     <div><dt>Goes to</dt><dd>Mac</dd></div>
-                    <div><dt>Sends</dt><dd>password</dd></div>
-                    <div><dt>Agent’s reason</dt><dd>Check registry login</dd></div>
+                    <div><dt>Sends</dt><dd>token</dd></div>
+                    <div><dt>Agent’s reason</dt><dd>Check CI on PR #42</dd></div>
                   </dl>
                   <button class="approve" data-step="approved">Approve</button>
                   <button data-step="denied">Deny</button>
@@ -190,8 +188,6 @@
                       <li data-characters="P7FM-4KTR"><b>Build server</b> <span>Joined</span></li>
                     </ul>
                   </div>
-                  <button class="approve" data-step="machines">Add a computer</button>
-                  <button data-step="request"><i data-icon="replay"></i> Start over</button>
                 </div>
                 <div class="toolbar" aria-hidden="true">
                   <div><i data-icon="page"></i>approve.example<i data-icon="reload"></i></div>
@@ -199,6 +195,10 @@
                 </div>
               </div>
             </div>
+          </div>
+          <div class="demo-actions" hidden>
+            <button class="cta" data-step="machines"><span></span> <i data-icon="arrow"></i></button>
+            <button class="guide" data-step="request"><i data-icon="replay"></i> Start over</button>
           </div>
         </div>
       </div>
