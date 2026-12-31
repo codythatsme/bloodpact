@@ -24,6 +24,20 @@ done
 bash "$tools/formula.sh" "$RELEASE_TAG" > bloodpact.rb
 cat "$tools/targets.sh" "$tools/download.sh" > download.sh
 files+=(bloodpact.rb download.sh)
+if [[ ${PRIVATE_BUILD:-} != true ]]; then
+    {
+        cat "$tools/targets.sh"
+        echo "tag=$RELEASE_TAG"
+        echo "revision=$GITHUB_SHA"
+        echo "checksums='"
+        for t in $(bloodpact_targets); do
+            sha256sum "bloodpact-$t.tar.gz"
+        done
+        echo "'"
+        cat "$tools/install.sh"
+    } > install.sh
+    files+=(install.sh)
+fi
 {
     echo "# $RELEASE_TAG $GITHUB_SHA"
     sha256sum "${files[@]}"

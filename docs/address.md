@@ -53,4 +53,4 @@ Run `bloodpact doctor` on the host. It fetches `/v1/host` locally with the confi
 
 Changing the public origin requires enrolling the phone again and reconnecting joined computers. A local port change alone preserves the public address.
 
-[Return to host setup](../README.md#set-up-a-host)
+[Return to host setup](install.md#set-up-a-host)

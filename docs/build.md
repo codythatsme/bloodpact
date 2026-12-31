@@ -26,7 +26,7 @@ Then build and test. Keep that directory on `PATH` for future builds.
 
 The first build fetches the locked Blood packages. On Linux it also downloads and checks Zig 0.17.1 for the selected builder. To supply it yourself, set `ZIG` to the directory containing the matching `zig` binary. The build checks vendored sources, embeds the skill and scripts, runs guard rules, type checking, lint, Blood tests and end-to-end tests. Temporary test programs stay in `build/untested`. Only a successful full run produces `build/bloodpact`.
 
-The version of a local build starts with `0.0.0 dev-`. It is for development. For the host, run `sudo ./build/bloodpact host setup` from your regular account. [Client installation](install.md#get-the-program) works without sudo.
+The version of a local build starts with `0.0.0 dev-`. It is for development. For the host, run `sudo ./build/bloodpact host setup` from your regular account. For a local client, run `mkdir -p "$HOME/.local/bin" && install -m 755 build/bloodpact "$HOME/.local/bin/bloodpact"` and put that directory on your `PATH`.
 
 ## Why three targets need three builds
 
@@ -68,7 +68,7 @@ Use a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) titl
 1. On changes to `main`, [the workflow](../.github/workflows/release.yml) plans the tag and notes from the latest published release. Enable immutable releases on GitHub. Use a clean revision and the configured repository identity.
 2. Read-only build jobs test and stamp the exact revision on each native runner. Separate packaging jobs consume those binaries. Local packages use development versions.
 3. For a public Mac build configure `APPLE_CERTIFICATES` (base64 PKCS#12 containing Developer ID Application and Installer identities), `APPLE_CERTIFICATES_PASSWORD`, `APPLE_TEAM_ID`, `NOTARY_KEY` (base64 App Store Connect API key), `NOTARY_KEY_ID` and `NOTARY_ISSUER` in protected release secrets. [The signing script](../tools/sign-mac.sh) creates a temporary keychain and submits the signed installer to Apple. Private builds without identities omit the Mac installer.
-4. Fresh runners verify package contents and exercise installation. [Assembly](../tools/release-files.sh) requires the complete target set, checks exact checksums, generates the Homebrew formula and standalone downloader and creates a manifest bound to tag and revision.
+4. Fresh runners verify package contents and exercise installation. [Assembly](../tools/release-files.sh) requires the complete target set, checks exact checksums, generates the Homebrew formula, standalone downloader and public Bash installer and creates a manifest bound to tag and revision.
 5. Public releases sign that manifest using [Sigstore](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) and the release workflow's GitHub identity. Private builds omit the public log entry. The publish job checks tag availability, creates the release at the tested commit and verifies each immutable asset.
 
 Before inviting users, complete the [beta checklist](roadmap.md#before-public-distribution). Never use a real customer vault in CI.

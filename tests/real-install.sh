@@ -53,7 +53,14 @@ before=$(pid)
 [[ $before =~ ^[1-9][0-9]*$ && $(ps -p "$before" -o uid= | tr -d ' ') == "$(id -u "$name")" ]] || fail "Wrong daemon identity"
 [[ $(cat "$root/service.uid") == "$(id -u "$name")" ]] || fail "Incorrect socket peer identity"
 [[ $(owners "$root/config.json" "$root/wrapping.key" "$root/provider" "$state" | tr '\n' ' ') == "root:$name 640 root:$name 640 root:$name 750 $name:$name 711 " ]] || fail "Wrong owners or permissions"
-[[ ! -r $root/wrapping.key && ! -r $root/config.json && ! -e $state/account.sealed ]] || fail "Unexpected access to private files"
+for file in "$root/wrapping.key" "$root/config.json"; do
+    if [[ -r $file ]]; then
+        id
+        ls -ln "$file"
+        fail "The installing user can read $file"
+    fi
+done
+[[ ! -e $state/account.sealed ]] || fail "Unexpected vault connection before enrollment"
 [[ $(curl -qfsS --noproxy '*' -H 'Host: approval.invalid' http://127.0.0.1:17791/v1/host | wc -c) -eq 64 ]] || fail "Missing host identity"
 [[ $(curl -qsS --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:17791/v1/host) == 421 ]] || fail "Unexpected Host accepted"
 said=$("$cli" doctor 2>&1) && fail "A missing proxy passed diagnostics"

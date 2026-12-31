@@ -169,17 +169,19 @@ install -o root -g "$NAME" -m 750 "$SELF" "$ROOT/bloodpact.new"
 unmark "$ROOT/bloodpact.new"
 install_provider
 service_file > "$ROOT/unit.new"
-function for_service { chown root:"$NAME" "$1"; chmod 640 "$1"; }
+# A default ACL on /opt can grant other users read access even after chmod 640.
+# Create the files with explicit permissions before writing any private bytes.
+function create_private_file { install -o root -g "$NAME" -m 640 /dev/null "$1"; }
+create_private_file "$ROOT/config.json.new"
 cat <&3 > "$ROOT/config.json.new"
-for_service "$ROOT/config.json.new"
 if [[ ! -e "$ROOT/wrapping.key" ]]; then
     # Nothing can open what an old one has sealed. That is the provider credential, which is asked for again, and the host's own keys. The host
     # makes new ones, and other computers have to join again.
     for f in account host; do
         [[ ! -e "$STATE/$f.sealed" ]] || sudo -u "$NAME" /bin/mv -n "$STATE/$f.sealed" "$STATE/$f.sealed.before-$(date +%Y%m%d-%H%M%S)"
     done
+    create_private_file "$ROOT/wrapping.key.new"
     openssl rand 32 > "$ROOT/wrapping.key.new"
-    for_service "$ROOT/wrapping.key.new"
     mv "$ROOT/wrapping.key.new" "$ROOT/wrapping.key"
 fi
 if [[ -e "$ROOT/config.json" ]]; then

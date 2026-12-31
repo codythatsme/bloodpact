@@ -178,8 +178,8 @@ priv fn exercise_host(scenario: Scenario)
                 defer std.sys.Net.close_quiet(move target)
                 let url = "https://127.0.0.1:${std.sys.Net.local_port(target)?}/login"
                 if scenario is .Socket {
-                    malformed(s, url)?
-                    slow_callers(s)?
+                    malformed(s, url) catch { e => { std.sys.Stdio.eprintln("Malformed request: ${e.path} ${e.kind}"); fail e } }
+                    slow_callers(s) catch { e => { std.sys.Stdio.eprintln("Slow caller: ${e.path} ${e.kind}"); fail e } }
                 } else {
                     malformed_op(s, url)?
                 }
