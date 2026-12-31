@@ -1,0 +1,81 @@
+namespace www
+
+priv const TITLE: str = "Bloodpact — 1Password approvals for coding agents"
+priv const DESCRIPTION: str = "Your coding agent asks for a 1Password login. You approve with Face ID or Touch ID on your iPhone."
+priv const PAPER: str = "#fff0d6"
+
+priv fn run() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let site = web_build.Site.new(args[0])
+    site.origin = args[1].clone()
+    site.manifest_path = "target/build-manifest.json"
+    site.public_dir = "public"
+    site.add_raw_file("favicon.svg", "public/key.svg")?
+    let css = site.add_asset("site.css", "site.css")?
+    let js = site.add_asset("site.js", "site.js")?
+    let cover = site.add_asset("share.png", "assets/share.png")?
+
+    // Only repository-owned markup goes through Html.trusted.
+    let availability = if args[2] == "1" {
+        std.sys.Fs.read_text("installer.html")?
+    } else {
+        r#"<a class="release" href="https://github.com/codythatsme/bloodpact/releases">First release pending</a>"#
+    }
+    let html = std.sys.Fs.read_text("home.html")?.replace("{{availability}}", availability)
+    for file in ["handoff.mp4", "handoff.webm", "handoff.webp"] {
+        let path = "assets/$file"
+        let url = site.add_asset(file, path)?
+        html = html.replace(path, url)
+    }
+    let tags: Vec<web.Tag> = [
+        web.Tag.meta("og:site_name", "Bloodpact"),
+        web.Tag.meta("og:type", "website"),
+        web.Tag.meta("og:title", TITLE),
+        web.Tag.meta("og:description", DESCRIPTION),
+    ]
+    if !site.origin.is_empty() {
+        tags.push(web.Tag.link("canonical", "${site.origin}/"))
+        tags.push(web.Tag.meta("og:url", "${site.origin}/"))
+        tags.push(web.Tag.meta("og:image", "${site.origin}$cover"))
+        tags.push(web.Tag.meta("og:image:width", "1200"))
+        tags.push(web.Tag.meta("og:image:height", "630"))
+        tags.push(web.Tag.meta("og:image:alt", "A robot takes a red key tied to a human pinky."))
+        tags.push(web.Tag.meta("twitter:card", "summary_large_image"))
+    }
+    site.add_page("/", web.Head {
+        title: TITLE, description: DESCRIPTION, icon: "/favicon.svg",
+        theme_color: PAPER, styles: css, more: move tags
+    }) { v =>
+        v.html(web.Html.trusted(html))
+        v.el("script") { v => v.attr("src", js) }
+    }
+    site.add_page("/404.html", web.Head {
+        title: "Page not found — Bloodpact", noindex: true,
+        icon: "/favicon.svg", theme_color: PAPER, styles: css
+    }) { v =>
+        v.main_el(class: "wrap setup") { v =>
+            v.h1 { v => v.text("Page not found") }
+            v.link("/", class: "cta") { v => v.text("Back to Bloodpact") }
+        }
+    }
+    let report = site.build()?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run()?
+            0u8
+        } catch {
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("Invalid UTF-8 at byte $at")
+                1u8
+            }
+            e => {
+                std.sys.Stdio.eprintln("Website build failed: ${e}")
+                1u8
+            }
+        }
+    }
+}

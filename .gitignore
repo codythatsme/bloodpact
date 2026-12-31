@@ -3,3 +3,10 @@
 __pycache__/
 .DS_Store
 .blood/
+/www/target/
+/www/dist/
+/www/node_modules/
+/www/.alchemy/
+/www/.wrangler/
+/www/.env
+/www/.env.*

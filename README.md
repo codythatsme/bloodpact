@@ -1,4 +1,4 @@
-# ![Bloodpact](docs/images/pinky-promise.png)
+# [![Bloodpact](docs/images/pinky-promise.png)](https://bloodpact.tech/)
 
 Bloodpact lets coding agents request 1Password logins from the command line. You approve on your iPhone with Face ID or Touch ID.
 
