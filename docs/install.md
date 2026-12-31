@@ -1,6 +1,6 @@
 # Install Bloodpact
 
-The same executable serves both roles. **Joining?** Install it as your own user, then [accept the invitation](../README.md#join-a-host). **Hosting?** Install it once, check the [host prerequisites](#host-prerequisites) and [run setup](../README.md#set-up-a-host). Installing a package alone starts no service.
+The same executable serves both roles. **Joining?** Install it as your own user, then [accept the invitation](#join-a-host). **Hosting?** Install it once, check the [host prerequisites](#host-prerequisites) and [run setup](#set-up-a-host). Installing a package alone starts no service.
 
 | System | Release files | Runtime |
 | --- | --- | --- |
@@ -109,4 +109,55 @@ Only the host needs vault access. Leave the password manager's desktop integrati
 
 **Optional clipboard delivery** needs a desktop on the requesting computer. On Linux install `wl-clipboard` for Wayland or `xclip` or `xsel` for X11, plus `timeout`. Use a command's standard input on a headless system.
 
-[Set up the host](../README.md#set-up-a-host) · [Join a host](../README.md#join-a-host) · [Update or remove](maintenance.md)
+## Set up a host
+
+Quit agents and run `sudo bloodpact host setup` from your own account. For a source build use `sudo ./build/bloodpact host setup`. You can also specify the address and port up front.
+
+```sh
+sudo bloodpact host setup --origin https://approve.example.org --port 7790
+```
+
+Use the same browser on your iPhone to enroll and approve. Keep the passkey off computers your agents control. The [service account token](providers.md#connect-1password) can read the vault directly. Never give it to an agent or save it in that vault.
+
+Setup installs a background service and verifies the HTTPS address. Scan the QR code, approve the test and paste the service account token at the hidden terminal prompt. If you stop, run setup again to resume. Allow eight seconds between approval prompts.
+
+**Bookmark the approval page.** Open it to see pending requests. For alerts, run `sudo bloodpact host notifications` or follow the [webhook recipes](notifications.md).
+
+## Join a host
+
+[Install the client](#get-the-program) as your own user. Only the host needs 1Password. You can invite up to 16 computers.
+
+1. On the host, run `bloodpact invite "Linux box"`. Choose a distinct name for the new computer.
+2. Within ten minutes, run the printed command in your own terminal on the new computer. To keep the code out of shell history, run `bloodpact join https://approve.example.org` with your host's address and enter the code at the prompt.
+3. Compare **all eight characters** on the computer's screen with the phone before approving the join. Only approve a join you started. If disconnected, retry the same invitation within its lifetime.
+4. On the new computer run `bloodpact doctor`, then [try a request](#try-a-request).
+
+## Try a request
+
+Add a disposable login titled `Demo` to the dedicated vault. Open the approval page on your iPhone and run these commands on the host or a joined computer as your own user.
+
+```sh
+bloodpact status      # expect ready
+bloodpact test        # deny this request to check that nothing proceeds
+```
+
+Wait eight seconds after denying the test. Look up the disposable login, then choose **Approve** on the phone when the delivery request appears.
+
+```sh
+bloodpact list Demo
+bloodpact give --title Demo --for "Check local delivery" -- /usr/bin/grep -q . &&
+  echo "Received a nonempty password"
+```
+
+The last command checks for a nonempty password on standard input. A successful check prints only the confirmation. For connection problems, run `bloodpact doctor`. On the host, `bloodpact doctor --provider` also makes a live inventory request.
+
+## What an approval allows
+
+- **Without approval**, programs running as the owner or a joined user can see titles, types, websites and ordinary usernames. Every joined computer can request every eligible login. Put only appropriate items in this vault.
+- **`give`** delivers real values to a command's input, environment or clipboard. Trust the receiving program and computer. **`use`** sends an HTTPS request from the host to an origin saved on that login. The caller gets the response, which may include a working session. **`create`** saves a login after approval.
+- **Once** limits approval to one request. **15 minutes** allows the same computer to reuse the login. For `give` the same set of fields can go to another command or destination. For `use` any path, method or supported field at that origin can be used. Choose once if that scope is too broad.
+- **`bloodpact revoke`** closes all windows on the host, or that computer's windows when run on a client. Delivered values and existing sessions remain usable. Remove a lost computer with `bloodpact remove "Linux box"` on the host, rotate exposed credentials and sign out active sessions.
+
+Trust the host administrator, the HTTPS endpoint serving the approval page and every device that can use your passkey. Access through another signed-in password manager can bypass Bloodpact. Read the [trust boundaries](design.md#trust-boundaries) and [privacy and terms](privacy-and-terms.md) before using real credentials.
+
+[Connect an agent](../README.md#connect-an-agent) · [Agent commands and examples](../skill/bloodpact-secrets/SKILL.md) · [Update or remove](maintenance.md)

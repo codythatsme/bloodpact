@@ -6,4 +6,4 @@ Include the Bloodpact build from `bloodpact --version`, operating system, affect
 
 This is a small project. There is no bounty or promised response time. Security fixes target the latest release.
 
-Read the [trust boundaries](docs/design.md#trust-boundaries), [approval scope](README.md#what-an-approval-allows) and [lost-device instructions](docs/maintenance.md#phones-and-computers).
+Read the [trust boundaries](docs/design.md#trust-boundaries), [approval scope](docs/install.md#what-an-approval-allows) and [lost-device instructions](docs/maintenance.md#phones-and-computers).
