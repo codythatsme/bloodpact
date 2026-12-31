@@ -13,8 +13,8 @@
         <div class="copy">
           <h1>Bloodpact</h1>
           <p>Your coding agent asks for a 1Password login. You approve with Face ID or Touch ID on your iPhone.</p>
-          <div class="actions">
-            <a class="cta" href="#install">Get started <i data-icon="arrow"></i></a>
+          <div class="actions" id="install">
+            {{availability}}
             <button class="try" hidden data-try="request"><i data-icon="play"></i>Try the demo</button>
           </div>
         </div>
@@ -203,10 +203,9 @@
         </div>
       </div>
     </dialog>
-    <section class="wrap setup" id="install">
+    <section class="wrap setup">
       <h2>Install Bloodpact</h2>
       <p>Linux with systemd or macOS 15+ on Apple silicon.</p>
-      {{availability}}
       <a class="guide" href="https://github.com/codythatsme/bloodpact/blob/main/README.md#install">Read the setup guide <i data-icon="arrow"></i></a>
     </section>
   </main>

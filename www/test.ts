@@ -65,7 +65,7 @@ async function accessible(page: Page) {
 
 async function fits(page: Page) {
   const outside = await page.evaluate(() => {
-    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.stage,.display,.steps,.comparison,.steps button,.demo-actions')
+    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.install-line,.install-line code,.stage,.display,.steps,.comparison,.steps button,.demo-actions')
     return [...items].filter(el => {
       const box = el.getBoundingClientRect()
       return box.width && (box.left < -1 || box.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 1)
@@ -174,6 +174,9 @@ try {
       await accessible(page)
     }
     if (process.env.BLOODPACT_INSTALLER === '1') {
+      const command = await page.locator('.hero #install .install-line').boundingBox()
+      const demoButton = await page.locator('.hero .try').boundingBox()
+      assert.ok(command && demoButton && command.y + command.height < demoButton.y)
       await page.getByText('Copy', { exact: true }).click()
       assert.equal(await page.evaluate(() => window.copied), await page.locator('.install-line code').textContent())
     }
