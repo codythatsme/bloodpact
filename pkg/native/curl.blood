@@ -13,6 +13,7 @@ pub shareable extern service Raw {
     priv fn header(id: u64, line: [u8]) -> i32 = "bp_http_header"
     priv fn start(id: u64, body: [u8], connect_ms: u64, total_ms: u64) -> i32 = "bp_http_start"
     priv fn stop(id: u64) = "bp_http_stop"
+    priv fn abandon(id: u64, fd: i32) = "bp_http_abandon"
     priv fn finish(id: u64, fd: i32) -> i32 = "bp_http_finish"
     priv fn curl_code(id: u64) -> i32 = "bp_http_curl_code"
     priv fn sent(id: u64) -> i32 = "bp_http_sent"
@@ -74,11 +75,11 @@ pub fn version() -> str needs { Raw } {
 }
 
 /// Sends `r` and waits for the whole answer, without holding up other tasks. Cancelling the task's scope ends it
-/// within about a second.
+/// within about two seconds, even if the resolver stalls.
 pub fn fetch(r: Request) -> Response needs { Raw, std.sys.Poll } fails { Failed } { fetch_while(r, { => true })? }
 
 /// The same, but it also ends, within about two seconds, once `go_on` says no.
-pub fn fetch_while(r: Request, go_on: || -> bool from { go_on }) -> Response needs { Raw, std.sys.Poll } fails { Failed } {
+pub fn fetch_while(r: Request, go_on: () -> bool from { go_on }) -> Response needs { Raw, std.sys.Poll } fails { Failed } {
     check(r)?
     if library_issue(r.pin is .Some(_)) is .Some(problem) { fail Failed { why: problem, sent: false, detail: version() } }
     let pin: Vec<u8> = if r.pin is .Some(p) { p.clone() } else { [] }
@@ -86,16 +87,24 @@ pub fn fetch_while(r: Request, go_on: || -> bool from { go_on }) -> Response nee
     if id == 0 { fail invalid("request") }
     defer Raw.free(id)
     for h in r.headers { add(id, h.name, h.value)? }
-    if !r.host.is_empty() { add(id, "Host", std.bytes.of_str(r.host))? }
+    if !r.host.is_empty() { add(id, "Host", r.host)? }
     for h in own(r.headers) { if Raw.header(id, h) != 0 { fail invalid("header") } }
     let fd = Raw.start(id, r.body, r.connect_ms, r.total_ms)
     if fd < 0 { fail Failed { why: .SendFailed, sent: false, detail: "no thread" } }
-    if (try settled(id, fd, go_on)) is .Err(_) { Raw.stop(id) }
+    if !(settled(id, fd, go_on) ?? false) {
+        // The transfer may still be running. Its result and sent flag are not safe to inspect.
+        Raw.abandon(id, fd)
+        fail Failed { why: .SendFailed, sent: true, detail: "transfer interrupted" }
+    }
     let code = Raw.finish(id, fd)
     if code != 0 {
-        fail Failed { why: why(code), sent: Raw.sent(id) != 0, status: Raw.status(id).to_u64(), detail: "curl ${Raw.curl_code(id)}: ${std.text.from_utf8_lossy(take(id, 2))}" }
+        let detail = take(id, 2)
+        defer detail.zeroize()
+        fail Failed { why: why(code), sent: Raw.sent(id) != 0, status: Raw.status(id).to_u64(), detail: "curl ${Raw.curl_code(id)}: ${std.text.from_utf8_lossy(detail)}" }
     }
-    Response { code: Raw.status(id).to_u64(), headers: fields(take(id, 0)), body: take(id, 1) }
+    let head = take(id, 0)
+    defer head.zeroize()
+    Response { code: Raw.status(id).to_u64(), headers: fields(head), body: take(id, 1) }
 }
 
 priv fn why(code: i32) -> Why {
@@ -110,24 +119,30 @@ priv fn take(id: u64, which: u32) -> Vec<u8> needs { Raw } {
 }
 
 /// Waits for `fd` to be readable. A task that waits here gives its slot to other tasks; one waiting in C doesn't.
-priv fn settled(id: u64, fd: i32, go_on: || -> bool from { go_on }) needs { Raw, std.sys.Poll } fails { std.sys.IoError } {
+priv fn settled(id: u64, fd: i32, go_on: () -> bool from { go_on }) -> bool needs { Raw, std.sys.Poll } fails { std.sys.IoError } {
     let queue = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut queue) ?? ()
     std.sys.Poll.register(mut queue, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     while std.sys.Poll.wait(mut queue, mut events, .Some(500000000))? == 0 {
-        if std.tasks.scope_cancelled() || !go_on() { Raw.stop(id) }
+        if std.tasks.scope_cancelled() || !go_on() {
+            Raw.stop(id)
+            // Give curl one progress tick to close the connection and report whether it sent anything.
+            return std.sys.Poll.wait(mut queue, mut events, .Some(1_200_000_000))? > 0
+        }
     }
+    true
 }
 
 priv fn invalid(detail: str) -> Failed { Failed { why: .Invalid, sent: false, detail: detail.clone() } }
 
 /// Refuses anything that could end a header early, name a second host or add a request.
 priv fn check(r: Request) fails { Failed } {
-    if !is_one_of(METHODS, r.method) { fail invalid("method") }
+    if !METHODS.any({ method => method == r.method }) { fail invalid("method") }
     if r.pin is .Some(p) && p.len() != 32 { fail invalid("pin") }
     let host: u64 = if r.url.starts_with("https://") { 8 } else if r.url.starts_with("http://") { 7 } else { fail invalid("scheme") }
-    for c in std.bytes.of_str(r.url) {
+    let url: [u8] = r.url
+    for c in url {
         if c <= 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '#' || c == '<' || c == '>' || c == '^' || c == '`' { fail invalid("url") }
     }
     for i in host..r.url.len() {
@@ -135,32 +150,32 @@ priv fn check(r: Request) fails { Failed } {
         if c == '/' || c == '?' { break }
         if !is_plain(c) && c != '.' && c != ':' { fail invalid("host") }
     }
-    for c in std.bytes.of_str(r.host) { if !is_plain(c) && c != '.' && c != ':' { fail invalid("host") } }
+    let override: [u8] = r.host
+    for c in override { if !is_plain(c) && c != '.' && c != ':' { fail invalid("host") } }
     let total: u64 = 0
     for h in r.headers {
         total += h.name.len() + h.value.len()
         if total > HEADERS_MOST { fail invalid("headers too long") }
         if h.name.is_empty() || h.name.len() > 64 { fail invalid("header name") }
-        for c in std.bytes.of_str(h.name) { if !is_plain(c) && c != '_' { fail invalid("header name") } }
+        let name: [u8] = h.name
+        for c in name { if !is_plain(c) && c != '_' { fail invalid("header name") } }
         let low = std.text.ascii_lower_str(h.name)
-        if is_one_of(REFUSED, low) || low.starts_with("proxy-") { fail invalid("header not allowed") }
+        if REFUSED.any({ name => name == low }) || low.starts_with("proxy-") { fail invalid("header not allowed") }
         for c in h.value { if (c < 0x20 && c != '\t') || c == 0x7f { fail invalid("header value") } }
     }
 }
 
-priv fn is_one_of(all: [str], x: str) -> bool {
-    for a in all { if a == x { return true } }
-    false
-}
-
-priv fn is_plain(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' }
+priv fn is_plain(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '-' }
 
 /// Hands one header to curl. The value may be a secret, so the copy is wiped.
 priv fn add(id: u64, name: str, value: [u8]) needs { Raw } fails { Failed } {
     let line = std.bytes.Bytes.with_capacity(name.len() + value.len() + 2)
     line.push_str(name)
     // To curl, "Name:" removes a header and "Name;" sends it empty.
-    if is_blank(value) { line.push_str(";") } else { line.push_str(": "); line.push_bytes(value) }
+    if is_blank(value) { line.push_str(";") } else {
+        line.push_str(": ")
+        line.push_bytes(value)
+    }
     let bad = Raw.header(id, line) != 0
     line.zeroize()
     if bad { fail invalid("header") }
@@ -180,8 +195,7 @@ priv fn own(headers: [Header]) -> Vec<str> {
 }
 
 priv fn has(headers: [Header], name: str) -> bool {
-    for h in headers { if std.text.ascii_lower_str(h.name) == name { return true } }
-    false
+    headers.any { h => std.text.eq_ignore_ascii_case(h.name, name) }
 }
 
 /// Splits one header block into its fields, after the status line.

@@ -53,8 +53,14 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out(body)?
             0
         } catch {
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $path $kind"); 1 }
-            std.json.Bad { .. } => { std.sys.Stdio.eprintln("bad input"); 1 }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("io: $path $kind")
+                1
+            }
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("bad input")
+                1
+            }
         }
     }
 }

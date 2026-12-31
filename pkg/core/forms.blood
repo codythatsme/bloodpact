@@ -37,8 +37,7 @@ priv fn skip_space(s: str, at: u64) -> u64 {
 }
 
 priv fn is_hole(name: str) -> bool {
-    for h in HOLES { if h == name { return true } }
-    false
+    HOLES.any { h => h == name }
 }
 
 /// How a value has to be written where it lands.
@@ -50,7 +49,7 @@ priv struct Named { name: str, value: str }
 /// The values of one login. Close it on every path, which wipes them.
 pub linear struct Secrets { priv all: Vec<Named> }
 
-pub fn Secrets.new() -> Secrets { Secrets { all: Vec.with_capacity(HOLES.len()) } }
+pub fn Secrets.new() -> Secrets { Secrets { all: Vec.with_capacity(FIELDS_MOST) } }
 
 pub fn Secrets.close(move s: Secrets) {
     let Secrets { all } = move s
@@ -76,7 +75,26 @@ pub fn Secrets.get(s: Secrets, name: str) -> Option<view str> {
 
 /// `text` with every `{{name}}` replaced, in one pass, so a value that looks like a `{{name}}` is never filled in.
 pub fn Secrets.fill(s: Secrets, text: str, form: Form) -> Vec<u8> fails { Failure } {
-    let out = std.bytes.Bytes.with_capacity(text.len() + 1024)
+    // Size every substitution before writing the first secret. Growing a live buffer
+    // could free its old contents without erasing them.
+    let size = text.len()
+    let pos: u64 = 0
+    while next_hole(text, pos) is .Some(hole) {
+        let .Some(value) = s.get(hole.name) else { fail .NoField }
+        size -= hole.to - hole.from
+        size += match form {
+            .Json => std.json.str_encoded_len(value) - 2
+            .Web => {
+                let bytes: [u8] = value
+                let length = bytes.len()
+                for b in bytes { if !kept_in_url(b, "-._~") { length += 2 } }
+                length
+            }
+            .Header | .Text => value.len()
+        }
+        pos = hole.to
+    }
+    let out = std.bytes.Bytes.with_capacity(size)
     errdefer out.zeroize()
     let at: u64 = 0
     while next_hole(text, at) is .Some(hole) {
@@ -88,7 +106,7 @@ pub fn Secrets.fill(s: Secrets, text: str, form: Form) -> Vec<u8> fails { Failur
                 out.push_str(value)
             }
             .Json => push_json(mut out, value)
-            .Web => push_percent(mut out, value, .Upper)
+            .Web => push_percent(mut out, value, "-._~", .Upper)
             .Text => out.push_str(value)
         }
         at = hole.to
@@ -103,9 +121,10 @@ pub struct FilledHeader { pub name: str, pub value: Vec<u8> }
 
 pub fn Secrets.request(s: Secrets, a: Action) -> Filled fails { Failure } {
     let out = Filled { headers: [], body: [] }
+    errdefer out.wipe()
     // The last one counts, as it does for most sites.
     let kind = ""
-    for h in a.headers { if std.text.ascii_lower_str(h.name) == "content-type" { kind = std.text.ascii_lower_str(h.value) } }
+    for h in a.headers { if std.text.eq_ignore_ascii_case(h.name, "content-type") { kind = std.text.ascii_lower_str(h.value) } }
     if !a.body.is_empty() && kind.is_empty() {
         kind = if a.body.starts_with("{") || a.body.starts_with("[") { "application/json" } else { "application/x-www-form-urlencoded" }
         out.headers.push(FilledHeader { name: "Content-Type", value: std.bytes.of_str(kind) })
@@ -115,92 +134,37 @@ pub fn Secrets.request(s: Secrets, a: Action) -> Filled fails { Failure } {
     out
 }
 
+priv fn Filled.wipe(mut r: Filled) {
+    for h in mut r.headers { h.value.zeroize() }
+    r.body.zeroize()
+}
+
 /// The inside of a JSON string, without its quotes.
 priv fn push_json(mut out: std.bytes.Bytes, value: [u8]) {
     for c in value { std.json.push_escape_byte(mut out, c) }
 }
 
-priv fn push_percent(mut out: std.bytes.Bytes, value: [u8], case: std.enc.Case) {
+priv fn kept_in_url(c: u8, keep: [u8]) -> bool { std.text.is_ascii_alnum(c) || has_byte(keep, c) }
+
+priv fn push_percent(mut out: std.bytes.Bytes, value: [u8], keep: [u8], case: std.enc.Case) {
     for c in value {
-        if std.text.is_ascii_alnum(c) || has_byte("-._~", c) { out.push_byte(c) } else {
+        if kept_in_url(c, keep) { out.push_byte(c) } else {
             out.push_byte('%')
             out.push_hex(c.to_u64(), 2, case)
         }
     }
 }
 
-/// Every way a program or a site is likely to write `value`. Wipe them after use.
-pub fn echoes(value: str) -> Vec<str> {
-    // Big enough at once, because growing would leave a copy behind.
-    let json = std.bytes.Bytes.with_capacity(value.len() * 6)
-    push_json(mut json, value)
-    let html = std.bytes.Bytes.with_capacity(value.len() * 6)
-    push_html(mut html, value)
-    let upper = std.bytes.Bytes.with_capacity(value.len() * 3)
-    push_percent(mut upper, value, .Upper)
-    let lower = std.bytes.Bytes.with_capacity(value.len() * 3)
-    push_percent(mut lower, value, .Lower)
-    let in_json = whole_text(move json)
-    let percent = whole_text(move upper)
-    let percent_low = whole_text(move lower)
-    let all: Vec<str> = [
-        value.clone(), whole_text(move html)
-        std.enc.base64_str(value, .Standard), std.enc.base64_str(value, .UrlNoPad)
-        std.enc.hex_str_in(value, .Lower), std.enc.hex_str_in(value, .Upper)
-        in_json.replace("/", "\\/"), percent.replace("%20", "+"), percent_low.replace("%20", "+"), std.text.ascii_lower_str(percent)
-        in_json, percent, percent_low
-    ]
-    for shift in 0..3 {
-        let inner = inside(value, shift)
-        // Shorter pieces turn up by chance.
-        if inner.len() >= 8 {
-            all.push(inner.replace("+", "-").replace("/", "_"))
-            all.push(inner)
-        }
-    }
-    all.sort()
-    all.dedup()
-    all
-}
-
-priv fn whole_text(move b: std.bytes.Bytes) -> str { b.into_str() ?? "" }
-
-priv fn push_html(mut out: std.bytes.Bytes, value: [u8]) {
-    for c in value {
-        match c {
-            '&' => out.push_str("&amp;")
-            '<' => out.push_str("&lt;")
-            '>' => out.push_str("&gt;")
-            '"' => out.push_str("&quot;")
-            _ => out.push_byte(c)
-        }
-    }
-}
-
-/// The part of `v`'s base64 that stays the same wherever `v` sits inside a longer encoded value, when `shift` bytes
-/// of that come before it in its group of three.
-priv fn inside(v: [u8], shift: u64) -> str {
-    let padded = std.bytes.Bytes.with_capacity(shift + v.len())
-    for _ in 0..shift { padded.push_byte(0) }
-    padded.push_bytes(v)
-    let s = std.enc.base64_str(padded, .StandardNoPad)
-    let from: u64 = if shift == 0 { 0 } else { shift + 1 }
-    let to = if padded.len() % 3 == 0 { s.len() } else { s.len() - std.num.min(s.len(), 1) }
-    padded.zeroize()
-    let out = if from >= to { "" } else { s[from..to].clone() }
-    std.text.zeroize(mut s)
-    out
-}
-
-/// `data` with every value hidden, in any of the ways `echoes` knows. The username isn't a secret.
+/// `data` with every value hidden, in any of the ways `add_echoes` knows. The username isn't a secret.
 pub fn Secrets.hide(s: Secrets, data: [u8]) -> Vec<u8> {
-    let hidden: Vec<u8> = Vec.filled(data.len(), 0u8)
+    let hidden: Vec<u8> = Vec.filled(data.len(), 0)
     for n in s.all {
         if n.name == "username" { continue }
-        let all = echoes(n.value)
+        let all: Vec<Vec<u8>> = []
+        add_echoes(mut all, n.value, .Site)
         for e in mut all {
             mark(data, e, mut hidden)
-            std.text.zeroize(mut e)
+            e.zeroize()
         }
     }
     let out: Vec<u8> = Vec.with_capacity(data.len())

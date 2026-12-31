@@ -31,7 +31,7 @@ test "RFC 6979 A.2.5: P-256, SHA-256, message sample" {
             bad[i] = bad[i] ^ 1
             assert !valid_key(bad) && !verify(bad, digest, der)
         }
-        let zero: Vec<u8> = Vec.filled(64, 0u8)
+        let zero: Vec<u8> = Vec.filled(64, 0)
         assert !valid_key(zero) && !verify(zero, digest, der) && !verify(key[0..63], digest, der) && !verify(key, digest[0..31], der)
     }
 }

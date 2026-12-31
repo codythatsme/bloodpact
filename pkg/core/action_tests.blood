@@ -1,7 +1,9 @@
 namespace core
 
 priv fn status(ask: str) -> str {
-    match (try acted(ask)) { .Ok(_) => "ok", .Err(f) => f.status() }
+    let a = acted(ask) catch { f => return f.status() }
+    a.wipe()
+    "ok"
 }
 priv fn acted(ask: str) -> Action fails { Failure } { Action.read(Ask.read(std.bytes.of_str(ask))?)? }
 
@@ -94,7 +96,8 @@ test "give: up to six different fields, and a reason in one line" {
 
 test "a login can be created and requested by its full title up to 100 characters" {
     for request in [CREATE, GIVE, USE] {
-        for length in [57u64, 63, 100] {
+        let lengths: Vec<u64> = [57, 63, 100]
+        for length in lengths {
             let title = std.text.repeat("x", length)
             assert acted(set(request, "title", title))?.title == title
         }
@@ -135,4 +138,16 @@ test "origins: what counts as the same site" {
     assert Origin.read("http://a.com:81") is .Some(o) && o.key() == "a.com:81" && o.site() == "a.com:81"
     assert Origin.read("a.com") is .Some(p) && p.key() == "a.com:443" && p.site() == "a.com"
     assert Origin.read("https://a.com") != Origin.read("http://a.com")
+}
+
+test "a rejected create never needs to return an owned password for cleanup" {
+    for bad in [set(CREATE, "website", "http://example.org"), set(CREATE, "extra", "x"), set(CREATE, "password", "a\nb")] {
+        let ask = Ask.read(bad)?
+        defer ask.wipe()
+        assert (try Action.read(ask)) is .Err(.Invalid)
+    }
+    let login = acted(CREATE)?
+    defer login.wipe()
+    let public = login.shown()
+    assert public.password.is_empty() && public.title == login.title && public.username == login.username && public.website == login.website
 }

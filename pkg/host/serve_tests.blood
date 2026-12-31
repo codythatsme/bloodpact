@@ -41,6 +41,10 @@ priv fn web(url: str, origin: str, body: str) -> (u64, str) needs { Real } fails
     let r = native.curl.Request { method: if body.is_empty() { "GET" } else { "POST" }, url: url.clone(), body: std.bytes.of_str(body) }
     if !origin.is_empty() { r.headers.push(native.curl.Header { name: "Origin", value: std.bytes.of_str(origin) }) }
     let got = native.curl.fetch(r) catch { native.curl.Failed { detail, .. } => fail std.sys.io(.Invalid, "$url $detail") }
+    for (name, value) in [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("x-content-type-options", "nosniff"), ("x-frame-options", "DENY")] {
+        assert got.headers.any({ h => h.name == name && std.bytes.eq(h.value, value) })
+    }
+    assert got.headers.any({ h => h.name == "content-security-policy" && h.value.view_of().starts_with("default-src 'none'") })
     (got.code, std.text.from_utf8_lossy(got.body))
 }
 
@@ -106,7 +110,8 @@ priv fn decline(s: core.Settings, home: str, bell: std.os.Fd) needs { Real } fai
     assert web("$home/api/request/$id", "", "")?.0 == 200
     assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\",\"pending\":\"yes\"}\n" && ask(s, "{\"action\":\"test\"}")? == "{\"status\":\"busy\"}\n"
     let no = "{\"decision\":\"deny\"}"
-    for (origin, body, want) in [("", no.clone(), 400u64), ("https://evil.example", no.clone(), 400), (home.clone(), "x", 400), (home.clone(), "{\"decision\":\"allow\"}", 403)] { assert web("$home/api/decide/$id", origin, body)?.0 == want }
+    let cases: Vec<(str, str, u64)> = [("", no.clone(), 400), ("https://evil.example", no.clone(), 400), (home.clone(), "x", 400), (home.clone(), "{\"decision\":\"allow\"}", 403)]
+    for (origin, body, want) in cases { assert web("$home/api/decide/$id", origin, body)?.0 == want }
     assert web("$home/api/decide/$id", home, no)? == (200, "{\"status\":\"denied\"}") && web("$home/api/decide/$id", home, no)?.0 == 404
 }
 
@@ -166,7 +171,7 @@ priv fn exercise_host(scenario: Scenario)
     let site = core.Origin { secure: false, host: "localhost", port: handle.port().to_u64() }
     let home = site.text()
     config.site = site
-    let h = Host { settings: s.clone(), config }
+    let h = Context { settings: s.clone(), config }
     scope {
         let work = fork {
             defer handle.shutdown()
@@ -178,16 +183,23 @@ priv fn exercise_host(scenario: Scenario)
                 defer std.sys.Net.close_quiet(move target)
                 let url = "https://127.0.0.1:${std.sys.Net.local_port(target)?}/login"
                 if scenario is .Socket {
-                    malformed(s, url) catch { e => { std.sys.Stdio.eprintln("Malformed request: ${e.path} ${e.kind}"); fail e } }
-                    slow_callers(s) catch { e => { std.sys.Stdio.eprintln("Slow caller: ${e.path} ${e.kind}"); fail e } }
+                    malformed(s, url) catch { e => {
+                        std.sys.Stdio.eprintln("Malformed request: ${e.path} ${e.kind}")
+                        fail e
+                    } }
+                    slow_callers(s) catch { e => {
+                        std.sys.Stdio.eprintln("Slow caller: ${e.path} ${e.kind}")
+                        fail e
+                    } }
                 } else {
                     malformed_op(s, url)?
                 }
                 assert !is_ready(target.borrow(), .Readable, 0)? && !is_ready(bell.borrow(), .Readable, 0)?
             }
         }
-        run(h, door, move server) ?? ()
+        let served: Option<()> = try run(h, door, move server)
         work.join()?
+        assert served.is_some()
     }
 }
 
@@ -220,5 +232,30 @@ test "check opens the files that are there" {
             other.service_uid = me + 1
             assert check(other) == 77 && serve(other) == 77
         }
+    }
+}
+
+test "a failed webhook leaves its URL, headers and body out of the service log" {
+    provide { std.sys.Host, native.curl.Raw } {
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+            let config = core.Config.read(r#"{"uid":501,"name":"Box","origin":"http://localhost","port":8080,"pins":{},"notify":{"url":"http://127.0.0.1:1/synthetic-key","headers":{"X-Key":"synthetic-header"},"body":"synthetic-body"}}"#)?
+            defer config.wipe()
+            let .Some(to) = config.notify else {
+                assert false
+                return
+            }
+            // Make curl reject the request locally, before a connection is attempted.
+            to.headers.push(core.Header { name: "X-Test", value: "invalid\nheader" })
+            assert (try notify(config, to, core.removed_notice("Box"), { => true })) is .Err(.NotRung)
+            let line = std.sys.Stdio.Capture.stderr_text()?
+            assert line.starts_with("1970-01-01T00:00:00Z notify - 127.0.0.1:1 ") && !line.contains("synthetic")
+        }
+    }
+}
+
+test "a service event occupies one timestamped line" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        log("first\rsecond\nthird")
+        assert std.sys.Stdio.Capture.stderr_text()? == "1970-01-01T00:00:00Z first second third\n"
     }
 }

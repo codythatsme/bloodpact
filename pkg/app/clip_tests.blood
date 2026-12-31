@@ -13,7 +13,7 @@ test "the clipboard gets the exact value, marked concealed, and clears itself" {
     provide { std.sys.Host } {
         let name = "org.local.bloodpact.test.clears"
         let found = find_clipboard(.Private { name: name.clone() }, 2)?
-        assert found is .Mac { .. }
+        assert found is .Mac
         to_clipboard(found, std.bytes.of_str(SECRET), 2)?
         assert peek(name, TEXT)? == SECRET
         assert peek(name, "ObjC.deepUnwrap(p.types).join()")?.contains("org.nspasteboard.ConcealedType")
@@ -46,7 +46,7 @@ priv fn chosen(dir: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.s
         try {
             match linux_clipboard(60)? {
                 .Linux { command, vars: more } => "${std.text.join(["${v.0}=${v.1}" for v in more], " ")} ${std.text.join(command, " ")}".trim().replace("$dir/", "")
-                .Mac { .. } => "a Mac's"
+                .Mac => "a Mac's"
             }
         } catch { Refused { message } => message }
     }
@@ -127,7 +127,27 @@ test "the program that holds the value gets exactly that, outlives us, and says 
         assert std.sys.Fs.read_text("$dir/got")? == SECRET && std.sys.Fs.read_text("$dir/seen")? == "yes\n" && !std.sys.Fs.exists("$dir/ended")?
         wait_for("$dir/ended")?
         assert !hold(["$dir/replaced"], [], SECRET)?
-        let said = try { let _ = hold(["$dir/fails"], [], SECRET)?; "" } catch { Refused { message } => message, _ => ? }
+        let said = try {
+            let _ = hold(["$dir/fails"], [], SECRET)?
+            ""
+        } catch { Refused { message } => message, _ => ? }
         assert said.starts_with("The desktop didn't take the value onto its clipboard.")
+    }
+}
+
+test "a clipboard helper that closes stdin but stays alive cannot report a copy" {
+    provide { std.sys.Host } {
+        let empty: Option<bool> = try hold([], [], SECRET)
+        assert empty.is_none()
+        // More than a pipe can buffer, even if the first write wins the race.
+        let text: Vec<u8> = Vec.filled(4 * 1024 * 1024, 'x')
+        let refused = try {
+            let _ = hold(["/bin/sh", "-c", "exec 0<&-; exec sleep 3"], [], text)?
+            false
+        } catch {
+            Refused { .. } => true
+            _ => ?
+        }
+        assert refused
     }
 }

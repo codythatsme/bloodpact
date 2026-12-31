@@ -34,3 +34,23 @@ test "a site's answer keeps today's shape and hides every secret" {
     }
     assert json(with_answer(418, headers, b"it was \xffmade-up", s)) == "{\"status\":\"sent\",\"code\":418,\"headers\":[[\"content-type\",\"text/plain\"],[\"set-cookie\",\"session=abc123\"],[\"set-cookie\",\"seen=[hidden by bloodpact]\"],[\"vary\",\"a, b\"],[\"x-echo\",\"is [hidden by bloodpact]\"]],\"body\":\"${std.enc.base64_str(b"it was \xff[hidden by bloodpact]", .Standard)}\"}"
 }
+
+test "delivery only accepts each requested value once" {
+    let fields: Vec<str> = ["password", "otp"]
+    let values = Secrets.given(r#"{"values":{"otp":"123456","password":"synthetic"}}"#, fields)?
+    defer Secrets.close(move values)
+    assert values.value("password")? == "synthetic" && values.value("otp")? == "123456"
+    for bad in [
+        r#"{"values":{"password":"a"}}"#
+        r#"{"values":{"password":"","otp":"123456"}}"#
+        r#"{"values":{"password":"a","otp":1}}"#
+        r#"{"values":{"password":"a","otp":"b","other":"c"}}"#
+        r#"{"values":{"password":"a","password":"b"}}"#
+        r#"{"values":{"password":"a","otp":"b"},"values":{}}"#
+    ] {
+        if move (try Secrets.given(bad, fields)) is .Ok(unexpected) {
+            Secrets.close(move unexpected)
+            assert false
+        }
+    }
+}

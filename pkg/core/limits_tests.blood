@@ -20,8 +20,14 @@ test "at most so many in five minutes, and not too close together" {
 test "a window covers the same thing until it ends" {
     let w = Windows.new()
     let t = 1000 * SECOND
-    let .Some(site) = Origin.read("https://a.com") else { assert false; return }
-    let .Some(other) = Origin.read("http://a.com") else { assert false; return }
+    let .Some(site) = Origin.read("https://a.com") else {
+        assert false
+        return
+    }
+    let .Some(other) = Origin.read("http://a.com") else {
+        assert false
+        return
+    }
     assert w.allow(site_key("id1", site), 15, t, t + SECOND) && !w.allow("once", 0, t, t)
     for (item, to, want) in [("id1", site.clone(), true), ("id2", site.clone(), false), ("id1", other, false)] { assert w.covers(site_key(item, to), t + SECOND) == want }
     assert w.covers(site_key("id1", site), t + 900 * SECOND) && !w.covers(site_key("id1", site), t + 901 * SECOND)

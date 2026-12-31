@@ -26,6 +26,6 @@ pub shareable service Peers { fn uid(fd: std.os.Fd) -> Option<u32> }
 
 pub layer Peers.Live: Peers needs { std.os.Libc } {
     fn uid(fd: std.os.Fd) -> Option<u32> {
-        match (try std.os.unix_peer(fd)) { .Ok(p) => .Some(p.uid()), .Err(_) => .None }
+        try { .Some(std.os.unix_peer(fd)?.uid()) } catch { std.os.Errno { .. } => .None }
     }
 }

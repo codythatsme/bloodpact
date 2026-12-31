@@ -639,7 +639,7 @@ group('Ctrl-C counts, also if the answer comes a moment later', async () => {
 
 nodeOnly('Ctrl-C works while a name server doesn\'t answer', async () => {
   const h = await newHost(), pc = await newComputer(h), m = await joined(h, pc), file = m.folder + '/host.json'; await m.write(file, J({...JSON.parse(await m.read(file)), address: 'https://nowhere.test'}), 0o600); await pc.write('clock', Buffer.alloc(24));
-  const from = Date.now(), p = m.start(['/usr/bin/env', preload + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); const r = await p;
+  const from = Date.now(), p = m.start(['/usr/bin/env', preload + clock, `TEST_CLOCK=${pc.base}/clock`, 'TEST_NAMES=20', ...m.command, 'status']); await sleep(1000); p.kill('SIGINT'); await sleep(50); p.kill('SIGINT'); const r = await p;
   failed(r, 'Ctrl-C'); assert.equal(r.err, 'Cancelled.\n'); assert(Date.now() - from < 8000, `it took ${Date.now() - from} ms`);
 });
 

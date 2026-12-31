@@ -3,17 +3,27 @@ namespace app
 /// A quote, a backslash, URL and base64 trouble, and an accent.
 priv const SECRET: str = "p\"a\\s/s&=+%é x"
 
+priv fn forms(value: str) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    core.add_echoes(mut all, value, .Command)
+    all
+}
+
+test "empty patterns have no effect on either stream" {
+    assert drip("abc", 1, [[], b"bc".to_vec()]).to_str()? == "a[hidden]"
+}
+
 /// The masked text when `text` arrives `size` bytes at a time.
 priv fn drip(text: [u8], size: u64, hidden: Vec<Vec<u8>>) -> std.bytes.Bytes {
-    let m = Mask.new(hidden)
+    let m = new_mask(hidden)
     let out = std.bytes.Bytes.new()
     let at: u64 = 0
     while at < text.len() {
         let to = std.num.min(at + size, text.len())
-        m.feed(text[at..to], mut out)
+        feed(mut m, hidden, text[at..to], mut out)
         at = to
     }
-    m.finish(mut out)
+    finish_mask(mut m, hidden, mut out)
     out
 }
 
@@ -45,7 +55,8 @@ priv fn whole(text: [u8], hidden: Vec<Vec<u8>>) -> std.bytes.Bytes {
 
 test "a secret split across reads of 1, 2, 3 and 7 bytes is hidden, and its beginning alone is not" {
     let start = "p\"a\\s"
-    for size in [1u64, 2, 3, 7, 4096] {
+    let sizes: Vec<u64> = [1, 2, 3, 7, 4096]
+    for size in sizes {
         assert drip("a $SECRET b $start c", size, forms(SECRET)).to_str()? == "a [hidden] b $start c"
     }
 }
@@ -64,7 +75,8 @@ test "the JSON, URL, base64 and hex forms are hidden, split any way" {
         std.enc.hex_str_in(raw, .Upper),
     ]
     for form in shown {
-        for size in [1u64, 2, 3, 7, 4096] {
+        let sizes: Vec<u64> = [1, 2, 3, 7, 4096]
+        for size in sizes {
             assert drip("<$form>", size, forms(SECRET)).to_str()?.replace("=", "") == "<[hidden]>"
         }
     }
@@ -87,7 +99,8 @@ test "a password inside a basic authorization header is hidden at every alignmen
 
 test "a short last line of a key is hidden with the lines before it" {
     let key = "-----BEGIN KEY-----\nAAAAAAAAAAAAAAAA\nZZZZ"
-    for size in [1u64, 2, 3, 7, 40, 4096] {
+    let sizes: Vec<u64> = [1, 2, 3, 7, 40, 4096]
+    for size in sizes {
         assert drip("$key.", size, forms(key)).to_str()? == "[hidden]."
     }
     assert drip("AAAAAAAAAAAAAAAA\n", 3, forms(key)).to_str()? == "[hidden]\n"
@@ -95,7 +108,8 @@ test "a short last line of a key is hidden with the lines before it" {
 
 test "one secret that begins another does not uncover its end" {
     let both: Vec<Vec<u8>> = [std.bytes.of_str("abcd"), std.bytes.of_str("abcdef")]
-    for size in [1u64, 2, 3, 4, 5, 6, 7] {
+    let sizes: Vec<u64> = [1, 2, 3, 4, 5, 6, 7]
+    for size in sizes {
         assert drip("abcdef abcdxx", size, both).to_str()? == "[hidden] [hidden]xx"
     }
 }
@@ -105,7 +119,7 @@ test "forms shorter than 4 bytes are not hidden" {
 }
 
 test "nothing to hide passes bytes through unchanged" {
-    let bytes = [0u8, 255, 10, 200, 128]
+    let bytes: [u8; 5] = [0, 255, 10, 200, 128]
     assert drip(bytes, 1, []).into_vec() == bytes.to_vec()
 }
 
@@ -120,15 +134,15 @@ test "however the output is cut, the result is the whole-buffer one" (seed: u64,
     let hidden: Vec<Vec<u8>> = []
     for _ in 0..t.uint_span(1, 3) { hidden.push(draw_bytes(mut t, 1, 6, b"ab")) }
     let text = draw_bytes(mut t, 0, 40, b"abc")
-    let m = Mask.new(hidden)
+    let m = new_mask(hidden)
     let out = std.bytes.Bytes.new()
     let at: u64 = 0
     while at < text.len() {
         let to = std.num.min(at + t.uint_span(1, 9), text.len())
-        m.feed(text.view_of()[at..to], mut out)
+        feed(mut m, hidden, text.view_of()[at..to], mut out)
         at = to
     }
-    m.finish(mut out)
+    finish_mask(mut m, hidden, mut out)
     t.show("forms", std.text.join([std.text.from_utf8_lossy(f) for f in hidden], ","))
     t.show("text", std.text.from_utf8_lossy(text))
     assert out.into_vec() == whole(text, hidden).into_vec()
@@ -152,5 +166,23 @@ test "real forms mixed into output are hidden the same way however it is cut" (s
         }
     }
     let want = whole(text, hidden)
-    for size in [1u64, 2, 3, 7] { assert drip(text, size, hidden).into_vec() == want.view_of().to_vec() }
+    let sizes: Vec<u64> = [1, 2, 3, 7]
+    for size in sizes { assert drip(text, size, hidden).into_vec() == want.view_of().to_vec() }
+}
+
+test "every retained form is hidden at every split, including form spaces and aligned base64" {
+    let hidden = forms("Quotes!'()* ~ /é\nAnother long line")
+    assert hidden.any { f => std.bytes.eq(f, "Quotes!'()*+~+%2f%c3%a9%0aAnother+long+line") }
+    assert hidden.any { f => std.bytes.eq(f, "Quotes%21%27%28%29*+%7E+%2F%C3%A9%0AAnother+long+line") }
+    for pattern in hidden {
+        for split in 0..=pattern.len() {
+            let m = new_mask(hidden)
+            defer m.held.zeroize()
+            let out = std.bytes.Bytes.new()
+            feed(mut m, hidden, pattern.view_of()[..split], mut out)
+            feed(mut m, hidden, pattern.view_of()[split..], mut out)
+            finish_mask(mut m, hidden, mut out)
+            assert out.to_str()? == "[hidden]"
+        }
+    }
 }

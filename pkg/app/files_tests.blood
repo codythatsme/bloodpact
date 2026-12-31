@@ -13,7 +13,10 @@ priv fn change_mode(mode: str, path: str) needs { std.sys.Process } fails { std.
 }
 
 priv fn why_not(h: Here, name: str) -> str needs { std.os.Libc, std.sys.Fs } {
-    try { let _ = load(h, name)?; "" } catch { Refused { message } => message }
+    try {
+        let _ = load(h, name)?
+        ""
+    } catch { Refused { message } => message }
 }
 
 test "a file is private from the start, comes back, is replaced and goes" {
@@ -52,7 +55,10 @@ test "a file or folder that isn't this user's alone is refused, and so is a link
         change_mode("0710", dir)?
         assert why_not(h, "a.json") == "Other users of this computer can open $dir. Run: chmod 700 '$dir'"
         assert (try save(h, "a.json", b"two")) is .Err(_)
-        let other = try { let _ = private_mode("/usr")?; "" } catch { Refused { message } => message }
+        let other = try {
+            let _ = private_mode("/usr")?
+            ""
+        } catch { Refused { message } => message }
         assert other == "/usr belongs to another user of this computer."
     }
 }
@@ -84,11 +90,14 @@ test "what a save that was cut off left behind goes, and nothing else" {
         let t = std.r#test.TempDir.with_prefix("bp-files")?
         defer t.close()?
         let h = at_home(t.path())
-        sweep(h)
+        sweep(h)?
         for name in [JOINED, JOINING, CLOCK, ".host.json.12.3", ".joining.json.12.3", ".clock.json.9.9", ".host.json", "host.json.1", ".other.json.1.1"] { save(h, name, b"x")? }
-        sweep(h)
+        sweep(h)?
         let left = [e.name.clone() for e in std.sys.Fs.list(folder(h)?)?]
         left.sort()
         assert left == [".host.json", ".other.json.1.1", "clock.json", "host.json", "host.json.1", "joining.json"]
+        std.sys.Fs.create_dir("${folder(h)?}/.host.json.1.1")?
+        std.sys.write_text("${folder(h)?}/.host.json.1.1/occupied", "synthetic")?
+        assert (try sweep(h)) is .Err(Refused { .. })
     }
 }

@@ -2,7 +2,7 @@ namespace core
 
 priv fn use_action(url: str, body: str) -> Action { Action { kind: .Use, title: "Démo", url: url.clone(), method: "POST", body: body.clone(), headers: [Header { name: "Content-Type", value: "application/json" }], origin: Origin.read(url) } }
 priv fn give_action() -> Action { Action { kind: .Give, title: "Demo", fields: ["password", "otp"], purpose: "sign in" } }
-priv fn linux() -> Machine { Machine { name: "Linux box", key: url64(Vec.filled(32, 0u8)) } }
+priv fn linux() -> Machine { Machine { name: "Linux box", key: url64(Vec.filled<u8>(32, 0)) } }
 priv fn mini() -> Machine { Machine { name: "Mac mini", key: HOST_KEY } }
 /// A request of the Linux box.
 priv fn asked_for(a: Action) -> Challenge needs { sodium.Raw } { Challenge.new(a, linux(), "", 0, 1000, 180 * SECOND) }
@@ -57,7 +57,10 @@ test "every part of a request changes what is signed" {
         for n in 0..18 {
             let c = base.clone()
             match n {
-                0 => { c.id = "AB"; c.nonce = "" }
+                0 => {
+                    c.id = "AB"
+                    c.nonce = ""
+                }
                 1 => { c.nonce = "C" }
                 2 => { c.action.kind = .Give }
                 3 => { c.action.title = "x" }
@@ -73,7 +76,10 @@ test "every part of a request changes what is signed" {
                 13 => { c.machine.name = "Linux box 2" }
                 14 => { c.machine.key = HOST_KEY }
                 15 => { c.item = "j" }
-                16 => { c.item = ""; c.action.kind = .Join }
+                16 => {
+                    c.item = ""
+                    c.action.kind = .Join
+                }
                 _ => { c.action.headers = [Header { name: "Content-Type", value: "application/jsonx" }] }
             }
             let d = c.digest(0)

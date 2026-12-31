@@ -74,7 +74,8 @@ test "an unknown, self-signed, expired or misnamed site gets nothing" {
         defer server.abort()
         let secret = sample()?
         let root: Vec<str> = if std.os.target() is .MacOs { authority(t.path())? } else { [] }
-        for (url, env) in [(s.good.clone(), Vec.new<str>()), (s.own.clone(), Vec.new<str>()), (s.own.clone(), root.clone()), (s.expired.clone(), root.clone()), (s.elsewhere.clone(), root)] {
+        let cases: Vec<(str, Vec<str>)> = [(s.good.clone(), []), (s.own.clone(), []), (s.own.clone(), root.clone()), (s.expired.clone(), root.clone()), (s.elsewhere.clone(), root)]
+        for (url, env) in cases {
             let r = send(post(url, ""), secret, env)?
             assert refused(r, "NotTrusted") && r.detail.contains("curl 60")
         }
@@ -155,7 +156,8 @@ test "a pin accepts exactly that certificate" {
         assert got.got.len() == 4 && got.got.all({ g => g.body == secret })
         // Renewed uses the same key. Even a trusted certificate must match the pin.
         let root: Vec<str> = if std.os.target() is .MacOs { authority(t.path())? } else { [] }
-        for (url, pin, env) in [(s.renewed.clone(), s.pins.own.clone(), Vec.new<str>()), (s.ec.clone(), s.pins.own.clone(), Vec.new<str>()), (s.good.clone(), s.pins.root.clone(), root)] {
+        let cases: Vec<(str, str, Vec<str>)> = [(s.renewed.clone(), s.pins.own.clone(), []), (s.ec.clone(), s.pins.own.clone(), []), (s.good.clone(), s.pins.root.clone(), root)]
+        for (url, pin, env) in cases {
             let r = send(post(url, pin), secret, env)?
             assert refused(r, "NotTrusted") && r.detail.contains("pinned")
         }
@@ -196,7 +198,10 @@ priv fn encoded(s: str) -> str {
     let out = std.bytes.Bytes.new()
     for c in std.bytes.of_str(s) {
         if std.text.is_ascii_alnum(c) || std.bytes.find_byte("-_.!~*'()", 0, 9, c) < 9 { out.push_byte(c) }
-        else { out.push_byte('%'); out.push_hex(c.to_u64(), 2, .Upper) }
+        else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
     }
     std.text.from_utf8_lossy(out)
 }
@@ -227,7 +232,8 @@ test "the secret is not in the process list, and a stopped program lets go at on
         let (server, s) = sites(t.path())?
         defer server.abort()
         let secret = sample()?
-        for signal in [9i32, 15] {
+        let signals: Vec<i32> = [9, 15]
+        for signal in signals {
             let ask = Ask { method: "POST", url: "${s.own}/later", pin: s.pins.own.clone(), headers: [header("X-Key", secret)] }
             let p = start(program(), ask, secret, [])?
             defer p.abort()

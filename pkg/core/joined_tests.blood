@@ -2,7 +2,12 @@ namespace core
 
 priv fn site_of(address: str) -> Origin { Origin.read(address) ?? Origin { secure: false, host: "", port: 0 } }
 priv fn is_joined(file: [u8]) -> bool needs { sodium.Raw } {
-    match move (try Joined.read(file)) { .Ok(j) => { Joined.close(move j); true }, .Err(f) => { assert f is .Unavailable; false } }
+    let j = Joined.read(file) catch { f => {
+        assert f is .Unavailable
+        return false
+    } }
+    Joined.close(move j)
+    true
 }
 
 test "what a machine keeps about its host comes back as it was written" {
@@ -63,7 +68,8 @@ test "the host's clock: a damaged file is the same as none" {
     assert c.write() == good && c != none && HostClock.read(std.bytes.of_str(none.write())) == none
     for bad in ["", "x", "{}", "[]", good.replace("1,", "2,"), good.replace("AA\"", "\""), good.replace("AAAA\"", "A\\\"A\""), good.replace("-1500", "\"x\""), good.replace("-1500", "1000000000000001"), good.replace("-1500", "-9223372036854775808"), good.replace("-1500", "1e99")] { assert HostClock.read(std.bytes.of_str(bad)) == none }
     // Whatever the clocks say, there is a time to send, and nothing overflows.
-    for (ahead, wall, at) in [("-1500", 5000u64, 3500u64), ("-1500", 100, 0), ("1000000000000000", std.u64.MAX, 2_000_000_000_000_000), ("-1000000000000000", 0, 0)] {
+    let cases: Vec<(str, u64, u64)> = [("-1500", 5000, 3500), ("-1500", 100, 0), ("1000000000000000", std.u64.MAX, 2_000_000_000_000_000), ("-1000000000000000", 0, 0)]
+    for (ahead, wall, at) in cases {
         let d = Dated.read(HostClock.read(std.bytes.of_str(good.replace("-1500", ahead))).date(r#"{"action":"test","x":"{\"start\":\"\"}"}"#, wall))?
         assert d.at == at && d.start == start && d.ask.len() == 2 && d.ask.text("x") == "{\"start\":\"\"}"
     }
@@ -75,9 +81,13 @@ test "only an answer that says late sets the clock" {
     assert std.text.from_utf8_lossy(late) == "{\"status\":\"late\",\"at\":10000,\"start\":\"$start\"}"
     // As it comes out of a message, with the spaces.
     late.push_str("    ")
-    let .Some(c) = HostClock.from_answer(late, 8000) else { assert false; return }
+    let .Some(c) = HostClock.from_answer(late, 8000) else {
+        assert false
+        return
+    }
     assert Dated.read(c.date("{}", 9000))?.at == 11_000 && Dated.read(c.date("{}", 9000))?.start == start
-    for (at, wall) in [(std.u64.MAX, 0u64), (0, std.u64.MAX)] { assert HostClock.from_answer(late_answer(at, start), wall) is .Some(_) }
+    let cases: Vec<(u64, u64)> = [(std.u64.MAX, 0), (0, std.u64.MAX)]
+    for (at, wall) in cases { assert HostClock.from_answer(late_answer(at, start), wall) is .Some(_) }
     for other in ["", "{}", "{\"status\":\"ready\"}", "{\"status\":\"denied\",\"at\":1,\"start\":\"$start\"}", "{\"status\":\"late\",\"at\":1}", "{\"status\":\"late\",\"at\":-1,\"start\":\"$start\"}", "{\"status\":\"late\",\"at\":1,\"start\":\"\\\",\\\"ask\"}"] { assert HostClock.from_answer(std.bytes.of_str(other), 0) is .None }
 }
 

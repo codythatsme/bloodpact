@@ -9,8 +9,14 @@ priv fn is_config(s: str) -> bool { (try Config.read(std.bytes.of_str(s))) is .O
 test "config.json" {
     let c = Config.read(std.bytes.of_str(GOOD))?
     assert c.uid == 501 && c.port == 7790 && c.site.site() == "mini.example.org:8443"
-    let .Some(pinned) = Origin.read("https://router.home/x") else { assert false; return }
-    let .Some(plain_site) = Origin.read("http://router.home/x") else { assert false; return }
+    let .Some(pinned) = Origin.read("https://router.home/x") else {
+        assert false
+        return
+    }
+    let .Some(plain_site) = Origin.read("http://router.home/x") else {
+        assert false
+        return
+    }
     assert c.pin(pinned) is .Some(h) && h.len() == 32 && h[0] == 0xcc && c.pin(plain_site) is .None
     // The owner and display name are required.
     assert c.name == "Box" && !is_config(GOOD.replace(", \"name\": \"Box\"", "")) && is_config(GOOD.replace("Box", "Ann’s Mac"))
@@ -47,14 +53,16 @@ test "an account that another program sealed opens, and every changed byte is re
         for inside in ["", "[]", "{\"provider\":\"unregistered\"}", "{\"provider\":\"local\",\"method\":\"file\",\"scope\":\"one\",\"instance\":\"short\",\"credential\":\"handle\"}"] {
             assert refused(sodium.lock(inside, ACCOUNT_CONTEXT, key)?, key) is .Some(.Unavailable)
         }
-        let short: Vec<u8> = Vec.filled(31, 1u8)
+        let short: Vec<u8> = Vec.filled(31, 1)
         let bad_key = sodium.Secret.take(mut short)
         defer sodium.Secret.close(move bad_key)
         assert (try Account.seal(binding, "x", bad_key)) is .Err(.Unavailable)
     }
 }
 priv fn refused(file: Vec<u8>, key: sodium.Secret) -> Option<Failure> needs { sodium.Raw } {
-    match move (try Account.open(file, key)) { .Ok(a) => { Account.close(move a); .None }, .Err(f) => .Some(f) }
+    let a = Account.open(file, key) catch { f => return .Some(f) }
+    Account.close(move a)
+    .None
 }
 
 test "passkeys open, and come back the same" {

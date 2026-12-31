@@ -1,0 +1,10 @@
+namespace app
+
+test "a hidden prompt refuses to displace another terminal guard" {
+    provide { std.os.ExitCleanup } {
+        let _ = std.os.ExitCleanup.register(2, "", -1, 1)?
+        defer { let _ = std.os.ExitCleanup.clear() }
+        assert (try guard_terminal()) is .Err(Refused { .. })
+        assert (try guard_terminal()) is .Err(Refused { .. })
+    }
+}

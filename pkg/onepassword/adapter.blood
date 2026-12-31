@@ -85,6 +85,9 @@ priv fn read_item(caller: std.os.BorrowedFd, a: core.Account, id: str, title: st
     let raw = Op.run(caller, until, args, "", a.credential)?
     defer raw.zeroize()
     let i = Item.read(raw, a.binding.scope, title)?
-    if i.id != id { Item.close(move i); fail .Unexpected }
+    if i.id != id {
+        Item.close(move i)
+        fail .Unexpected
+    }
     i
 }

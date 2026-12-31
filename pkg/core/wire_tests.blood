@@ -3,10 +3,14 @@ namespace core.wire
 
 priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 priv fn is_received(stream: [u8], w: Waiting, h: HostCard) -> bool needs { sodium.Raw } {
-    match move (try receive(stream, w, h)) { .Ok(s) => { sodium.Secret.close(move s); true }, .Err(_) => false }
+    let s = receive(stream, w, h) catch { sodium.Refused.Forged => return false }
+    sodium.Secret.close(move s)
+    true
 }
 priv fn is_readable(m: [u8], h: HostKeys) -> bool needs { sodium.Raw } {
-    match move (try read(m, h)) { .Ok(q) => { Question.close(move q); true }, .Err(_) => false }
+    let q = read(m, h) catch { sodium.Refused.Forged => return false }
+    Question.close(move q)
+    true
 }
 priv fn new_host() -> HostKeys needs { sodium.Raw } fails { core.Failure } {
     let wrapping = sodium.Secret.random(32)
@@ -76,7 +80,8 @@ test "an answer may come after any number of heartbeats, and nothing else" {
         let (m, w) = ask([], me, host.card())?
         defer Waiting.close(move w)
         let a = answer(read(m, host)?, bytes("{}"), host)?
-        for n in [0u64, 1, 12, 5000] {
+        let lengths: Vec<u64> = [0, 1, 12, 5000]
+        for n in lengths {
             let stream = Vec.filled(n, BEAT)
             assert !is_received(stream, w, host.card())
             stream.push_bytes(a)
@@ -98,8 +103,9 @@ test "the length of a message says little, and the longest request fits" {
         defer sodium.SigningKey.close(move me)
         let host = new_host()?
         defer HostKeys.close(move host)
-        for (n, size) in [(0u64, 208u64), (1, 464), (256, 464), (257, 720)] {
-            let (m, w) = ask(Vec.filled(n, 120u8), me, host.card())?
+        let cases: Vec<(u64, u64)> = [(0, 208), (1, 464), (256, 464), (257, 720)]
+        for (n, size) in cases {
+            let (m, w) = ask(Vec.filled<u8>(n, 120), me, host.card())?
             Waiting.close(move w)
             assert m.len() == size && is_readable(m, host)
         }
@@ -135,7 +141,7 @@ test "a code finds its own host and no other" {
 
 test "the eight characters of a key" {
     provide { sodium.Raw } {
-        assert check(Vec.filled(32, 0u8)) == "3GJ7-WXEG"
+        assert check(Vec.filled<u8>(32, 0)) == "3GJ7-WXEG"
         for n in 0..50 {
             let c = check(Vec.filled(32, n.to_u8()))
             assert c.len() == 9 && c.byte(4) == '-'
@@ -146,7 +152,9 @@ test "the eight characters of a key" {
 
 /// What opening a file fails with, if it does.
 priv fn why(file: [u8], wrapping: sodium.Secret) -> Option<core.Failure> needs { sodium.Raw } {
-    match move (try HostKeys.from_file(file, wrapping)) { .Ok(k) => { HostKeys.close(move k); .None }, .Err(f) => .Some(f) }
+    let k = HostKeys.from_file(file, wrapping) catch { f => return .Some(f) }
+    HostKeys.close(move k)
+    .None
 }
 
 test "host.sealed opens to the same keys, and never if anything is wrong with it" {
@@ -171,9 +179,10 @@ test "host.sealed opens to the same keys, and never if anything is wrong with it
         }
         assert why(file, other) is .Some(.Unavailable) && why(file, short) is .Some(.Unavailable) && (try HostKeys.new_file(short)) is .Err(.Unavailable)
         // Sealed with the right key, but as another file or with something else inside.
-        let seed: Vec<u8> = Vec.filled(64, 5u8)
+        let seed: Vec<u8> = Vec.filled(64, 5)
         assert why(sodium.lock(seed, FILE, wrapping)?, wrapping) is .None && why(sodium.lock(seed, "", wrapping)?, wrapping) is .Some(.Unavailable)
-        for n in [0u64, 32, 63, 65] { assert why(sodium.lock(Vec.filled(n, 5u8), FILE, wrapping)?, wrapping) is .Some(.Unavailable) }
+        let lengths: Vec<u64> = [0, 32, 63, 65]
+        for n in lengths { assert why(sodium.lock(Vec.filled<u8>(n, 5), FILE, wrapping)?, wrapping) is .Some(.Unavailable) }
     }
 }
 
@@ -181,7 +190,7 @@ test "the host's keys serve many questions at once" {
     provide { sodium.Raw, std.tasks.PoolTasks } {
         let host = new_host()?
         defer HostKeys.close(move host)
-        let turns: Vec<u64> = [i for i in 0..32u64]
+        let turns: Vec<u64> = [i for i in 0..32]
         let right = std.tasks.par_map(turns, { i => (try round(host, i)) is .Ok(true) })
         assert right.len() == 32 && !right.contains(false)
     }

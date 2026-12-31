@@ -24,7 +24,10 @@ priv fn output(move child: std.sys.IoChild) -> Vec<u8> needs { std.sys.Process }
     let all = std.bytes.Bytes.new()
     try {
         while child.read_stdout_some(mut all)? != 0 { }
-    } catch { e => { child.abort(); fail e } }
+    } catch { e => {
+        child.abort()
+        fail e
+    } }
     let result = child.close()?
     if !(result.status is .Code { code: 0 }) { fail std.sys.io(.Invalid, "child: ${result.status} ${result.stderr}") }
     all.into_vec()
@@ -85,7 +88,10 @@ priv fn exchange(site: std.os.Fd, ask: Ask, body: [u8], reply: [u8]) -> Exchange
         let got = request(fd, body.len())?
         std.sys.Net.send(fd, reply)?
         got
-    } catch { e => { child.abort(); fail e } }
+    } catch { e => {
+        child.abort()
+        fail e
+    } }
     Exchange { head, body: sent_body, reply: finish(move child)? }
 }
 
@@ -102,7 +108,7 @@ test "the bytes arrive exactly as given" {
         let path = "/ok/a/../b//c;d?q=[1-3]{a,b}%0d%0a"
         let ask = Ask { method: "POST", url: "${address(site)?}$path", headers: [
             header("Content-Type", "application/json"), header("X-Key", secret), header("X-Empty", ""),
-            header("X-High", [0x80u8, 0xff]), header("X-Twice", "1"), header("X-Twice", "2"), header("X-Space", " a b  ")
+            header("X-High", [0x80, 0xff]), header("X-Twice", "1"), header("X-Twice", "2"), header("X-Space", " a b  ")
         ] }
         let got = exchange(site, ask, secret, FINE)?
         assert got.reply.told.ok && !got.reply.told.version.is_empty() && got.body == std.bytes.of_str(secret)
@@ -165,7 +171,10 @@ priv fn compressed(part: [u8], n: u64) -> Vec<u8> needs { std.sys.Process } fail
     let cmd = std.sys.command("/usr/bin/gzip")
     cmd.args = ["-c"]
     let gzip = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    try { for _ in 0..n { gzip.write_all(part)? } } catch { e => { gzip.abort(); fail e } }
+    try { for _ in 0..n { gzip.write_all(part)? } } catch { e => {
+        gzip.abort()
+        fail e
+    } }
     gzip.close_stdin()
     let bytes = output(move gzip)?
     let answer = std.bytes.of_str("${OK}Content-Encoding: gzip\r\nContent-Length: ${bytes.len()}\r\n\r\n")
@@ -222,7 +231,10 @@ priv enum Oversize { Length, Chunked, Gzip }
 
 priv fn too_large(site: std.os.Fd, big: [u8], kind: Oversize) -> Told needs { std.sys.Host } fails { std.sys.IoError } {
     let child = start(program(), Ask { url: "${address(site)?}/" }, "", [])?
-    let fd = connect(site) catch { e => { child.abort(); fail e } }
+    let fd = connect(site) catch { e => {
+        child.abort()
+        fail e
+    } }
     // Once the limit is reached the client may hang up on any write.
     try {
         match kind {
@@ -257,7 +269,7 @@ test "24 MB is taken, and not a byte more" {
         assert r.told.ok && r.body == big
         assert too_large(site, big, .Length)?.why == "Why.TooLarge"
         assert too_large(site, big, .Chunked)?.why == "Why.TooLarge"
-        assert too_large(site, compressed(Vec.filled(1 << 20, 0u8), 200)?, .Gzip)?.why == "Why.TooLarge"
+        assert too_large(site, compressed(Vec.filled<u8>(1 << 20, 0), 200)?, .Gzip)?.why == "Why.TooLarge"
     }
 }
 
@@ -269,7 +281,10 @@ priv fn slow(reply: Slow, total: u64) -> (Told, u64) needs { std.sys.Host } fail
     defer std.sys.Net.close_quiet(move site)
     let from = std.sys.Clock.now()
     let child = start(program(), Ask { url: "${address(site)?}/", idle_ms: 2000, total_ms: total }, "", [])?
-    let fd = connect(site) catch { e => { child.abort(); fail e } }
+    let fd = connect(site) catch { e => {
+        child.abort()
+        fail e
+    } }
     defer std.sys.Net.close_quiet(move fd)
     try {
         match reply {
@@ -283,7 +298,10 @@ priv fn slow(reply: Slow, total: u64) -> (Told, u64) needs { std.sys.Host } fail
                 }
             }
         }
-    } catch { e => { child.abort(); fail e } }
+    } catch { e => {
+        child.abort()
+        fail e
+    } }
     let r = finish(move child)?
     (r.told, (std.sys.Clock.now() - from) / 1_000_000)
 }
@@ -321,7 +339,10 @@ test "nobody there, and a site that hangs up" {
         let r = exchange(site, Ask { url: url.clone() }, "", "")?
         assert r.reply.told.why == "Why.SendFailed" && r.reply.told.sent
         let asking = start(program(), Ask { url, method: "POST", headers: [header("X-Drop", "1")] }, Vec.filled<u8>(20 << 20, 'z'), [])?
-        let fd = connect(site) catch { e => { asking.abort(); fail e } }
+        let fd = connect(site) catch { e => {
+            asking.abort()
+            fail e
+        } }
         std.sys.Net.close_quiet(move fd)
         assert finish(move asking)?.told.why == "Why.SendFailed"
     }

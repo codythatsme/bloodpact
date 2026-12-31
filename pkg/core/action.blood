@@ -29,6 +29,7 @@ pub struct Action {
 /// Every login we create must also be addressable by its full title.
 pub const TITLE_MOST: u64 = 100
 
+priv const FIELDS_MOST: u64 = 6
 priv const METHODS: [str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 /// Headers that would change where a request goes or where it ends.
 priv const REFUSED: [str; 9] = ["host", "content-length", "connection", "transfer-encoding", "upgrade", "te", "trailer", "expect", "keep-alive"]
@@ -36,14 +37,14 @@ priv const REFUSED: [str; 9] = ["host", "content-length", "connection", "transfe
 priv const HEADERS_MOST: u64 = 60_000
 
 pub fn Action.read(from: Ask) -> Action fails { Failure } {
-    let a = match from.text("action") {
-        "test" => Action { kind: .Test }
-        "create" => new_login(from)?
-        "give" => given(from)?
-        "use" => used(from)?
+    let kind: Kind = match from.text("action") {
+        "test" => .Test
+        "create" => .Create
+        "give" => .Give
+        "use" => .Use
         _ => fail .Invalid
     }
-    let known: [str] = match a.kind {
+    let known: [str] = match kind {
         .Test => ["action"]
         .Create => ["action", "title", "username", "password", "website"]
         .Give => ["action", "title", "fields", "purpose"]
@@ -54,26 +55,35 @@ pub fn Action.read(from: Ask) -> Action fails { Failure } {
     let found: u64 = 0
     for name in known { if from.has(name) { found += 1 } }
     // Nothing unknown and, except in a `use`, nothing left out.
-    if found != from.len() || (a.kind != .Use && found != known.len()) { fail .Invalid }
-    a
+    if found != from.len() || (kind != .Use && found != known.len()) { fail .Invalid }
+    match kind {
+        .Test => Action { kind }
+        .Create => new_login(from)?
+        .Give => given(from)?
+        .Use => used(from)?
+        .Join => fail .Invalid
+    }
 }
 
 priv fn new_login(from: Ask) -> Action fails { Failure } {
-    let a = Action { kind: .Create, title: from.text("title").to_owned(), username: from.text("username").to_owned(), password: from.text("password").to_owned(), website: from.text("website").to_owned() }
-    let t = a.title.len()
-    if t == 0 || t > TITLE_MOST || !std.text.is_ascii_alnum(a.title.byte(0)) || !is_made_of(a.title, " _().@+-") || a.title.ends_with(" ") || a.title.contains("  ") { fail .Invalid }
-    if a.username.is_empty() || a.username.len() > 96 || !is_made_of(a.username, "_+.@-") { fail .Invalid }
-    if a.password.is_empty() || a.password.len() > 2048 || has_control(a.password) { fail .Invalid }
-    if !is_website(a.website) { fail .Invalid }
-    a
+    let title = from.text("title")
+    let username = from.text("username")
+    let password = from.text("password")
+    let website = from.text("website")
+    if title.is_empty() || title.len() > TITLE_MOST || !std.text.is_ascii_alnum(title.byte(0)) || !is_made_of(title, " _().@+-") || title.ends_with(" ") || title.contains("  ") { fail .Invalid }
+    if username.is_empty() || username.len() > 96 || !is_made_of(username, "_+.@-") { fail .Invalid }
+    if password.is_empty() || password.len() > 2048 || has_control(password) { fail .Invalid }
+    if !is_website(website) { fail .Invalid }
+    Action { kind: .Create, title: title.to_owned(), username: username.to_owned(), website: website.to_owned(), password: password.to_owned() }
 }
 
 /// `https://`, a name with a real-looking ending, and at most a simple path.
 priv fn is_website(s: str) -> bool {
     if s.len() > 128 || !s.starts_with("https://") { return false }
-    let slash = std.bytes.find_byte(s, 8, s.len(), '/')
-    for c in std.bytes.of_str(s)[slash..] { if !std.text.is_ascii_alnum(c) && !has_byte("_./~-", c) { return false } }
-    let parts = std.text.split(s[8..slash].clone(), ".")
+    let url = std.url.parse_view(s) ?? { return false }
+    if url.query.is_some() || url.fragment.is_some() || s[8..].contains(":") || s.contains("@") { return false }
+    if !is_made_of(url.path, "_./~-") { return false }
+    let parts = std.text.split(url.host.to_owned(), ".")
     for i in 0..parts.len() {
         let p = std.bytes.of_str(parts[i])
         let n = p.len()
@@ -88,7 +98,7 @@ priv fn is_website(s: str) -> bool {
 
 priv fn given(from: Ask) -> Action fails { Failure } {
     let a = Action { kind: .Give, title: from.text("title").to_owned(), purpose: from.text("purpose").to_owned(), fields: std.text.split(from.text("fields").to_owned(), "\n") }
-    if !plain(a.title, TITLE_MOST) || !plain(a.purpose, 300) || a.fields.len() > 6 { fail .Invalid }
+    if !plain(a.title, TITLE_MOST) || !plain(a.purpose, 300) || a.fields.len() > FIELDS_MOST { fail .Invalid }
     for i in 0..a.fields.len() {
         if !plain(a.fields[i], 60) { fail .Invalid }
         for j in 0..i { if a.fields[i] == a.fields[j] { fail .Invalid } }
@@ -99,9 +109,7 @@ priv fn given(from: Ask) -> Action fails { Failure } {
 priv fn used(from: Ask) -> Action fails { Failure } {
     let a = Action { kind: .Use, title: from.text("title").to_owned(), url: from.text("url").to_owned(), method: from.text("method").to_owned(), body: from.text("body").to_owned() }
     if !plain(a.title, TITLE_MOST) || a.url.len() > 2048 || a.body.len() > 65536 || !is_url(a.url) { fail .Invalid }
-    let known = false
-    for m in METHODS { if m == a.method { known = true } }
-    if !known { fail .Invalid }
+    if !METHODS.any({ method => method == a.method }) { fail .Invalid }
     a.origin = Origin.read(a.url)
     if !(a.origin is .Some(site) && site.secure) { fail .Invalid }
     if from.has("headers") { a.headers = headers(from.text("headers"))? }
@@ -115,7 +123,8 @@ priv fn used(from: Ask) -> Action fails { Failure } {
 priv fn is_url(s: str) -> bool {
     let from: u64 = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { return false }
     let host = true
-    for c in std.bytes.of_str(s)[from..] {
+    let bytes: [u8] = s
+    for c in bytes[from..] {
         if host && (c == '/' || c == '?') { host = false }
         let extra = if host { ".:-" } else { "-._~!$&'()*+,;=:@%/?" }
         if !std.text.is_ascii_alnum(c) && !has_byte(extra, c) { return false }
@@ -134,17 +143,22 @@ priv fn checked_headers(pairs: Vec<Vec<str>>) -> Vec<Header> fails { Failure } {
     let out: Vec<Header> = []
     let total: u64 = 0
     for p in pairs {
-        if p.len() != 2 || p[0].is_empty() || p[0].len() > 64 || !is_made_of(p[0], "-") || p[1].len() > 4096 || !is_all_printable(p[1]) { fail .Invalid }
-        let low = std.text.ascii_lower_str(p[0])
-        if low.starts_with("proxy-") { fail .Invalid }
-        for r in REFUSED { if r == low { fail .Invalid } }
-        // The HTTPS code asks for the packing it can undo. In any other, the answer would be lost after the login was used.
-        if low == "accept-encoding" { continue }
-        total += p[0].len() + p[1].len()
-        out.push(Header { name: p[0].clone(), value: p[1].clone() })
+        if p.len() != 2 { fail .Invalid }
+        if allowed_header(p[0], p[1])? {
+            total += p[0].len() + p[1].len()
+            out.push(Header { name: p[0].clone(), value: p[1].clone() })
+        }
     }
     if total > HEADERS_MOST { fail .Invalid }
     out
+}
+
+/// The HTTPS code asks for the packing it can undo. Ignore any other Accept-Encoding.
+priv fn allowed_header(name: str, value: str) -> bool fails { Failure } {
+    if name.is_empty() || name.len() > 64 || !is_made_of(name, "-") || value.len() > 4096 || !is_all_printable(value) { fail .Invalid }
+    let low = std.text.ascii_lower_str(name)
+    if low.starts_with("proxy-") || REFUSED.any({ r => r == low }) { fail .Invalid }
+    low != "accept-encoding"
 }
 
 /// What a header may hold.
@@ -206,6 +220,12 @@ pub fn Action.line(a: Action) -> str {
 pub fn Action.site(a: Action) -> str { if a.origin is .Some(o) { o.text() } else { "" } }
 
 /// Everything but the new password, for the page and the signature.
-pub fn Action.shown(a: Action) -> Action { Action { password: "", ..a.clone() } }
+pub fn Action.shown(a: Action) -> Action {
+    Action {
+        kind: a.kind, title: a.title.clone(), username: a.username.clone(), website: a.website.clone()
+        url: a.url.clone(), method: a.method.clone(), body: a.body.clone(), purpose: a.purpose.clone()
+        fields: a.fields.clone(), headers: a.headers.clone(), origin: a.origin.clone()
+    }
+}
 
 pub fn Action.wipe(mut a: Action) { std.text.zeroize(mut a.password) }

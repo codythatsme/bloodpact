@@ -57,7 +57,7 @@ test "hidden: hex in capitals" { assert hides(std.enc.hex_str_in(PASSWORD, .Uppe
 test "hidden: base64 of something longer that has the value inside" {
     let s = filled()
     defer Secrets.close(move s)
-    for alphabet in [std.enc.Base64.Standard, std.enc.Base64.Url] {
+    for alphabet in [std.enc.Base64.Standard, .Url] {
         for before in ["", "a", "ab", "someone:", "user:"] {
             for after in ["", "x", "yz"] {
                 let whole = std.enc.base64_str("$before$PASSWORD$after", alphabet)
@@ -98,4 +98,31 @@ test "the body is filled in the way its type needs, and gets a type if it has no
     assert sent("Text/Plain", "{{password}}")? == "X-Code: 123456\ncontent-TYPE: Text/Plain\n$PASSWORD"
     assert sent("application/vnd.api+JSON", "{{password}}")?.contains("\\\\e")
     assert sent("", "")? == "X-Code: 123456\n"
+}
+
+test "a completed header is discarded if a later header or body cannot be filled" {
+    let s = Secrets.new()
+    defer Secrets.close(move s)
+    s.set("password", "synthetic")
+    let a = Action { kind: .Use, headers: [Header { name: "X-First", value: "{{password}}" }], body: "{{credential}}" }
+    assert (try s.request(a)) is .Err(.NoField)
+    a.body = ""
+    a.headers.push(Header { name: "X-Second", value: "{{otp}}" })
+    assert (try s.request(a)) is .Err(.NoField)
+}
+
+test "large repeated substitutions include every encoded byte" {
+    let s = Secrets.new()
+    defer Secrets.close(move s)
+    s.set("password", std.text.repeat("/\n", 2048))
+    let body = std.text.repeat("{{password}}", 4)
+    assert shown(s.fill(body, .Web)?) == std.text.repeat("%2F%0A", 8192)
+    assert shown(s.fill(body, .Json)?) == std.text.repeat("/\\n", 8192)
+}
+
+test "HTML escaping may leave an apostrophe alone" {
+    let s = Secrets.new()
+    defer Secrets.close(move s)
+    s.set("password", "alert's <tag>")
+    assert shown(s.hide("alert's &lt;tag&gt;")) == "[hidden by bloodpact]"
 }

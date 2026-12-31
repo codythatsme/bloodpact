@@ -21,7 +21,7 @@ pub fn Limit.take(mut l: Limit, now: u64) fails { Failure } {
 pub fn Limit.recent(l: Limit, now: u64) -> u64 { l.used.count { t => since(now, t) < SPAN } }
 
 /// Two tasks can read the clock in one order and get here in the other.
-priv fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+priv fn since(now: u64, then: u64) -> u64 { std.u64.saturating_sub(now, then) }
 
 /// Approvals that cover more of the same until they end: one login on one site, or the same fields of one login.
 pub struct Windows { priv open: Vec<Window>, priv cleared: u64 }
@@ -59,6 +59,7 @@ pub fn Windows.clear(mut w: Windows, now: u64) {
 }
 
 /// Counts what anyone can cause as often as they like, so that it takes at most one line of the log in ten minutes.
+@derive(Copy)
 pub struct Tally { priv n: u64, priv told: Option<u64> }
 
 pub fn Tally.new() -> Tally { Tally { n: 0, told: .None } }

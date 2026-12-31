@@ -24,7 +24,10 @@ test "the short text has the same name and description, and sends agents to the 
 }
 
 priv fn is_left_alone(folder: str) -> bool needs { std.sys.Fs } {
-    try { install_in(folder)?; false } catch { LeftAlone { .. } => true, std.sys.IoError { .. } => false }
+    try {
+        install_in(folder)?
+        false
+    } catch { LeftAlone { .. } => true, std.sys.IoError { .. } => false }
 }
 
 test "nothing that somebody else made is written to, or reached through a link" {

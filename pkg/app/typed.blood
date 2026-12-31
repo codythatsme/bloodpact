@@ -1,12 +1,18 @@
 /// Secrets that a person types or pipes in.
 namespace app
 
+priv fn guard_terminal() needs { std.os.ExitCleanup } fails { Refused } {
+    let _ = std.os.ExitCleanup.register(2, "", 0, 1) catch {
+        std.os.Errno { .. } => fail Refused { message: "Could not arrange to restore the terminal. Nothing was read." }
+    }
+}
+
 /// A secret typed without showing it, or everything on standard input without its last line end. It may be empty.
 priv fn read_hidden(prompt: str, longest: u64) -> std.bytes.Bytes needs { std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let bytes = try {
         if std.sys.Stdio.is_tty(0) {
             // Puts the terminal back even if a signal ends us while it isn't echoing.
-            let _ = try std.os.ExitCleanup.register(2, "", 0, 0)
+            guard_terminal()?
             defer { let _ = std.os.ExitCleanup.clear() }
             std.sys.Tty.prompt_no_echo(prompt, longest)?
         } else { std.sys.Stdio.read_all_bytes(longest + 2)? }
@@ -17,6 +23,7 @@ priv fn read_hidden(prompt: str, longest: u64) -> std.bytes.Bytes needs { std.os
             .Invalid => fail Refused { message: "That's longer than $longest bytes. Nothing was saved." },
             _ => fail std.sys.io(kind, path),
         },
+        Refused { message } => fail Refused { message },
     }
     errdefer bytes.zeroize()
     if bytes.view_of().ends_with("\n") { bytes.truncate_zeroize(bytes.len() - 1) }
@@ -31,32 +38,35 @@ priv fn read_secret(prompt: str, longest: u64) -> std.bytes.Bytes needs { std.os
     bytes
 }
 
-@derive(std.Json)
-priv struct CreateRequest { action: str = "create", title: str, website: str, username: str, password: str }
-
-pub fn create(h: Here, new: CreateArgs) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    let typed = read_secret("Password: ", 2048)?
-    defer typed.zeroize()
-    let password = typed.to_str() ?? { fail Refused { message: "That password isn't ordinary text (UTF-8). Nothing was saved." } }
-    // The prompt takes Ctrl-U and arrow keys as part of the password, which nobody means.
-    for c in password.chars() {
-        if c < ' ' || (c >= 0x7f && c < 0xa0) {
-            fail Refused { message: "That password has a control character in it, such as an arrow key, Ctrl-U or a line break. Nothing was saved." }
+priv fn create(h: Here, new: CreateArgs) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let request = {
+        let typed = read_secret("Password: ", 2048)?
+        defer typed.zeroize()
+        let password = typed.to_str() ?? { fail Refused { message: "That password isn't ordinary text (UTF-8). Nothing was saved." } }
+        defer std.text.zeroize(mut password)
+        // The prompt takes Ctrl-U and arrow keys as part of the password, which nobody means.
+        for c in password.chars() {
+            if c < ' ' || (c >= 0x7f && c < 0xa0) {
+                fail Refused { message: "That password has a control character in it, such as an arrow key, Ctrl-U or a line break. Nothing was saved." }
+            }
         }
+        std.sys.Stdio.eprintln(WAITING)
+        let w = std.json.Writer.with_capacity((new.title.len() + new.website.len() + new.username.len() + password.len()) * 6 + 128)
+        w.begin_object()
+        w.field_str("action", "create")
+        w.field_str("title", new.title)
+        w.field_str("website", new.website)
+        w.field_str("username", new.username)
+        w.field_str("password", password)
+        w.end_object()
+        w.finish_bytes().into_str() ?? { fail unavailable() }
     }
-    std.sys.Stdio.eprintln(WAITING)
-    let data = CreateRequest { title: new.title.clone(), website: new.website.clone(), username: new.username.clone(), password }
-    defer std.text.zeroize(mut data.password)
-    let request = std.json.encode(data)
     defer std.text.zeroize(mut request)
     report(ask(h, request)?)?
 }
 
-@derive(std.Json)
-priv struct PairRequest { action: str = "pair", method: str, credential: str }
-
 /// Only the owner's local terminal may supply a provider credential.
-pub fn pair(h: Here, method_id: Option<str>) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn pair(h: Here, method_id: Option<str>) -> u8 needs { Asking, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if std.os.current_euid() != .Some(h.settings.root_uid) { fail Refused { message: "needs_root\nRun it again with sudo." } }
     if !(h.spot is .Host) { fail Refused { message: ON_THE_HOST } }
     let info = host.catalog() catch { _ => fail unavailable() }
@@ -92,13 +102,20 @@ priv fn empty_clipboard(h: Here) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
 }
 
 priv fn pair_once(h: Here, method: core.AuthMethod) -> (u8, str) needs { Asking, std.os.ExitCleanup, std.sys.Stdio, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    let typed = read_hidden(method.prompt, core.CREDENTIAL_MOST)?
-    defer typed.zeroize()
-    if typed.is_empty() { return (1, "Nothing was typed or piped in.") }
-    let credential = typed.to_str() ?? { return (1, method.retry.clone()) }
-    let data = PairRequest { method: method.id.clone(), credential }
-    defer std.text.zeroize(mut data.credential)
-    let request = std.json.encode(data)
+    let request = {
+        let typed = read_hidden(method.prompt, core.CREDENTIAL_MOST)?
+        defer typed.zeroize()
+        if typed.is_empty() { return (1, "Nothing was typed or piped in.") }
+        let credential = typed.to_str() ?? { return (1, method.retry.clone()) }
+        defer std.text.zeroize(mut credential)
+        let w = std.json.Writer.with_capacity((method.id.len() + credential.len()) * 6 + 128)
+        w.begin_object()
+        w.field_str("action", "pair")
+        w.field_str("method", method.id)
+        w.field_str("credential", credential)
+        w.end_object()
+        w.finish_bytes().into_str() ?? { fail unavailable() }
+    }
     defer std.text.zeroize(mut request)
     let answer = ask(h, request)?
     match answer.status {

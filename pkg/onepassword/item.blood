@@ -49,8 +49,8 @@ pub fn Item.read(answer: [u8], vault: str, title: str) -> Item fails { core.Fail
 
 priv fn item(answer: [u8], vault: str, title: str) -> Item fails { core.Failure, std.json.Bad } {
     let i = core.whole(answer)?
-    let from = match i.opt_field("vault")? { .Some(v) => named(v, "id")?, .None => "" }
-    if from != vault || named(i, "title")? != title || named(i, "category")? == "DOCUMENT" { fail core.Failure.Unexpected }
+    let from = if i.opt_field("vault")? is .Some(v) { named(v, "id")? } else { "" }
+    if from != vault || named(i, "title")? != title || named(i, "category")? == "DOCUMENT" { fail .Unexpected }
     // Enough for almost any login at once: short text lives inside the list, so growing would leave a copy behind.
     let out = Item { id: named(i, "id")?, sites: sites(i)?, fields: Vec.with_capacity(64) }
     errdefer Item.close(move out)
@@ -136,7 +136,7 @@ priv fn sites(i: std.json.Cursor) -> Vec<core.Origin> fails { std.json.Bad } {
     if i.opt_field("fields")? is .Some(fields) {
         let rest = fields
         while rest.next_elem()? is .Some(f) {
-            if text(f, "id")? == Option<str>.Some("hostname") && text(f, "value")? is .Some(host) { raw.push(host) }
+            if text(f, "id")? == .Some("hostname") && text(f, "value")? is .Some(host) { raw.push(host) }
         }
     }
     let out: Vec<core.Origin> = []
@@ -149,7 +149,7 @@ pub fn Item.metadata(i: Item, title: str) -> core.Inspection {
     for f in i.fields {
         fields.push(core.Slot { id: f.id.clone(), label: f.label.clone() ?? "", kind: f.kind.clone(), code: f.kind == "OTP", shown: f.id != "notesPlain" })
     }
-    let public_username = match (try i.username()) { .Ok(u) => u.to_owned(), .Err(_) => "" }
+    let public_username = if (try i.username()) is .Ok(u) { u.to_owned() } else { "" }
     core.Inspection { id: i.id.clone(), title: title.clone(), sites: i.sites.clone(), fields, public_username }
 }
 

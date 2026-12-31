@@ -43,7 +43,8 @@ test "plain counts characters as a person does" {
 
 test "no letter carries a pile of accents, and no text is far longer than it looks" {
     assert plain("Tiê\u{309}n", 100) && plain("a\u{301}\u{302}\u{303}b\u{301}\u{302}\u{303}", 2) && plain("🇩🇪", 1)
-    for n in [4u64, 5, 700, 100_000] { assert !plain("a${std.text.repeat("\u{301}", n)}b", 300) }
+    let lengths: Vec<u64> = [4, 5, 700, 100_000]
+    for n in lengths { assert !plain("a${std.text.repeat("\u{301}", n)}b", 300) }
     // One syllable of Korean can have any number of these.
     assert plain("\u{1112}\u{1161}\u{11ab}", 2) && !plain(std.text.repeat("\u{1112}", 10_000), 300)
 }

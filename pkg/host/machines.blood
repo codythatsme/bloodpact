@@ -2,7 +2,7 @@
 namespace host
 
 /// The list of machines, on disk and on the desk. Only one task at a time changes it, so that no change is lost.
-pub shareable service Roll {
+priv shareable service Roll {
     /// Lets a machine in, if the request that the owner approved is still there.
     fn add(m: core.Machine, id: str) fails { core.Failure }
     fn remove(name: str) -> Gone from {} fails { core.Failure }
@@ -12,7 +12,7 @@ pub shareable service Roll {
 }
 
 /// A machine that can't ask any more. If that isn't `saved`, it can again after a restart.
-pub struct Gone { machine: core.Machine, saved: bool }
+priv struct Gone { priv machine: core.Machine, priv saved: bool }
 
 pub layer Roll.File(state: str): Roll needs { Desk, std.sys.Fs, std.sys.Clock } {
     let turn: std.sync.Shared<std.sync.Mutex<bool>> = new_turn()
@@ -67,7 +67,7 @@ priv fn take_out(state: str, all: core.Machines, gone: core.Machine) -> Gone nee
 
 /// The host's own keys, or nothing if their file or the list of machines is damaged. Then no other machine is
 /// answered, and nothing can be changed that would replace a damaged file.
-pub shareable service Keys {
+priv shareable service Keys {
     fn card() -> Option<core.wire.HostCard>
     fn read(question: [u8]) -> core.wire.Question from {} fails { sodium.Refused }
     /// A short answer, on the web server's own thread. It never waits for a long one to be sealed.
@@ -106,7 +106,7 @@ priv fn drop_keys(move k: std.sync.Shared<std.sync.Mutex<Option<core.wire.HostKe
 priv fn card() -> core.wire.HostCard needs { Keys } fails { core.Failure } { Keys.card() ?? { fail .Unavailable } }
 
 /// Lets one machine ask to join. It isn't in before the owner says so on the phone.
-priv fn invite(h: Host, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
+priv fn invite(h: Context, ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Failure } {
     let mine = card()?
     if ask.len() != 2 { fail .Invalid }
     if read_passkeys(h.settings.state)?.is_empty() { fail .NoPasskey }
@@ -129,7 +129,7 @@ priv fn remove(ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Fai
 }
 
 /// What a new machine needs to know. Also the answer if it asks once more.
-priv fn joined(h: Host, m: core.Machine) -> std.bytes.Bytes { core.with_pairs("joined", [("name", m.name.clone()), ("host", h.config.name.clone())]) }
+priv fn joined(h: Context, m: core.Machine) -> std.bytes.Bytes { core.with_pairs("joined", [("name", m.name.clone()), ("host", h.config.name.clone())]) }
 
 /// The owner should know about every machine that goes. It has gone, whether or not the phone can be told.
 priv fn tell_removed(what: str, gone: Gone) needs { Bell, std.sys.Clock, std.sys.Stdio } {

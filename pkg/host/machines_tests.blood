@@ -80,6 +80,7 @@ priv fn question(home: str, me: sodium.SigningKey, card: core.wire.HostCard, mut
         defer core.wire.Waiting.close(move waiting)
         let got = native.curl.fetch(native.curl.Request { method: "POST", url: "$home/v1/ask", body: sealed }) catch { native.curl.Failed { detail, .. } => fail std.sys.io(.Invalid, detail) }
         if got.code != 200 { return (got.code, std.text.from_utf8_lossy(got.body)) }
+        assert got.headers.any({ h => h.name == "content-type" && std.bytes.eq(h.value, "application/octet-stream") })
         let told = core.wire.receive(got.body, waiting, card) catch { _ => fail std.sys.io(.Invalid, "receive") }
         defer sodium.Secret.close(move told)
         let .Some(right) = core.HostClock.from_answer(told.view(), wall_ms()) else { return (200, std.text.from_utf8_lossy(told.view()).trim()) }

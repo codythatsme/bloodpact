@@ -2,16 +2,16 @@
 namespace app
 
 /// What it takes to ask the host something.
-pub bundle Asking = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix, native.curl.Raw, sodium.Raw }
+priv bundle Asking = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix, native.curl.Raw, sodium.Raw }
 
 /// What the program needs besides the computer itself.
 pub bundle Parts = { std.os.ExitCleanup, std.tasks.Tasks, native.Raw, native.Peers, native.curl.Raw, sodium.Raw, p256.Raw }
 
 /// The computer this runs on: the host, a machine that joined one, or neither.
 @derive(Copy, Eq, Show)
-pub enum Spot { Host, Machine, Neither }
+priv enum Spot { Host, Machine, Neither }
 
-pub struct Here { settings: core.Settings, platform: Platform, home: str, spot: Spot }
+priv struct Here { priv settings: core.Settings, priv platform: Platform, priv home: str, priv spot: Spot }
 
 @derive(std.Json)
 priv struct Plain { action: str }
@@ -23,9 +23,18 @@ pub fn run(s: core.Settings, platform: Platform, home: str, args: [std.bytes.Byt
     let here = Here { settings: s.clone(), platform: platform.clone(), home: home.clone(), spot: .Neither }
     let h = Here { spot: spot(here), ..here.clone() }
     try { act(h, command)? } catch {
-        Usage { message } => { std.sys.Stdio.eprintln("error: $message\n\nFor more information, try '--help'."); 2 },
-        Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln(UNAVAILABLE); 1 },
+        Usage { message } => {
+            std.sys.Stdio.eprintln("error: $message\n\nFor more information, try '--help'.")
+            2
+        },
+        Refused { message } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln(UNAVAILABLE)
+            1
+        },
     }
 }
 
@@ -40,9 +49,9 @@ priv const ON_THE_HOST: str = "Run this on the host."
 priv const OTHERS_LEFT_OUT: str = "Other computers get no answer, because host.sealed or machines.json is damaged. What to do: ${core.DAMAGED}"
 
 priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, Parts } fails { Usage, Refused, std.sys.IoError } {
-    let is_for_host = command is .Invite { .. } | .Machines | .Remove { .. } | .Enroll { .. } | .Pair { .. }
+    let is_for_host = command is .Invite | .Machines | .Remove | .Enroll | .Pair
     if is_for_host && !(h.spot is .Host) { fail Refused { message: ON_THE_HOST } }
-    let asks = !(command is .Doctor { .. } | .Skill { .. } | .Update { .. } | .Join { .. } | .Leave | .Host(_))
+    let asks = !(command is .Doctor | .Skill | .Update | .Join | .Leave | .Host(_))
     if asks && h.spot is .Neither { fail Refused { message: not_joined(h)? } }
     match command {
         .Doctor { provider } => doctor(h, provider)?,
@@ -83,7 +92,10 @@ priv fn act(h: Here, command: Command) -> u8 needs { std.sys.Host, std.os.Libc, 
         .Create(new) => create(h, new)?,
         .Give(what) => run_give(h, what)?,
         .Use(what) => run_use(h, what)?,
-        .Skill { install } => if install { install_skill(h)? } else { std.sys.Stdio.write_out(SKILL)?; 0 },
+        .Skill { install } => if install { install_skill(h)? } else {
+            std.sys.Stdio.write_out(SKILL)?
+            0
+        },
         .Join { address, code } => join(h, address, code)?,
         .Leave => leave(h)?,
         .Invite { name } => invite(h, name)?,

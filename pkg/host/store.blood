@@ -3,8 +3,10 @@ namespace host
 
 priv const FILE_MOST: u64 = 65536
 
-pub fn read_config(s: core.Settings) -> core.Config needs { std.sys.Fs } fails { core.Failure } {
-    core.Config.read(std.sys.Fs.read_regular_bounded("${s.root}/config.json", FILE_MOST) catch { _ => fail .Unavailable })?
+priv fn read_config(s: core.Settings) -> core.Config needs { std.sys.Fs } fails { core.Failure } {
+    let bytes = std.sys.Fs.read_regular_bounded("${s.root}/config.json", FILE_MOST) catch { _ => fail .Unavailable }
+    defer bytes.zeroize()
+    core.Config.read(bytes)?
 }
 
 priv fn read_key(s: core.Settings) -> sodium.Secret needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
@@ -18,11 +20,11 @@ priv fn read_key(s: core.Settings) -> sodium.Secret needs { std.sys.Fs, sodium.R
     key
 }
 
-pub fn is_paired(s: core.Settings) -> bool needs { std.sys.Fs } fails { core.Failure } {
+priv fn is_paired(s: core.Settings) -> bool needs { std.sys.Fs } fails { core.Failure } {
     try { std.sys.Fs.exists("${s.state}/account.sealed")? } catch { std.sys.IoError { .. } => fail .Unavailable }
 }
 
-pub fn read_account(s: core.Settings) -> core.Account needs { std.sys.Fs, sodium.Raw, provider.Vault } fails { core.Failure } {
+priv fn read_account(s: core.Settings) -> core.Account needs { std.sys.Fs, sodium.Raw, provider.Vault } fails { core.Failure } {
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
     let file: std.bytes.Bytes = std.sys.Fs.read_regular_bounded("${s.state}/account.sealed", FILE_MOST) catch { _ => fail .Unavailable }
@@ -34,7 +36,7 @@ pub fn read_account(s: core.Settings) -> core.Account needs { std.sys.Fs, sodium
     a
 }
 
-pub fn save_account(s: core.Settings, binding: core.Binding, credential: str) needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
+priv fn save_account(s: core.Settings, binding: core.Binding, credential: str) needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
     let sealed = core.Account.seal(binding, credential, key)?
@@ -46,39 +48,39 @@ priv const PHONES_MOST: u64 = 3
 
 /// None if no phone is registered. A file that can't be read or is damaged is a failure instead, so that nothing
 /// ever treats it as "no phone yet".
-pub fn read_passkeys(state: str) -> Vec<core.Passkey> needs { std.sys.Fs, p256.Raw } fails { core.Failure } {
+priv fn read_passkeys(state: str) -> Vec<core.Passkey> needs { std.sys.Fs, p256.Raw } fails { core.Failure } {
     let file = try { std.sys.Fs.read_regular_bounded("$state/passkeys.json", FILE_MOST)? } catch {
         std.sys.IoError { kind, .. } => if kind is .NotFound { return [] } else { fail .Unavailable }
     }
     core.read_passkeys(file)?
 }
 
-pub fn save_passkeys(state: str, all: Vec<core.Passkey>) needs { std.sys.Fs } fails { core.Failure } {
+priv fn save_passkeys(state: str, all: Vec<core.Passkey>) needs { std.sys.Fs } fails { core.Failure } {
     try { staged("$state/passkeys.json", std.bytes.of_str(core.write_passkeys(all)))?.commit_durable(.Stable)? } catch {
         std.sys.IoError { .. } => fail .Unavailable
     }
 }
 
 /// The machines that have joined. Empty if there is no file yet, and a failure if it is damaged.
-pub fn read_machines(state: str) -> core.Machines needs { std.sys.Fs } fails { core.Failure } {
+priv fn read_machines(state: str) -> core.Machines needs { std.sys.Fs } fails { core.Failure } {
     let file = try { std.sys.Fs.read_regular_bounded("$state/machines.json", FILE_MOST)? } catch {
         std.sys.IoError { kind, .. } => if kind is .NotFound { return core.Machines.new() } else { fail .Unavailable }
     }
     core.Machines.read(file)?
 }
 
-pub fn save_machines(state: str, all: core.Machines) needs { std.sys.Fs } fails { core.Failure } {
+priv fn save_machines(state: str, all: core.Machines) needs { std.sys.Fs } fails { core.Failure } {
     try { staged("$state/machines.json", std.bytes.of_str(all.write()))?.commit_durable(.Stable)? } catch {
         std.sys.IoError { .. } => fail .Unavailable
     }
 }
 
 /// Whether this host has keys that other machines can know it by.
-pub fn has_host_keys(state: str) -> bool needs { std.sys.Fs } fails { core.Failure } {
+priv fn has_host_keys(state: str) -> bool needs { std.sys.Fs } fails { core.Failure } {
     try { std.sys.Fs.exists("$state/host.sealed")? } catch { std.sys.IoError { .. } => fail .Unavailable }
 }
 
-pub fn read_host_keys(s: core.Settings) -> core.wire.HostKeys needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
+priv fn read_host_keys(s: core.Settings) -> core.wire.HostKeys needs { std.sys.Fs, sodium.Raw } fails { core.Failure } {
     let key = read_key(s)?
     defer sodium.Secret.close(move key)
     let file: std.bytes.Bytes = std.sys.Fs.read_regular_bounded("${s.state}/host.sealed", FILE_MOST) catch { _ => fail .Unavailable }

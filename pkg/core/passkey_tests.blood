@@ -11,7 +11,7 @@ priv fn here() -> Origin { Origin { secure: true, host: "approve.example.org", p
 /// The same request that passkey.mjs signed.
 priv fn asked() -> Challenge {
     let a = Action { kind: .Use, title: "Démo", url: "https://example.org/login?x=1", method: "POST", body: "{\"p\":\"{{password}}\"}", headers: [Header { name: "Content-Type", value: "application/json" }], origin: Origin.read("https://example.org") }
-    Challenge { id: std.text.repeat("A", 32), nonce: std.text.repeat("B", 64), ends: 0, expires: 0, action: a, machine: Machine { name: "Linux box", key: url64(Vec.filled(32, 9u8)) }, item: "vault/key|login", mapping: "password/field-a" }
+    Challenge { id: std.text.repeat("A", 32), nonce: std.text.repeat("B", 64), ends: 0, expires: 0, action: a, machine: Machine { name: "Linux box", key: url64(Vec.filled<u8>(32, 9)) }, item: "vault/key|login", mapping: "password/field-a" }
 }
 
 priv fn answer(from: Map<str, str>) -> Ask fails { Failure } { Ask.read(std.bytes.of_str(std.json.encode(from)))? }
@@ -69,7 +69,7 @@ test "forged approvals are refused" {
 test "a phone registers one real key" {
     provide { std.sys.Host, sodium.Raw, p256.Raw } {
         let v = vectors()?
-        let challenge: Vec<u8> = Vec.filled(32, 7u8)
+        let challenge: Vec<u8> = Vec.filled(32, 7)
         let k = registered(challenge, answer(v.registration)?, here(), 1766000000)?
         assert k.id == v.id && std.enc.hex_str(k.key) == v.key && k.added == 1766000000
         assert v.unregistered.len() == 10

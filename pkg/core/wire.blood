@@ -154,7 +154,7 @@ priv fn sealed_with(from: [u8], reply: [u8], text: [u8], to: [u8]) -> Vec<u8> ne
     all.push_bytes(from)
     all.push_bytes(reply)
     all.push_bytes(text)
-    all.push_bytes(Vec.filled(size - all.len(), 32u8))
+    all.push_bytes(Vec.filled<u8>(size - all.len(), 32))
     sodium.seal(all, to)?
 }
 

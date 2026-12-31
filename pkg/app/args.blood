@@ -4,7 +4,7 @@ namespace app
 /// Ask for phone approval to use a vault login without displaying its secrets.
 @derive(cli.Command)
 @cli.Command(name: "bloodpact")
-pub enum Command {
+priv enum Command {
     @cli.Command(help: "check the host’s stored setup without a live vault request")
     Status {
         @cli.Command(help: "include the running host's version and source revision")
@@ -81,7 +81,7 @@ pub enum Command {
 }
 
 @derive(cli.Command)
-pub enum HostCommand {
+priv enum HostCommand {
     @cli.Command(help: "set up this computer as the host, or carry on, check, repair, change or update it (needs sudo)\n\nRun it again whenever something is odd: it does what is missing and leaves alone what is fine.")
     Setup {
         @cli.Command(last_wins: true, value_name: "FILE", help: "take the settings in this JSON file: origin, name, port, pins or notify; null removes one")
@@ -105,47 +105,47 @@ pub enum HostCommand {
 }
 
 @derive(cli.Command)
-pub struct CreateArgs {
+priv struct CreateArgs {
     @cli.Command(last_wins: true, help: "login title, up to 100 ASCII characters")
-    title: str
+    priv title: str
     @cli.Command(last_wins: true)
-    website: str
+    priv website: str
     @cli.Command(last_wins: true)
-    username: str
+    priv username: str
 }
 
 @derive(cli.Command)
-pub struct GiveArgs {
+priv struct GiveArgs {
     @cli.Command(last_wins: true, help: "exact item title")
-    title: str
+    priv title: str
     @cli.Command(last_wins: true, long: "for", value_name: "WHY", help: "what it's for, shown to the owner")
-    purpose: str
+    priv purpose: str
     @cli.Command(last_wins: true, help: "username, password, credential, otp or a field's label (default: password)")
-    field: Option<str>
+    priv field: Option<str>
     @cli.Command(value_name: "NAME=FIELD", help: "put FIELD in the command's environment as NAME; can be repeated")
-    env: Vec<str>
+    priv env: Vec<str>
     @cli.Command(help: "for pasting into a browser or app; cleared after 60 seconds")
-    clipboard: bool
+    priv clipboard: bool
     @cli.Command(positional: true, value_name: "-- COMMAND", help: "the command to run; without --env the value arrives on its standard input")
-    command: Vec<cli.RawOperand>
+    priv command: Vec<cli.RawOperand>
 }
 
 @derive(cli.Command)
-pub struct UseArgs {
+priv struct UseArgs {
     @cli.Command(last_wins: true, help: "exact item title")
-    title: str
+    priv title: str
     @cli.Command(last_wins: true)
-    url: str
+    priv url: str
     @cli.Command(last_wins: true, short: "X", help: "default: GET, or POST with a body")
-    method: Option<str>
+    priv method: Option<str>
     @cli.Command(short: "H", value_name: "NAME: VALUE", help: "can be repeated")
-    header: Vec<str>
+    priv header: Vec<str>
     @cli.Command(last_wins: true, short: "d", help: "request body, or @file")
-    data: Option<str>
+    priv data: Option<str>
     @cli.Command(last_wins: true, short: "o", help: "write the reply to a file")
-    output: Option<str>
+    priv output: Option<str>
     @cli.Command(short: "i", help: "print the status and headers to standard error")
-    include: bool
+    priv include: bool
 }
 
 /// An option given as nothing, such as `--field ""`, counts as not given.

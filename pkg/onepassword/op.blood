@@ -35,7 +35,10 @@ priv fn is_paused(q: Queue, vault: str, now: u64) -> bool {
 
 priv fn pause_queue(mut q: Queue, vault: str, now: u64) {
     if vault.is_empty() { q.connect_retry = now + COOLDOWN }
-    else { q.limited_vault = vault.clone(); q.vault_retry = now + COOLDOWN }
+    else {
+        q.limited_vault = vault.clone()
+        q.vault_retry = now + COOLDOWN
+    }
 }
 
 priv fn new_queue() -> std.sync.Shared<std.sync.Mutex<Queue>> { std.sync.Shared.new_mutex<Queue>(Queue { last: 0, waiting: [] }) }
@@ -117,7 +120,7 @@ priv fn run_program(program: str, move args: Vec<str>, move env: Vec<str>, dir: 
     // One of them is the token.
     let used: Vec<str> = std.mem.take(mut cmd.env) ?? []
     for e in mut used { std.text.zeroize(mut e) }
-    let child: std.sys.IoChild = match move started { .Ok(c) => move c, .Err(_) => fail .Error }
+    let .Ok(child) = move started else { fail .Error }
     // Usually big enough, because growing would leave a copy behind.
     let out = std.bytes.Bytes.with_capacity(256 * 1024)
     let diagnostic = std.bytes.Bytes.with_capacity(65536)
@@ -140,9 +143,12 @@ priv fn run_program(program: str, move args: Vec<str>, move env: Vec<str>, dir: 
         out.zeroize()
         fail .VaultError
     }
-    if (try child.close_exit()) is .Ok(std.sys.Exit.Code { code }) {
+    if (try child.close_exit()) is .Ok(.Code { code }) {
         if code == 0 { return out }
-        if throttled(diagnostic) { out.zeroize(); fail .ProviderLimited }
+        if throttled(diagnostic) {
+            out.zeroize()
+            fail .ProviderLimited
+        }
     }
     out.zeroize()
     fail .VaultError

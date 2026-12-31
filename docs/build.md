@@ -30,7 +30,7 @@ The version of a local build starts with `0.0.0 dev-`. It is for development. Fo
 
 ## Why three targets need three builds
 
-[Blood can emit code for these targets](https://github.com/anomalyco/blood/blob/0d07ddcf89721ce27cff19f8a346029fc0f28937/docs/targets.md). Shipping the program also involves native C, a runtime environment and OS integration. [Thermite's target builds](https://github.com/anomalyco/thermite/blob/e39961e34e365e26124095090c767dd711dd65bd/.github/workflows/release.yml#L86) exercise both Linux architectures. [Crypt's Linux jobs](https://github.com/anomalyco/crypt/blob/042aa5ff2786e83b51cbd81ee6e31d68906b827a/.github/workflows/ci.yml#L131) link and package on matching runners. Bloodpact builds and tests each release target on its own runner.
+[Blood can emit code for these targets](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/docs/targets.md). Shipping the program also involves native C, a runtime environment and OS integration. [Thermite's target builds](https://github.com/anomalyco/thermite/blob/e39961e34e365e26124095090c767dd711dd65bd/.github/workflows/release.yml#L86) exercise both Linux architectures. [Crypt's Linux jobs](https://github.com/anomalyco/crypt/blob/042aa5ff2786e83b51cbd81ee6e31d68906b827a/.github/workflows/ci.yml#L131) link and package on matching runners. Bloodpact builds and tests each release target on its own runner.
 
 | Target | Runner | Native checks |
 | --- | --- | --- |

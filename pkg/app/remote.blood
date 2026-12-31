@@ -14,19 +14,21 @@ priv const CONNECT_MS: u64 = 10_000
 /// doesn't know this computer. Wipe it after use.
 priv fn ask_host(h: Here, j: core.Joined, request: str) -> Option<std.bytes.Bytes> needs { Asking } fails { Refused, std.sys.IoError } {
     // Without this file, or a place to write it, everything works. It only takes a second question every time.
-    let clock = match load(h, CLOCK) ?? .None { .Some(file) => core.HostClock.read(file), .None => core.HostClock.new() }
+    let clock = if (load(h, CLOCK) ?? .None) is .Some(file) { core.HostClock.read(file) } else { core.HostClock.new() }
     let .Some(first) = ask_once(j, clock, request)? else { return .None }
     // The host started again since, or one of the two clocks was set.
-    let .Some(right) = core.HostClock.from_answer(first, wall_ms()) else { return .Some(first) }
+    let .Some(right) = core.HostClock.from_answer(first, host.wall_ms()) else { return .Some(first) }
     first.zeroize()
-    let _ = try save(h, CLOCK, std.bytes.of_str(right.write()))
+    save(h, CLOCK, std.bytes.of_str(right.write())) catch {
+        Refused { .. } => std.sys.Stdio.eprintln("Could not save the host clock. The next request may need an extra round trip.")
+    }
     ask_once(j, right, request)?
 }
 
 priv fn ask_once(j: core.Joined, clock: core.HostClock, request: str) -> Option<std.bytes.Bytes> needs { Asking } fails { Refused, std.sys.IoError } {
     let me = j.signing_key() catch { _ => fail unavailable() }
     defer sodium.SigningKey.close(move me)
-    let text = clock.date(request, wall_ms())
+    let text = clock.date(request, host.wall_ms())
     defer text.zeroize()
     let (question, waiting) = core.wire.ask(text, me, j.host) catch { _ => fail unavailable() }
     defer core.wire.Waiting.close(move waiting)
@@ -52,21 +54,20 @@ priv fn ask_for_card(site: core.Origin) -> Vec<u8> needs { Asking } fails { Refu
 /// One exchange. Ctrl-C closes the connection, which the host takes to mean that nobody wants the answer any more.
 priv fn call(site: core.Origin, r: native.curl.Request) -> native.curl.Response needs { Asking } fails { Refused, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int])?
-    defer { let _ = try signals.close() }
-    // How often this was looked at since Ctrl-C, which is every half second.
-    let stopped: u64 = 0
+    defer signals.close() ?? ()
+    let stopped = false
+    let signal_error: Option<std.sys.IoError> = .None
     let got = try native.curl.fetch_while(r, { =>
-        if stopped > 0 || (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { stopped += 1 }
-        // libcurl can't leave a name server that doesn't answer, so we go without it.
-        if stopped > 4 {
-            std.sys.Stdio.eprintln(CANCELLED)
-            std.os.exit(1)
-        }
-        stopped == 0
+        stopped = try { std.sys.Signals.try_recv(signals)?.is_some() } catch { e => {
+            signal_error = .Some(e)
+            true
+        } }
+        !stopped
     })
+    if signal_error is .Some(e) { fail e }
     // The answer can come between two looks.
-    if stopped > 0 || (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { fail Refused { message: CANCELLED } }
-    match move got { .Ok(answer) => move answer, .Err(e) => fail Refused { message: trouble(site, e) } }
+    if stopped || std.sys.Signals.try_recv(signals)? is .Some(_) { fail Refused { message: CANCELLED } }
+    try { (move got)? } catch { e => fail Refused { message: trouble(site, e) } }
 }
 
 priv const NEED_HTTPS: str = "Install curl with TLS-enabled libcurl 7.64.0 or newer, then try again."
@@ -106,6 +107,3 @@ priv fn check_code(site: core.Origin, code: u64) fails { Refused } {
 priv fn stranger(site: core.Origin) -> Refused {
     Refused { message: "What answered at ${site.text()} isn't your host. It learned nothing.\nCheck the network, and whether the host still has this address." }
 }
-
-/// Milliseconds since 1970.
-priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
