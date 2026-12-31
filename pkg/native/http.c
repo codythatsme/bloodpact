@@ -35,6 +35,7 @@ enum { L = 0, P = 10000, F = 20000, O = 30000 };
 enum {
     URL = P + 2, PROXY = P + 4, ERRORBUFFER = P + 10, POSTFIELDS = P + 15, HTTPHEADER = P + 23, CUSTOMREQUEST = P + 36,
     ACCEPT_ENCODING = P + 102, NOPROXY = P + 177, PROTOCOLS_STR = P + 318,
+    DEBUGFUNCTION = F + 94, DEBUGDATA = P + 95, VERBOSE = L + 41, HEADER_OUT = 2,
     WRITEDATA = P + 1, HEADERDATA = P + 29, XFERINFODATA = P + 57, PREREQDATA = P + 313,
     WRITEFUNCTION = F + 11, HEADERFUNCTION = F + 79, XFERINFOFUNCTION = F + 219, PREREQFUNCTION = F + 312, SOCKOPTFUNCTION = F + 148,
     SSLVERSION = L + 32, NOPROGRESS = L + 43, POST = L + 47, FOLLOWLOCATION = L + 52, SSL_VERIFYPEER = L + 64, FORBID_REUSE = L + 75,
@@ -42,7 +43,7 @@ enum {
     CONNECTTIMEOUT_MS = L + 156, CERTINFO = L + 172, PROTOCOLS = L + 181, TCP_KEEPALIVE = L + 213, PATH_AS_IS = L + 234,
     DISALLOW_USERNAME_IN_URL = L + 278, HTTP09_ALLOWED = L + 285,
     POSTFIELDSIZE_LARGE = O + 120, MAXFILESIZE_LARGE = O + 117,
-    INFO_RESPONSE_CODE = 0x200002, INFO_REQUEST_SIZE = 0x20000C, INFO_CERTINFO = 0x400022, INFO_OS_ERRNO = 0x200019
+    INFO_RESPONSE_CODE = 0x200002, INFO_CERTINFO = 0x400022, INFO_OS_ERRNO = 0x200019
 };
 
 /* Results. Blood turns these into its own error type. */
@@ -125,12 +126,20 @@ typedef struct {
     uint64_t most, connect_ms, idle_ms, total_ms;
     /* What came back. `why` is our own reason for giving up, `code` is curl's. */
     Buf head, body;
-    int head_done, why, code, result;
+    int head_done, sent, why, code, result;
     uint64_t seen, moved, last_ms;
     char error[256], refused[200];
 } Http;
 
 static uint64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+
+/* Some system libcurl builds report zero request size on failure. Record only the
+ * outgoing header event. Never copy or print the trace, which can contain secrets. */
+static int on_trace(CURL *curl, int type, char *bytes, size_t n, void *p) {
+    (void)curl; (void)bytes;
+    if (type == HEADER_OUT && n) ((Http *)p)->sent = 1;
+    return 0;
+}
 
 /* Keeps the last header block. A 1xx answer starts over, and trailers after the body are dropped. */
 static size_t on_head(char *d, size_t one, size_t n, void *p) {
@@ -283,6 +292,9 @@ static int run(Http *h) {
     SET(SSL_VERIFYPEER, h->pinned ? 0L : 1L); SET(SSL_VERIFYHOST, h->pinned ? 0L : 2L);
     if (n || !strcmp(h->method, "POST")) { SET(POST, 1L); SET(POSTFIELDSIZE_LARGE, (int64_t)n); SET(POSTFIELDS, n ? (const char *)body : ""); }
     SET(CUSTOMREQUEST, h->method); SET(HTTPHEADER, h->lines);
+    /* Install the sink before enabling events so curl cannot trace to stderr. */
+    SET(DEBUGFUNCTION, on_trace); SET(DEBUGDATA, h);
+    if (!bad) SET(VERBOSE, 1L);
     SET(HEADERFUNCTION, on_head); SET(HEADERDATA, h); SET(WRITEFUNCTION, on_body); SET(WRITEDATA, h);
     SET(XFERINFOFUNCTION, on_tick); SET(XFERINFODATA, h); SET(NOPROGRESS, 0L); SET(SOCKOPTFUNCTION, on_socket);
     SET(CONNECTTIMEOUT_MS, (long)h->connect_ms); SET(TIMEOUT_MS, (long)h->total_ms); SET(MAXFILESIZE_LARGE, (int64_t)h->most);
@@ -326,7 +338,7 @@ void bp_http_stop(uint64_t id) { ((Http *)(uintptr_t)id)->stop = 1; }
 int32_t bp_http_finish(uint64_t id, int32_t fd) { Http *h = (Http *)(uintptr_t)id; pthread_join(h->thread, NULL); close(fd); return h->result; }
 int32_t bp_http_curl_code(uint64_t id) { return ((Http *)(uintptr_t)id)->code; }
 /* Whether any of the request left this computer, so a caller can tell "not sent" from "no answer". */
-int32_t bp_http_sent(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_REQUEST_SIZE, &n); return n > 0; }
+int32_t bp_http_sent(uint64_t id) { return ((Http *)(uintptr_t)id)->sent; }
 int32_t bp_http_status(uint64_t id) { long n = 0; C.getinfo(((Http *)(uintptr_t)id)->curl, INFO_RESPONSE_CODE, &n); return (int32_t)n; }
 static Buf pick(uint64_t id, uint32_t which) {
     Http *h = (Http *)(uintptr_t)id;

@@ -121,7 +121,13 @@ test "the signed program ignores the test authority" {
         run("/bin/cp", [program(), signed.clone()])?
         run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", signed.clone()])?
         assert finish(start(signed, Ask { url: "${s.at}/ok" }, "", root)?)?.told.ok
-        assert refused(finish(start(signed, Ask { url: "${s.good}/ok" }, "", root)?)?.told, "NotTrusted")
+        let rejected = finish(start(signed, Ask { url: "${s.good}/ok" }, "", root)?)?.told
+        if !refused(rejected, "NotTrusted") {
+            std.sys.Stdio.eprintln("Signed fetch: ${rejected.version}, ok=${rejected.ok}, sent=${rejected.sent}, ${rejected.why} ${rejected.detail}")
+        }
+        assert !rejected.ok
+        assert !rejected.sent
+        assert rejected.why == "Why.NotTrusted"
         assert finish(start(signed, Ask { url: "${s.own}/ok", pin: s.pins.own.clone() }, "", root)?)?.told.ok
         assert seen(t.path())?.got.len() == 2
     }
