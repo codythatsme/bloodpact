@@ -220,7 +220,8 @@ const installed = [ROOT, ...['bloodpact', 'config.json', 'installed', 'provider'
     // Root owns everything that decides, and the service can only read it. In the service's own folder, root changes nothing: it would follow a link there.
     const calls = m.calls(), of = (owner, group, mode, file) => assert(calls.some(c => c.startsWith('install ') && c.includes(`-o ${owner} -g ${group}`) && c.includes(`-m ${mode}`) && c.split(' ').includes(m.to(file))), `${file} isn't ${owner}:${group} ${mode}`);
     of('root', 'wheel', 755, ROOT + '.new'); of('_bloodpact', '_bloodpact', 711, STATE); of('root', '_bloodpact', 750, ROOT + '/bloodpact.new'); of('root', '_bloodpact', 750, ROOT + '/provider.new'); of('root', 'wheel', 755, CLIENT); of('root', 'wheel', 644, PLIST);
-    for (const f of ['config.json', 'wrapping.key']) assert(calls.includes(`chown root:_bloodpact ${m.to(ROOT)}/${f}.new`), f); assert.deepEqual(calls.filter(c => /^(chown|install) /.test(c) && c.includes(m.to(STATE) + '/')), []); assert(calls.some(c => c.startsWith('sudo -u _bloodpact /bin/sh -c umask 077; cd "$1" && mkdir')), 'root made something in the folder of the service'); for (const f of ['bloodpact', 'provider']) assert(calls.includes(`xattr -d com.apple.quarantine ${m.to(ROOT)}/${f}.new`), f);
+    for (const f of ['config.json', 'wrapping.key']) of('root', '_bloodpact', 640, `${ROOT}/${f}.new`);
+    assert.deepEqual(calls.filter(c => /^(chown|install) /.test(c) && c.includes(m.to(STATE) + '/')), []); assert(calls.some(c => c.startsWith('sudo -u _bloodpact /bin/sh -c umask 077; cd "$1" && mkdir')), 'root made something in the folder of the service'); for (const f of ['bloodpact', 'provider']) assert(calls.includes(`xattr -d com.apple.quarantine ${m.to(ROOT)}/${f}.new`), f);
     assert.deepEqual(m.config(), {uid, origin: m.address, port: m.port, pins: {}, name: 'Zoë\u2019s Box'});
     assert(calls.includes("sudo -K"));
 
