@@ -4,7 +4,7 @@ The same executable serves both roles. **Joining?** Install it as your own user,
 
 | System | Release files | Runtime |
 | --- | --- | --- |
-| macOS 15+ on Apple silicon | `bloodpact-macos-arm64` with `.pkg` or `.tar.gz` | macOS system libraries |
+| macOS 15+ on Apple silicon | `bloodpact-macos-arm64.tar.gz` | macOS system libraries |
 | Linux x86-64 | `bloodpact-linux-x64` with `.deb`, `.rpm` or `.tar.gz` | glibc 2.28+, TLS-enabled libcurl 7.64.0+, CA certificates |
 | Linux ARM64 | `bloodpact-linux-arm64` with `.deb`, `.rpm` or `.tar.gz` | Same Linux requirements |
 
@@ -21,6 +21,8 @@ curl -fsSL https://github.com/codythatsme/bloodpact/releases/latest/download/ins
 ```
 
 The installer checks the archive against the checksum embedded in the script, checks the executable version and uses sudo to install `/usr/local/bin/bloodpact`. It refuses to replace an existing installation. This trusts the release script. For independent signature verification or a user-local install, use the [signed downloads](#signed-downloads) below.
+
+The Mac binary uses an ad hoc signature. It has no Apple Developer ID signature or notarization yet. The release manifest is signed separately with Sigstore.
 
 ### Signed downloads
 
@@ -42,12 +44,6 @@ bloodpact --version
 ```
 
 For a system install, choose **one** format. The script detects the architecture and writes a verified file into the current directory. Start in a clean directory. In the Linux examples, replace `linux-x64` with `linux-arm64` on ARM64.
-
-```sh
-# Apple silicon
-bash tools/download.sh "$tag" pkg &&
-  sudo installer -pkg ./bloodpact-macos-arm64.pkg -target /
-```
 
 ```sh
 # Debian or Ubuntu

@@ -27,15 +27,13 @@ for t in $(bloodpact_targets); do
     fi
 done
 stage
-reject "a public release without the signed Mac package"
 PRIVATE_BUILD=true assemble
 [[ $(wc -l < assets) == 10 && ! -e install.sh ]]
 ! grep -q '\.pkg$' assets || exit 1
-echo pkg > bloodpact-macos-arm64.pkg
-stage
 assemble
+! grep -q '\.pkg$' assets || exit 1
 [[ $(head -1 SHA256SUMS) == "# $RELEASE_TAG $GITHUB_SHA" ]]
-[[ $(wc -l < assets) == 12 && $(sort -u assets | wc -l) == 12 ]]
+[[ $(wc -l < assets) == 11 && $(sort -u assets | wc -l) == 11 ]]
 sha256sum --strict -c SHA256SUMS >/dev/null
 cmp <(awk 'NR>1 { print $2 } END { print "SHA256SUMS" }' SHA256SUMS) assets
 bash -n download.sh
@@ -81,6 +79,16 @@ mv original bloodpact-linux-x64.tar.gz
 sed "s/^revision=.*/revision=deadbeef/" install.sh > wrong-revision
 if installer 'Linux x86_64' linux-x64 < wrong-revision >/dev/null 2>&1; then exit 1; fi
 [[ ! -e installed ]]
+
+# A signed Mac release also publishes the verified installer.
+echo pkg > bloodpact-macos-arm64.pkg
+stage
+assemble
+grep -Fxq bloodpact-macos-arm64.pkg assets
+sha256sum --strict -c SHA256SUMS >/dev/null
+rm bloodpact-macos-arm64.pkg
+reject "a missing Mac package listed in the checksums"
+stage
 
 ruby -c bloodpact.rb
 for t in $(bloodpact_targets); do
