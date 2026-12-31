@@ -1,4 +1,4 @@
-# Operate a Bloodpact host
+# Maintain Bloodpact
 
 Run commands as the installing owner. Quit agents before administrative work. If sudo can't find Bloodpact, use the full path to the installed executable.
 
@@ -9,6 +9,8 @@ Start with `bloodpact doctor`. If the [HTTPS address](address.md#check-the-conne
 A `ready` status means the host can read its stored connection and passkeys. Run `bloodpact doctor --provider` on the host to test live vault access without printing titles.
 
 Live checks and lookups count toward [1Password limits](https://www.1password.dev/service-accounts/rate-limits), even when you deny a request. Pause on `provider_limited` and check shared usage. `rate_limited` is Bloodpact's own limit.
+
+For clipboard delivery on Linux, install `timeout` and a desktop tool (`wl-clipboard` for Wayland, `xclip` or `xsel` for X11). Run `bloodpact give --help` for other destinations.
 
 Keep logs private. They can include titles, machine names, websites and timestamps.
 
@@ -50,15 +52,37 @@ Get a trusted copy of the certificate from the device administrator and check it
 
 ## Change the vault connection
 
-All joined computers can request logins from the replacement vault. **Remove computers that should lose access first.** Finish active deliveries, then run `sudo bloodpact pair` in a private terminal with the [new service account](install.md#connect-1password). A successful change closes reuse windows and cancels pending vault requests.
+All joined computers can request logins from the replacement vault. **Remove computers that should lose access first.** Finish active deliveries, then run `sudo bloodpact pair` in a private terminal with the [new service account](address.md#connect-1password). A successful change closes reuse windows and cancels pending vault requests.
 
 Verify access with `bloodpact doctor --provider`, revoke the superseded account in 1Password and clear clipboard history.
+
+## Signed downloads
+
+Use [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and [the downloader](../tools/download.sh) from a trusted checkout to verify the release workflow's signature on the manifest, the tag and the file digest. Alternatively, review and use the standalone `download.sh` from [Releases](https://github.com/codythatsme/bloodpact/releases).
+
+For a user-local install, replace `vX.Y.Z` with the release tag.
+
+```sh
+bash tools/download.sh vX.Y.Z local &&
+  export PATH="$HOME/.local/bin:$PATH" &&
+  bloodpact --version
+```
+
+For a system install, replace `local` with a format below. The downloader selects your architecture. Start in a clean directory and stop if verification fails.
+
+| Format | After verification |
+| --- | --- |
+| `deb` or `rpm` | Install the printed path with `sudo apt install` or `sudo dnf install`. |
+| `tar.gz` | Extract with `tar -xzf FILE`. For a host, run `sudo ./bloodpact/bloodpact host setup`. |
+| `brew` | Copy `bloodpact.rb` into the `Formula` directory of a [local tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) and run `brew install OWNER/TAP/bloodpact`. |
+
+For an immutable private release, use an authenticated GitHub CLI in an empty directory. Download the exact asset with `gh release download TAG -R codythatsme/bloodpact --pattern FILE` and [verify it](https://cli.github.com/manual/gh_release_verify-asset) with `gh release verify-asset TAG FILE -R codythatsme/bloodpact` before opening it.
 
 ## Update
 
 Finish pending approvals. Update the host first, then each joined computer.
 
-- **Package or Homebrew** — Use the [same installation method](install.md#signed-downloads). On the host, run `sudo bloodpact host setup` with the new executable to update the service.
+- **Package or Homebrew** — Use the [same installation method](#signed-downloads). On the host, run `sudo bloodpact host setup` with the new executable to update the service.
 - **Direct install** — Run `bloodpact update --check`, then `bloodpact update` as your own user. This requires GitHub CLI and repository access. Use `/usr/local/bin/bloodpact` on hosts. Clients may also use `~/.local/bin/bloodpact`.
 - **Development build** — Run [`./build.sh`](../build.sh), then `sudo ./build/bloodpact host setup` on the host. On clients, install the tested executable.
 
