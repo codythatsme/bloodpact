@@ -6,4 +6,10 @@ Include the Bloodpact build from `bloodpact --version`, operating system, affect
 
 This is a small project. There is no bounty or promised response time. Security fixes target the latest release.
 
-Read the [trust boundaries](docs/design.md#trust-boundaries), [approval scope](docs/install.md#what-an-approval-allows) and [lost-device instructions](docs/maintenance.md#phones-and-computers).
+## Trust boundaries
+
+- **Host.** The administrator and service can access the vault directly. Use a [dedicated vault](docs/install.md#connect-1password) and keep other password manager sessions off agent machines.
+- **Requesting computer.** Any process running as the owner or a joined user can ask for access. It can copy a client key, keep delivered values or reuse a session returned by a website. Output filtering and clipboard expiry offer limited protection.
+- **Approval page.** The HTTPS proxy can change what the phone displays. Reserve the entire hostname, including other ports, and keep agents away from its DNS, certificates and proxy settings. The browser cookie allows viewing and denying requests. Protect every device that can use the synced passkey.
+
+Review [what an approval allows](docs/install.md#what-an-approval-allows), [what gets logged or shared](docs/privacy-and-terms.md) and [what to do if a device goes missing](docs/maintenance.md#phones-and-computers).

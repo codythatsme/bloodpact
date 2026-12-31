@@ -1,4 +1,4 @@
-// Machines: the same program as a host and as the machines that join it, with an attacker on the way between them. Written from docs/design.md and README.md, not from the code.
+// Run the same program as host and client, with an attacker between them.
 //   node tests/machines.mjs                  everything, on a fresh build
 //   node tests/machines.mjs TEXT             only the tests with TEXT in their name
 //   TRIAL=PATH node tests/machines.mjs       this program instead of a fresh build. PARTS=1 runs one at a time, TIMES=1 says how long each took

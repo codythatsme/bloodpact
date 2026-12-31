@@ -1,4 +1,4 @@
-/// The door for other machines, `POST /v1/ask`. docs/design.md has the messages. A question is read
+/// The door for other machines, `POST /v1/ask`. `core.wire` defines the messages. A question is read
 /// on the web server's own thread, where nothing waits. One that is let through then has a task of its own.
 namespace host
 

@@ -216,7 +216,7 @@ export async function proxy(to) {
   await new Promise(r => p.server.listen(p.port, '127.0.0.1', r)); p.close = () => { p.server.close(); p.server.closeAllConnections(); }; return p;
 }
 
-/** A machine in node, made from docs/design.md alone. It can ask faster, and worse, than the program would. `door` is where it calls, {port, headers}. */
+/** A Node client that can send rapid or malformed requests. `door` is where it calls, {port, headers}. */
 export class NodeMachine {
   start = ''; ahead = 0;
   constructor(door, seed = crypto.randomBytes(32)) { this.door = door; this.seed = seed; this.key = messages.signPublic(seed); }

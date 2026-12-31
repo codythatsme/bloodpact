@@ -364,7 +364,7 @@ while True:
       return [['wrapping key is missing', ''], ['Return goes on', '\n'], ['Waiting for the phone', x => fresh.enroll(x)], ['Waiting for approval', () => fresh.yes()], [PROMPT, token + '\n']];
     };
     fs.rmSync(m.to(ROOT + '/wrapping.key')); done(await m.run(b, ['setup'], recover()), 'Ready.'); await m.works(); const aside = fs.readdirSync(m.to(STATE)).filter(f => f.includes('.before-')).map(f => f.split('.before-')[0]).sort(); assert.deepEqual(aside, ['account.sealed', 'host.sealed']);
-    // What the README says about each damaged file, with the version that is installed. The service has to notice as well.
+    // Verify that the running service picks up the repaired files.
     const again = async (n = m.pid()) => { process.kill(Number(n), 'SIGKILL'); await when(() => m.pid() !== n && m.read(PLIST)); for (;;) { if ((await m.command(['status'])).startsWith('ready')) return; await sleep(200); } }, whole = async () => assert(!/Other computers/.test(await m.command(['status'])));
     for (const f of ['host.sealed', 'machines.json']) { m.write(`${STATE}/${f}`, 'xx'); await again(); assert.match(await m.command(['status']), /Other computers get no answer/); refused(await m.run(CLIENT, ['setup']), f); fs.rmSync(m.to(`${STATE}/${f}`)); done(await m.run(CLIENT, ['setup']), 'Ready.'); await whole(); assert.match(await m.command(['invite', 'Box']), /--code/); }
     fs.rmSync(m.to(ROOT + '/wrapping.key')); done(await m.run(CLIENT, ['setup'], recover()), 'Ready.'); await m.works(); assert(m.read(STATE + '/host.sealed'), 'the host still has its old keys in memory only');
