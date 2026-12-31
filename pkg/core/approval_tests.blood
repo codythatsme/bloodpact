@@ -13,16 +13,16 @@ priv fn at(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x
 test "the page shows everything about a web request" {
     provide { sodium.Raw } {
         let p = page(use_action("https://a.com:81/login?x=1", "{\"p\":\"{{password}}\"}"))?
-        for (name, want) in [("kind", "\"use\""), ("title", "\"Démo\""), ("site", "\"https://a.com:81\""), ("request", "\"POST /login?x=1\""), ("fills", "[\"password\"]"), ("body", "\"{\\\"p\\\":\\\"{{password}}\\\"}\""), ("cut", "0"), ("headers", "[\"Content-Type: application/json\"]"), ("expires", "1180"), ("minutes", "15"), ("rp", "\"a.com\""), ("keys", "[\"k1\"]"), ("host", "\"Mac mini\""), ("machine", "\"Linux box\""), ("others", "[]"), ("check", ""), ("reused", "")] { assert at(p, name) == want }
+        for (name, want) in [("kind", "\"use\""), ("title", "\"Démo\""), ("site", "\"https://a.com:81\""), ("request", "\"POST /login?x=1\""), ("fills", "[\"password\"]"), ("body", "\"{\\\"p\\\":\\\"{{password}}\\\"}\""), ("headers", "[\"Content-Type: application/json\"]"), ("expires", "1180"), ("minutes", "15"), ("rp", "\"a.com\""), ("keys", "[\"k1\"]"), ("host", "\"Mac mini\""), ("machine", "\"Linux box\""), ("others", "[]"), ("check", ""), ("reused", "")] { assert at(p, name) == want }
         assert at(p, "once").len() == 45 && at(p, "window").len() == 45 && at(p, "once") != at(p, "window")
     }
 }
 
-test "the page says how much of a long body it leaves out" {
+test "the phone receives the entire unfilled body, including whitespace" {
     provide { sodium.Raw } {
-        let p = page(use_action("https://a.com", "${std.text.repeat("é", 1200)}abc"))?
-        assert at(p, "cut") == "3" && at(p, "body") == "\"${std.text.repeat("é", 1200)}\""
-        assert at(page(use_action("https://a.com", std.text.repeat("é", 1200)))?, "cut") == "0"
+        let body = "  ${std.text.repeat("é", 32760)}{{password}}  "
+        let p = page(use_action("https://a.com", body))?
+        assert at(p, "body") == std.json.encode(body)
     }
 }
 

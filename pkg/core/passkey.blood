@@ -1,4 +1,4 @@
-/// WebAuthn, only the parts needed: one ES256 key on the owner's phone, and Face ID every time.
+/// WebAuthn with ES256 passkeys and user verification.
 namespace core
 
 pub struct Passkey {
@@ -13,8 +13,15 @@ pub struct Passkey {
 @derive(std.Json)
 priv struct ClientData { r#type: str, origin: str, challenge: str, crossOrigin: Option<bool> = .None }
 
-/// How long the owner allowed, in minutes, if `from` is a real Face ID approval of `c`.
+/// How long the owner allowed, in minutes, if the passkey approved this request.
 pub fn approved(c: Challenge, from: Ask, keys: Vec<Passkey>, site: Origin) -> u64 needs { sodium.Raw, p256.Raw } fails { Failure } {
+    let challenge = verified_challenge(from, keys, site)?
+    for minutes in c.choices() { if challenge == url64(c.digest(minutes)) { return minutes } }
+    fail .Denied
+}
+
+/// The caller must match the signed challenge to the action it is about to take.
+pub fn verified_challenge(from: Ask, keys: Vec<Passkey>, site: Origin) -> str needs { sodium.Raw, p256.Raw } fails { Failure } {
     let id = from.text("id")
     let .Some(n) = keys.find_index { k => k.id == id } else { fail .Denied }
     let client = decoded(from, "client")?
@@ -24,8 +31,7 @@ pub fn approved(c: Challenge, from: Ask, keys: Vec<Passkey>, site: Origin) -> u6
     let covered = auth.clone()
     covered.push_bytes(sodium.sha256(client))
     if !p256.verify(keys[n].key, sodium.sha256(covered), decoded(from, "signature")?) { fail .Denied }
-    for minutes in c.choices() { if challenge == url64(c.digest(minutes)) { return minutes } }
-    fail .Denied
+    challenge
 }
 
 /// What a phone shows, in a cookie, to see what is waiting. It is made from the host's own key and the phone's passkey, so

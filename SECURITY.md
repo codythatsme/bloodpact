@@ -10,7 +10,7 @@ This is a small project. There is no bounty or promised response time. Security 
 
 - **Host.** The administrator and service can access the vault directly. Use a [dedicated vault](docs/address.md#connect-1password) and keep other password manager sessions off agent machines.
 - **Requesting computer.** Any process running as the owner or a joined user can ask for access. It can copy a client key, keep delivered values or reuse a session returned by a website. Output filtering and clipboard expiry offer limited protection.
-- **Approval page.** The HTTPS proxy can change what the phone displays. Reserve the entire hostname, including other ports, and keep agents away from its DNS, certificates and proxy settings. The browser cookie allows viewing and denying requests. Protect every device that can use the synced passkey.
+- **Approval page.** The HTTPS proxy can change what the phone displays. Reserve the entire hostname, including other ports, and keep agents away from its DNS, certificates and proxy settings. Viewing and denying requests require the browser cookie. A passkey can restore the cookie through **Unlock requests**. Approval requires its own passkey check. Protect every device that can use the synced passkey.
 
 ## What an approval allows
 

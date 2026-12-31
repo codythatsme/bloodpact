@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
-import {account, connection, apiKey, badPinPort, base, b64u, bell, bellPort, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
+import {account, connection, apiKey, badPinPort, base, b64u, bell, bellPort, browserCookie, clean, elsewherePort, evilPort, expiredPort, fence, goodPort, got, item, items, local, makePhone, noPinPort, notify, op, passkeys, password, pin, pin2, pw, quietPort, rings, seal, sha, sleep, stolen, tlsPort, token, unseal, webPort} from './fakes.mjs';
 import {openPage} from './page.mjs';
 
 process.chdir(path.join(import.meta.dirname, '..'));
@@ -36,7 +36,9 @@ function folder({paired = true, phones = [me], start, ...settings}) {
   write('op', op, 0o700); write('items.json', J(items)); write('vaults.json', J([{id: account, name: 'Main'}])); write('wrapping.key', crypto.randomBytes(32));
   config({});
   if (paired) pairing();
+  delete me.cookie;
   if (phones.length) write('state/passkeys.json', passkeys(phones));
+  for (const p of phones) p.cookie = browserCookie(wrapping(), p);
   for (const list of [rings, got, stolen, bell.calls, trail]) list.length = 0;
   log = ''; n = 0; bell.answer = 200; bell.instead = null;
 }
@@ -112,20 +114,22 @@ const run = (input, command, {secret = false} = {}) => {
   done.child = child; return done;
 };
 const clientWith = (input, ...args) => run(input, fenced(trial, at + '/settings.json', ...args)), client = (...args) => clientWith('', ...args);
-const post = async (p, body, o = origin) => { const r = await fetch(origin + p, {method: 'POST', headers: {origin: o}, body: typeof body === 'string' || Buffer.isBuffer(body) ? body : J(body), signal: AbortSignal.timeout(20000)}); const t = await r.text(); let a; try { a = JSON.parse(t); } catch { a = t; } did('POST ' + p.slice(0, 28), `${r.status} ${J(a)}`); return [r.status, a]; };
+const post = async (p, body, o = origin, cookie = me.cookie) => { const r = await fetch(origin + p, {method: 'POST', headers: {origin: o, ...(cookie && {cookie})}, body: typeof body === 'string' || Buffer.isBuffer(body) ? body : J(body), signal: AbortSignal.timeout(20000)}); const t = await r.text(); let a; try { a = JSON.parse(t); } catch { a = t; } did('POST ' + p.slice(0, 28), `${r.status} ${J(a)}`); return [r.status, a]; };
 const ring = async n => { for (let i = 0; i < 80 && rings.length < n; i++) await sleep(50); assert.equal(rings.length, n, `the phone should have rung ${n} times by now; it rang ${rings.length} times${bell.calls.at(-1)?.wrong ? ', and the last call was wrong: ' + bell.calls.at(-1).wrong : ''}`); return rings.at(-1).link.split('/').pop(); };
-const look = async id => { const r = await fetch(origin + '/api/request/' + id); const t = await r.text(); clean('the approval page data', t); return JSON.parse(t); };
+const look = async id => { const r = await fetch(origin + '/api/request/' + id, {headers: {cookie: me.cookie}}); const t = await r.text(); clean('the approval page data', t); return JSON.parse(t); };
 const use = (more = {}) => ({action: 'use', title: 'Demo', url: local + '/login', method: 'POST', headers: '[["Content-Type","application/json"]]', body: '{"username":"{{username}}","password":"{{password}}"}', ...more});
 const giving = (more = {}) => ({action: 'give', title: 'Demo', fields: 'password', purpose: 'test', ...more}), test = {action: 'test'};
 const sent = () => got.length, status = async () => (await ask({action: 'status'})).status;
 const approve = async (o, pickWindow = false, how = {}) => { const p = ask(o, how), i = await ring(++n), g = await look(i); await post('/api/decide/' + i, me.sign(pickWindow ? g.window : g.once)); return p; };
-const deny = async p => { await post('/api/decide/' + await ring(++n), {decision: 'deny'}); assert.equal((await p).status, 'denied'); };
+const deny = async (p, who = me) => { await post('/api/decide/' + await ring(++n), {decision: 'deny'}, origin, who.cookie); assert.equal((await p).status, 'denied'); };
 const given = async (args, answer) => { const run = client('give', ...args), i = await ring(++n), g = await look(i); await post('/api/decide/' + i, answer ? answer(g) : me.sign(g.once)); const done = await run; if (process.env.SHOW) console.error(args.join(' ').slice(0, 90), done); return [done, g]; };
 const until = async (what, test, ms = 5000) => { for (const end = Date.now() + ms; !test();) { if (Date.now() > end) throw Error(`${what} did not happen within ${ms / 1000} s`); await sleep(20); } };
 
 /** Opens phone setup and answers its code, which only root's terminal shows. `register` is what the page then does with it. */
 const setup = async (more = {}) => { const r = await ask({action: 'enroll', ...more}); assert.equal(r.status, 'open', J(r)); assert.equal(r.address, origin + '/enroll'); assert.match(r.setup, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/); return r.setup; };
-const register = async (code, p, ...how) => { const {challenge} = await (await fetch(`${origin}/api/enroll/${code}`)).json(); return post('/api/enroll/' + code, p.enroll(challenge, ...how)); };
+const begin = code => post('/api/enroll/start', {code});
+const finish = (code, proof) => post('/api/enroll/finish', {code, ...proof});
+const register = async (code, p, ...how) => { const [, {challenge}] = await begin(code); const result = await finish(code, p.enroll(challenge, ...how)); if (result[0] === 200) p.cookie = browserCookie(wrapping(), p); return result; };
 
 // ============ what a request may do, and who sees what ============
 
@@ -149,29 +153,31 @@ await group('pairing is sealed, and only root can pair or open phone setup', {pa
 });
 
 await group('phone setup needs Face ID, works once, and refuses a passkey kept in 1Password', {phones: [], root_uid: uid}, async () => {
-  const me = phone(), other = phone(), code = await setup(), {challenge} = await (await fetch(origin + '/api/enroll/' + code)).json();
+  const me = phone(), other = phone(), code = await setup(), [, {challenge}] = await begin(code);
+  assert.equal((await post('/api/enroll/start', {code}, 'https://other.example'))[0], 400);
+  assert.equal((await begin('0000-0000'))[0], 404);
   assert.equal(rings.length, 0, 'the setup code left the terminal it was asked in');
-  for (const wrong of ['0000-0000', code.toLowerCase(), code.replace('-', ''), '']) assert.equal((await post('/api/enroll/' + wrong, me.enroll(challenge)))[0], 404, wrong);
-  assert.deepEqual(await post('/api/enroll/' + code, phone('bada5566a7aa401fbd9645619a55120d').enroll(challenge)), [409, {error: 'manager'}]);
-  assert.equal((await post('/api/enroll/' + code, me.enroll(challenge, 0x41)))[0], 403); assert.equal(await status(), 'no_passkey');
-  assert.equal((await post('/api/enroll/' + code, me.enroll(challenge)))[0], 200);
-  assert.equal((await post('/api/enroll/' + code, other.enroll(challenge)))[0], 404);
+  for (const wrong of ['0000-0000', code.toLowerCase(), code.replace('-', ''), '']) assert.equal((await finish(wrong, me.enroll(challenge)))[0], 404, wrong);
+  assert.deepEqual(await finish(code, phone('bada5566a7aa401fbd9645619a55120d').enroll(challenge)), [409, {error: 'manager'}]);
+  assert.equal((await finish(code, me.enroll(challenge, 0x41)))[0], 403); assert.equal(await status(), 'no_passkey');
+  assert.equal((await finish(code, me.enroll(challenge)))[0], 200);
+  assert.equal((await finish(code, other.enroll(challenge)))[0], 404);
   assert.equal(await status(), 'ready'); await ring(++n);
   assert.deepEqual(rings.at(-1), {v: 1, event: 'phone', title: 'A phone was added on Mac mini', message: 'It can approve from now on. If you didn\'t add it, run this on Mac mini: sudo bloodpact enroll --replace', link: origin + '/'});
 });
 
 await group('three phones is the most, a new code ends the one before it, and --replace leaves only the new phone', {phones: [], root_uid: uid}, async () => {
   const third = phone(), fourth = phone(), kept = () => JSON.parse(read('state/passkeys.json')).map(k => k.id), used = code => ask({action: 'enroll', code});
-  const old = await setup(), waiting = used(old), code = await setup(); assert.equal((await waiting).status, 'expired'); assert.equal((await fetch(`${origin}/api/enroll/${old}`)).status, 404);
+  const old = await setup(), waiting = used(old), code = await setup(); assert.equal((await waiting).status, 'expired'); assert.equal((await begin(old))[0], 404);
   const told = used(code); assert.equal((await register(code, me))[0], 200); assert.deepEqual(await told, {status: 'enrolled', phones: '1'}); await ring(++n);
   for (const how of [true, false]) assert.equal((await (how ? approve(giving(), true, {secret: true}) : ask(giving(), {secret: true}))).status, 'given');   // 15 minutes, for the second one too
   assert.equal(fs.statSync(at + '/state/passkeys.json').mode & 0o777, 0o600);
   for (const p of [other, other, third]) { assert.equal((await register(await setup(), p))[0], 200); await ring(++n); }   // the same phone again takes its own place
   assert.deepEqual(kept(), [me, other, third].map(p => p.id)); assert.equal((await ask({action: 'enroll'})).status, 'too_many_phones');
   assert.equal((await register(await setup({replace: 'yes'}), fourth))[0], 200); await ring(++n); assert.deepEqual(kept(), [fourth.id]);
-  await deny(ask(giving()));   // the 15 minutes that a phone allowed ended with it
+  await deny(ask(giving()), fourth);   // the 15 minutes that a phone allowed ended with it
   // Someone who gives up closes it. A damaged file stops a new phone, but not one that replaces it.
-  const left = await setup(), s = open({action: 'enroll', code: left}); await sleep(100); s.destroy(); await sleep(600); assert.equal((await fetch(`${origin}/api/enroll/${left}`)).status, 404);
+  const left = await setup(), s = open({action: 'enroll', code: left}); await sleep(100); s.destroy(); await sleep(600); assert.equal((await begin(left))[0], 404);
   write('state/passkeys.json', '[{}]'); assert.equal((await ask({action: 'enroll'})).status, 'unavailable'); assert.equal(await status(), 'unavailable');
   assert.equal((await register(await setup({replace: 'yes'}), me))[0], 200); await ring(++n); assert.deepEqual(kept(), [me.id]); assert.equal(await status(), 'ready');
 });
@@ -188,6 +194,40 @@ await group('the site received the exact password; the agent got the reply and s
   assert.equal(got[0].headers['x-both'], 'Basic ' + Buffer.from('someone:' + password).toString('base64'));
   assert(r.out.startsWith('welcome') && r.out.trim().endsWith('end') && r.out.includes('[hidden by bloodpact]'));
   assert(r.err.includes('set-cookie: session=abc123'));
+});
+
+await group('use saves private files, preserves them on denial and still writes to devices', {}, async () => {
+  const file = at + '/reply', link = at + '/alias';
+  const save = path => {
+    const mask = process.umask(0o022);
+    try { return client('use', '--title', 'Demo', '--url', local + '/login', '-d', '{{password}}', '-o', path); }
+    finally { process.umask(mask); }
+  };
+  const accept = async path => {
+    const p = save(path), id = await ring(++n);
+    assert.equal((await post('/api/decide/' + id, me.sign((await look(id)).once)))[0], 200);
+    const r = await p; assert.equal(r.code, 0, r.err); assert.equal(r.out, '');
+  };
+  const check = () => {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert(read('reply').toString().startsWith('welcome')); assert(!read('reply').includes(password));
+  };
+  await accept(file); check();
+  fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'keep this');
+  const before = fs.readdirSync(at), p = save(file);
+  await post('/api/decide/' + await ring(++n), {decision: 'deny'});
+  assert.equal((await p).code, 1); assert.equal(String(read('reply')), 'keep this'); assert.deepEqual(fs.readdirSync(at), before);
+  await accept(file); check();
+  fs.symlinkSync(file, link);
+  for (const dest of [link, at, at + '/missing/file']) assert.equal((await save(dest)).code, 1);
+  assert.equal(rings.length, n); check();
+  await accept('/dev/null');
+  const pipe = at + '/pipe'; execFileSync('mkfifo', [pipe]);
+  const reader = fs.openSync(pipe, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+  try {
+    await accept(pipe);
+    const start = Buffer.alloc(7); assert.equal(fs.readSync(reader, start), 7); assert.equal(String(start), 'welcome');
+  } finally { fs.closeSync(reader); }
 });
 
 // The one group that keeps the real eight seconds between prompts.
@@ -319,8 +359,19 @@ await group('give: the command gets the exact value, anything it prints is hidde
 
 await group('give: a concealed field labelled "username" still needs Face ID', {}, async () => {
   write('items.json', J([...items, odd('Labelled', {id: 'x1', label: 'username', ...hiddenName})]));
-  const [r] = await given(['--title', 'Labelled', '--for', 'test', '--field', 'username', '--', 'node', receiver], () => ({decision: 'deny'}));
+  const args = ['--title', 'Labelled', '--for', 'test', '--field', 'username', '--', 'node', receiver];
+  const [r] = await given(args, () => ({decision: 'deny'}));
   assert.equal(r.code, 1); none();
+  const [yes] = await given(args);
+  assert.equal(yes.code, 7); assert.equal(arrived().v, apiKey); fs.rmSync(landed);
+  assert(yes.out.startsWith('start [hidden]') && yes.err.includes('err [hidden]'));
+});
+
+await group('use hides a concealed username in the site reply', {}, async () => {
+  write('items.json', J([item('Demo', [{id: 'username', ...hiddenName}, pw[1]], [local])]));
+  const reply = await approve(use());
+  assert.equal(reply.status, 'sent'); assert.equal(JSON.parse(got[0].body).username, apiKey);
+  assert(reply.text.includes('"username":"[hidden by bloodpact]"'));
 });
 
 await group('give: named fields on any kind of item work, and a window covers only the fields it was given for', {}, async () => {
@@ -493,36 +544,21 @@ await group('a covered request that fails is in the log, and the reply is never 
   assert.equal(got.at(-1).headers['x-a'], 'b'); assert(packed.text.includes('someone'), 'libcurl did not unpack the reply for redaction');
 });
 
-const words = n => Array.from({length: n}, (_, i) => 'part ' + i).join(' '), squash = s => s.replace(/\s+/g, '');
-// An invisible character may be written out, as in [U+200D], so that the owner can see it's there.
-const seen = s => s.replace(/\[U\+([0-9A-F]{4,6})\]/g, (_, code) => String.fromCodePoint(parseInt(code, 16)));
-// Whether `text` has the length of `missing` in it, counted in any sensible way and written with or without a comma.
-const tells = (text, missing) => {
-  const counts = [missing.length, [...missing].length, Buffer.byteLength(missing), [...new Intl.Segmenter().segment(missing)].length].map(String);
-  return (text.replace(/(\d)[,.\u202f\u00a0 ](?=\d{3}\b)/g, '$1').match(/\d+/g) ?? []).some(d => counts.includes(d));
-};
-await group('the phone page says when something isn\'t shown, and how much', {}, async () => {
-  const notes = [], headers = [['Content-Type', 'application/json'], ['X-One', 'first'], ['X-Two', 'second {{basic}}']];
+const words = n => Array.from({length: n}, (_, i) => 'part ' + i).join(' ');
+await group('the phone shows the whole template on demand, including long bodies and the final placeholder', {}, async () => {
+  const headers = [['Content-Type', 'application/json'], ['X-One', 'first'], ['X-Two', 'second {{basic}}']];
   for (const [what, text] of [['a short body', words(20)], ['a long body', words(600)], ['the longest body', words(9000).slice(0, 65000)], ['accents', 'é'.repeat(3000)], ['emoji', '🔑'.repeat(1500)], ['joined emoji', '👩‍👩‍👧 '.repeat(500)]]) {
-    const body = J({username: '{{username}}', password: '{{password}}', text}), p = ask(use({url: local + '/login?x=1', headers: J(headers), body})), id = await ring(++n);
-    const {body: given, ...rest} = await look(id), shown = seen(given), page = await openPage(`${origin}/a/${id}`, me), front = page.text(), whole = squash(page.text(true));
-    assert(shown.length > 0 && body.startsWith(shown), `${what}: the page data has a body that isn't the start of the request's`);
-    assert(whole.includes(squash(given)), `${what}: the page doesn't show the body it was given`);
-    const missing = body.slice(shown.length), below = front.slice(front.indexOf('POST /login?x=1'));
-    if (missing) {
-      assert(tells(J(rest), missing), `${what}: the page data doesn't say that ${missing.length} characters are missing: ${J(rest)}`);
-      assert(tells(below, missing), `${what}: the page doesn't say near the buttons that ${missing.length} characters are missing. It shows:\n${front}`);
-    } else assert(what !== 'a short body' || !/\b(cut|not shown|isn't shown|missing|more characters?)\b/i.test(front), `the page says something is missing from a short body:\n${front}`);
-    // Everything it showed before is still there.
+    const body = J({username: '{{username}}', text, password: '{{password}}'}), p = ask(use({url: local + '/login?x=1', headers: J(headers), body})), id = await ring(++n);
+    const page = await openPage(`${origin}/a/${id}`, me), front = page.text(), whole = page.text(true);
+    assert.equal((await look(id)).body, body, what);
+    assert(!front.includes(text) && whole.includes(body), what);
     for (const x of ['Demo', local, 'POST /login?x=1', 'password', 'Web request', 'Mac mini', 'Approve for 15 minutes', 'anywhere on ' + local]) assert(front.includes(x), `the page doesn't show ${J(x)} up front:\n${front}`);
-    for (const [k, v] of headers) assert(whole.includes(squash(`${k}: ${v}`)), `the page doesn't show the header ${k}`);
+    for (const [k, v] of headers) assert(whole.includes(`${k}: ${v}`), `the page doesn't show the header ${k}`);
     await page.tap('Deny'); assert.equal((await p).status, 'denied'); page.close();
-    notes.push(`${what}: ${missing.length} of ${body.length} not shown`);
   }
   await restart();   // six prompts were used
   const p = ask(use({url: `https://127.0.0.1:${tlsPort}/login`})), page = await openPage(`${origin}/a/${await ring(++n)}`, me);
   assert(!page.text().includes('not encrypted'), 'it warns about a site that is encrypted'); await page.tap('Deny'); await p; page.close();
-  return notes.join('; ');
 });
 
 await group('the phone page itself: setup, Face ID, 15 minutes and deny all work by tapping', {phones: [], root_uid: uid}, async () => {
@@ -531,6 +567,8 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   const [, link, code] = /^ {4}(http\S+)\n {4}(\S+)$/m.exec(said); let page = await visit(link, phone('bada5566a7aa401fbd9645619a55120d'));
   page.type('AAAA-AAAA'); await page.tap('Continue'); await page.until('Code wrong, expired or used'); page.type(code); await page.tap('Continue'); await page.until('passkey'); await page.tap('Set up'); await page.until('cannot hold the approval passkey'); page.close(); assert.equal(await status(), 'no_passkey');
   page = await visit(link); page.type(` ${code.toLowerCase().replace('-', ' ')} `); await page.tap('Continue'); await page.until('Set up approvals'); await page.tap('Set up'); await page.until('Phone added'); assert.equal(await status(), 'ready');
+  assert.deepEqual(page.requests.filter(([, path]) => path.startsWith('/api/')), [['POST', '/api/enroll/start'], ['POST', '/api/enroll/finish']]);
+  assert(!JSON.stringify(page.requests).includes(code));
   await page.tap('Requests'); page.close(); assert.equal(page.went, origin + '/'); r = await command; assert.equal(r.code, 0); assert.equal(r.out, 'enrolled\n'); assert(r.err.includes('The phone that typed the code can approve now, and no other.'), r.err); await ring(++n);
   for (let i = 0; i < 2; i++) { page = await visit(origin + '/'); shows(page, 'No requests', 'A phone was added that can approve. If you don\'t know it, run this on Mac mini: sudo bloodpact enroll --replace'); page.close(); await restart(); }   // a restart doesn't hide it
   page = await visit(link); page.type(code); await page.enter(); await page.until('Code wrong, expired or used. Not used by you? Run on the host: sudo bloodpact enroll --replace'); page.close();
@@ -552,14 +590,37 @@ await group('the phone page itself: setup, Face ID, 15 minutes and deny all work
   p = ask(test); id = await ring(++n); page = await visit(`${origin}/a/${id}`); await stop(); await page.tap('Deny'); await page.until('Not sent. Try again.'); assert.deepEqual(page.buttons(), ['Approve', 'Deny']); page.close(); await p.catch(() => {}); await start();
 });
 
-await group('the page lists what is waiting, for a phone that has approved something, and never asks for Face ID by itself', {phones: [me, other]}, async () => {
+await group('a notification link alone cannot read or decide, and passkey recovery only unlocks', {}, async () => {
+  const pending = ask(giving({purpose: 'private reason'})), id = await ring(++n), url = origin + '/a/' + id;
+  const approveOnce = me.sign((await look(id)).once);
+  delete me.cookie;
+  const detail = await fetch(origin + '/api/request/' + id);
+  assert.equal(detail.status, 403); assert.deepEqual(await detail.json(), {error: 'locked'});
+  for (const body of [{decision: 'deny'}, approveOnce]) assert.equal((await post('/api/decide/' + id, body))[0], 403);
+  assert.equal((await post('/api/unlock/start', {}, 'https://other.example'))[0], 400);
+  const [, start] = await post('/api/unlock/start', {});
+  assert.deepEqual(Object.keys(start).sort(), ['challenge', 'rp']);
+  const proof = me.sign(start.challenge), unlock = body => post('/api/unlock/finish', body);
+  for (const bad of [phone().sign(start.challenge), me.sign(start.challenge, {flags: 1}), approveOnce]) assert.equal((await unlock(bad))[0], 403);
+  assert.equal((await unlock(proof))[0], 200); assert.equal((await unlock(proof))[0], 403);
+  const page = await openPage(url, me); assert(!page.text(true).includes('private reason'));
+  assert.deepEqual(page.buttons(), ['Unlock requests', 'Set up this phone']); assert(!me.cookie);
+  await page.tap('Unlock requests'); assert(me.cookie); assert(page.text().includes('private reason'), page.text());
+  assert.equal((await post('/api/decide/' + id, proof))[0], 403);
+  delete me.cookie; await page.tap('Deny'); assert(!page.text(true).includes('private reason'));
+  await page.tap('Unlock requests'); await page.tap('Deny'); page.close(); assert.equal((await pending).status, 'denied');
+  // A cookie can disappear while the approval page is open. Unlocking must never auto-submit the previous decision.
+  const next = ask(test), linked = await openPage(origin + '/a/' + await ring(++n), me);
+  delete me.cookie; await linked.tap('Approve'); assert(linked.text().includes('Requests locked'));
+  await linked.tap('Unlock requests'); assert.deepEqual(linked.buttons(), ['Approve', 'Deny']);
+  await linked.tap('Approve'); linked.close(); assert.equal((await next).status, 'approved');
+});
+
+await group('the page lists what is waiting for an unlocked browser and never asks for a passkey by itself', {phones: [me, other]}, async () => {
   const stranger = phone(), home = origin + '/', list = async (cookie = me.cookie) => (await fetch(origin + '/api/waiting', {headers: cookie ? {cookie} : {}})).status; delete me.cookie;
-  // Without the cookie it shows nothing at all. It comes with the first approval.
-  let page = await openPage(home, me); const early = page; assert(page.text().includes('Approve a request in this browser first'), page.text()); assert.deepEqual(page.buttons(), ['Set up this phone']); assert.equal(await list(), 403);
-  let p = ask(test); page = await openPage(`${origin}/a/${await ring(++n)}`, me); await page.tap('Approve'); page.close(); assert.equal((await p).status, 'approved'); assert(me.cookie); assert.equal(await list(), 200); await early.until('No requests'); early.close();   // the page that was left open notices
-  p = ask(test); await ring(++n); await post('/api/decide/' + rings.at(-1).link.split('/').pop(), {decision: 'deny'}); assert.equal((await p).status, 'denied');   // a "no" that anyone could send brings none
-  page = await openPage(home, me); assert(page.text().includes('No requests'), page.text()); assert.deepEqual(page.buttons(), []);
-  p = ask(giving({purpose: 'the reason'})); const id = await ring(++n); await page.until('Requests\n'); assert.deepEqual(page.buttons(), ['Release Demo to Mac mini']); assert(!page.text().includes('the reason'));
+  let page = await openPage(home, me); assert.deepEqual(page.buttons(), ['Unlock requests', 'Set up this phone']); assert.equal(await list(), 403);
+  await page.tap('Unlock requests'); assert(me.cookie); assert.equal(await list(), 200); await page.until('No requests'); assert.deepEqual(page.buttons(), []);
+  let p = ask(giving({purpose: 'the reason'})); const id = await ring(++n); await page.until('Requests\n'); assert.deepEqual(page.buttons(), ['Release Demo to Mac mini']); assert(!page.text().includes('the reason'));
   await page.tap('Release Demo'); assert.equal(page.went, `${origin}/a/${id}`); assert.equal(await status(), 'ready', 'looking at the list answered something'); page.close();
   // With the list open, the owner sees a request that the notifier lost. tests in pkg/core have the eight seconds that a look counts for.
   await post('/api/decide/' + id, {decision: 'deny'}); await p; bell.answer = 500; await list(); p = ask(test); await until('the notifier refusing', () => log.includes('answered 500')); await sleep(300);
@@ -756,11 +817,11 @@ await group('hostile input on the phone\'s door leaves the service running and a
   await still('forged answers');
 
   // The passkey sent at phone setup is read byte by byte, so it is cut at every length.
-  const code = await setup(), door = '/api/enroll/' + code, {challenge} = await (await fetch(origin + door)).json(), fresh = phone();
-  const passkey = edit => fresh.enroll(challenge, 0x45, edit), length = Buffer.from(passkey().auth, 'base64url').length, set = (at, ...bytes) => b => { const c = Buffer.from(b); Buffer.from(bytes).copy(c, at); return c; };
+  const code = await setup(), door = '/api/enroll/finish', [, {challenge}] = await begin(code), fresh = phone();
+  const passkey = edit => ({code, ...fresh.enroll(challenge, 0x45, edit)}), length = Buffer.from(passkey().auth, 'base64url').length, set = (at, ...bytes) => b => { const c = Buffer.from(b); Buffer.from(bytes).copy(c, at); return c; };
   for (let cut = 0; cut < length; cut++) { await bad(`a passkey cut to ${cut} bytes`, passkey(b => b.subarray(0, cut)), door); await sleep(2); }
   for (const [why, edit] of [['an id length of 65,535', set(53, 0xff, 0xff)], ['an id length of 1,023', set(53, 3, 0xff)], ['an id length of 0', set(53, 0, 0)], ['another key type', set(77, 3)], ['a point that is not on the curve', b => flip(b, b.length - 1)], ['a point of zeros', b => Buffer.concat([b.subarray(0, 85), Buffer.alloc(32), b.subarray(117, 120), Buffer.alloc(32)])]]) await bad(why, passkey(edit), door);
-  await bad('no passkey in it', fresh.enroll(challenge, 0x05), door); await bad('setup from another site', passkey(), door, 'https://evil.example'); assert.equal((await post(door, passkey()))[0], 200);
+  await bad('no passkey in it', {code, ...fresh.enroll(challenge, 0x05)}, door); await bad('setup from another site', passkey(), door, 'https://evil.example'); assert.equal((await post(door, passkey()))[0], 200);
 
   // A hundred that never finish their question.
   const from = Date.now(), slow = Array.from({length: 100}, () => { const s = net.connect(port, '127.0.0.1'); s.on('error', () => {}); s.write('GET / HTTP/1.1\r\nHo'); return s; }); await sleep(200);

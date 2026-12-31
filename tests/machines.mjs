@@ -14,7 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, fork, spawn} from 'node:child_process';
-import {NodeMachine, account, connection, apiKey, base, b64u, bell, call, clean, computer, fence, forms, got, item, items, local, makePhone, nodeHost, notify, op, passkeys, password, pin, webPort, pin2, proxy, pw, quietPort, readAll, rings, seal, sleep, stolen, token} from './fakes.mjs';
+import {NodeMachine, account, connection, apiKey, base, b64u, bell, browserCookie, call, clean, computer, fence, forms, got, item, items, local, makePhone, nodeHost, notify, op, passkeys, password, pin, webPort, pin2, proxy, pw, quietPort, readAll, rings, seal, sleep, stolen, token} from './fakes.mjs';
 import * as messages from './messages.mjs';
 import {openPage} from './page.mjs';
 
@@ -45,7 +45,7 @@ async function newHost({name = 'Studio', ...settings} = {}) {
   h.write('settings.json', J(h.settings)); h.write('op', op, 0o700); h.write('items.json', J(items)); h.write('vaults.json', J([{id: account, name: 'Main'}])); h.write('wrapping.key', wrapping);
   h.write('clock', Buffer.alloc(24));
   h.write('config.json', J({uid, origin, port, notify, pins: {[`127.0.0.1:${webPort}`]: pin}, name})); h.write('state/account.sealed', seal(wrapping, J(connection())));
-  h.write('state/passkeys.json', passkeys([me]));
+  h.write('state/passkeys.json', passkeys([me])); me.cookie = browserCookie(wrapping, me);
 
   // The clocks. `later` lets seconds pass at once, and `clock` sets what people set. The second is only read when the host starts.
   const jump = (at8, seconds) => { const f = fs.openSync(at + '/clock', 'r+'), b = Buffer.alloc(8); b.writeBigInt64LE(BigInt(seconds)); fs.writeSync(f, b, 0, 8, at8); fs.closeSync(f); }; let passed = 0;
@@ -71,8 +71,8 @@ async function newHost({name = 'Studio', ...settings} = {}) {
   // Its phone. Every notification has to be asked for by a test, so one that shouldn't be there fails it.
   const mine = r => r.link.startsWith(origin + '/'); h.unheard = () => rings.filter(r => mine(r) && !heard.has(r));
   h.ring = async (words, ms) => { const r = await until(() => `a notification with "${words}" (there were: ${rings.filter(mine).map(r => r.title).join(' / ') || 'none'})`, () => h.unheard().find(r => r.title.includes(words)), ms); heard.add(r); return {title: r.title, message: r.message, id: r.link.split('/').pop()}; };
-  h.look = async id => { const r = await fetch(origin + '/api/request/' + id), t = await r.text(); clean('the page\'s data', t); assert.equal(r.status, 200, 'the page can\'t open the request: ' + t); return JSON.parse(t); };
-  h.decide = async (id, body) => { const r = await fetch(origin + '/api/decide/' + id, {method: 'POST', headers: {origin}, body: J(body)}); await r.text(); did('the phone answers ' + body.decision, r.status); return r.status; };
+  h.look = async id => { const r = await fetch(origin + '/api/request/' + id, {headers: {cookie: me.cookie}}), t = await r.text(); clean('the page\'s data', t); assert.equal(r.status, 200, 'the page can\'t open the request: ' + t); return JSON.parse(t); };
+  h.decide = async (id, body) => { const r = await fetch(origin + '/api/decide/' + id, {method: 'POST', headers: {origin, cookie: me.cookie}, body: J(body)}); await r.text(); did('the phone answers ' + body.decision, r.status); return r.status; };
   h.yes = async (r, minutes = 0) => { const g = await h.look(r.id); assert.equal(await h.decide(r.id, me.sign(minutes ? g.window : g.once)), 200, 'the approval was refused'); };
   h.no = async r => assert.equal(await h.decide(r.id, {decision: 'deny'}), 200);
   h.page = r => openPage(`${origin}/a/${r.id}`, me);
@@ -428,12 +428,25 @@ nodeOnly('"remove" while a list or a username is read gives neither', async () =
 nodeOnly('"remove" and "leave" count at once, also when they can\'t be saved', async () => {
   const h = await newHost(), a = await h.joined('Linux box'), b = await h.joined('Laptop'), c = await h.joined('Third'), full = on => fs.chmodSync(h.at + '/state', on ? 0o500 : 0o700); assert.equal((await h.approved(a, giving(), 15)).status, 'given');
   const waiting = a.ask(door), r = await h.ring('Linux box'); full(true);
-  for (const again of ['', ', again']) { const said = await h.cli('remove', 'Linux box'); assert.equal(said.code, 0, said.err); assert.equal(said.out, 'removed\n'); assert.match(said.err, /restart/, 'it doesn\'t say that this can come back' + again); await h.ring('Linux box can no longer ask'); }
+  for (const again of ['', ', again']) { const said = await h.cli('remove', 'Linux box'); assert.equal(said.code, 1, said.err); assert.equal(said.out, ''); assert.match(said.err, /restart/, 'it doesn\'t say that this can come back' + again); await h.ring("Couldn't save removal of Linux box"); }
   assert.equal((await waiting).status, 'removed'); assert.equal(await h.decide(r.id, {decision: 'deny'}), 404); for (const o of [status, giving(), username]) refused(await a.ask(o)); assert(h.says('remove', 'machines.json', 'Linux box'), h.log);
-  assert.equal((await b.ask({action: 'leave'})).status, 'left'); await h.ring('Laptop can no longer ask'); refused(await b.ask(status)); assert(h.says('leave', 'machines.json', 'Laptop'), h.log); assert.equal((await c.ask(status)).status, 'ready');
+  assert.equal((await b.ask({action: 'leave'})).status, 'removal_unsaved'); await h.ring("Couldn't save removal of Laptop"); refused(await b.ask(status)); assert(h.says('leave', 'machines.json', 'Laptop'), h.log); assert.equal((await c.ask(status)).status, 'ready');
   // Once there is room, the same command saves it.
   full(false); const said = await h.cli('remove', 'Linux box'); assert.equal(said.code, 0, said.err); assert(!/restart/.test(said.err), said.err); await h.ring('Linux box can no longer ask'); assert.notEqual((await h.cli('remove', 'Linux box')).code, 0);
   await h.restart(); for (const who of [a, b]) refused(await who.ask(status)); assert.equal((await c.ask(status)).status, 'ready');
+});
+
+nodeOnly('leave reports an unsaved removal and clears the local key even if the host restarts before a retry', async () => {
+  const h = await newHost(), m = await joined(h, await newComputer(h));
+  fs.chmodSync(h.at + '/state', 0o500);
+  try {
+    const r = await m.run('leave'); assert.equal(r.code, 1, r.err); assert.equal(r.out, '');
+    assert.match(r.err, /restart/); assert.match(r.err, /bloodpact remove "Linux box"/); assert.deepEqual(await m.files(), []);
+    const notice = await h.ring("Couldn't save removal of Linux box"); assert.match(notice.message, /restart/);
+    assert.equal(await h.members(), '');
+  } finally { fs.chmodSync(h.at + '/state', 0o700); }
+  await h.restart(); assert.match(await h.members(), /Linux box/);
+  await h.removed('Linux box'); await h.restart(); assert.equal(await h.members(), '');
 });
 
 nodeOnly('a host.json in the owner\'s home doesn\'t turn the host into a machine of somebody else', async () => {

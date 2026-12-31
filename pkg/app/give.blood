@@ -80,7 +80,7 @@ priv fn run_give(h: Here, give: GiveArgs) -> u8 needs { Asking, std.sys.Env, std
         if answer.status == "username" {
             let .Some(name) = answer.username else { fail unavailable() }
             let values = core.Secrets.new()
-            values.set("username", name)
+            values.set_public_username(name)
             return hand_over(move to, fields, move values)?
         }
         if answer.status != "missing_field" { return report(answer)? }
@@ -109,7 +109,7 @@ priv fn hand_over(move to: Place, fields: Vec<str>, move values: core.Secrets) -
         let .Some(value) = values.get(first) else { fail unavailable() }
         if !(to is .Clipboard(_)) {
             for field in fields {
-                if field == "username" { continue }
+                if !values.must_hide(field) { continue }
                 let .Some(secret) = values.get(field) else { fail unavailable() }
                 core.add_echoes(mut hidden, secret, .Command)
             }

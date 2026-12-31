@@ -168,7 +168,7 @@ pub fn Item.reveal(i: Item, read: core.ReadFields) -> core.Revealed fails { core
     for name in read.names {
         let value = i.value(name, read.web)?.to_owned()
         defer std.text.zeroize(mut value)
-        values.set(name, value)
+        if name == "username" && value == item.public_username { values.set_public_username(value) } else { values.set(name, value) }
     }
     core.Revealed.new(item, move values)
 }

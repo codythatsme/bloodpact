@@ -123,18 +123,20 @@ priv fn remove(ask: core.Ask) -> std.bytes.Bytes needs { Work } fails { core.Fai
     let name = ask.text("name").to_owned()
     let gone = Roll.remove(name)?
     tell_removed("remove", gone)
-    let more = [("name", gone.machine.name.clone())].to_vec()
-    if !gone.saved { more.push(("unsaved", "yes")) }
-    core.with_pairs("removed", more)
+    core.with_pairs(if gone.saved { "removed" } else { "removal_unsaved" }, [("name", gone.machine.name.clone())])
 }
 
 /// What a new machine needs to know. Also the answer if it asks once more.
 priv fn joined(h: Context, m: core.Machine) -> std.bytes.Bytes { core.with_pairs("joined", [("name", m.name.clone()), ("host", h.config.name.clone())]) }
 
-/// The owner should know about every machine that goes. It has gone, whether or not the phone can be told.
+/// Say whether the removal will survive a restart.
 priv fn tell_removed(what: str, gone: Gone) needs { Bell, std.sys.Clock, std.sys.Stdio } {
     let m = gone.machine
-    log("$what - done${by(m)}")
-    if !gone.saved { log("$what - machines.json can't be written, so after a restart it could ask again${by(m)}") }
-    Bell.tell(core.removed_notice(m.name))
+    if gone.saved {
+        log("$what - done${by(m)}")
+        Bell.tell(core.removed_notice(m.name))
+    } else {
+        log("$what - machines.json can't be written, so after a restart it could ask again${by(m)}")
+        Bell.tell(core.unsaved_notice(m.name))
+    }
 }

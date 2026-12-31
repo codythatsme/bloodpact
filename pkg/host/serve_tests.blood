@@ -38,7 +38,12 @@ priv fn ask(s: core.Settings, line: str) -> str needs { Real } fails { std.sys.I
 
 /// The status and the body of a page.
 priv fn web(url: str, origin: str, body: str) -> (u64, str) needs { Real } fails { std.sys.IoError } {
+    web_as(url, origin, body, "")?
+}
+
+priv fn web_as(url: str, origin: str, body: str, cookie: str) -> (u64, str) needs { Real } fails { std.sys.IoError } {
     let r = native.curl.Request { method: if body.is_empty() { "GET" } else { "POST" }, url: url.clone(), body: std.bytes.of_str(body) }
+    if !cookie.is_empty() { r.headers.push(native.curl.Header { name: "Cookie", value: std.bytes.of_str(cookie) }) }
     if !origin.is_empty() { r.headers.push(native.curl.Header { name: "Origin", value: std.bytes.of_str(origin) }) }
     let got = native.curl.fetch(r) catch { native.curl.Failed { detail, .. } => fail std.sys.io(.Invalid, "$url $detail") }
     for (name, value) in [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("x-content-type-options", "nosniff"), ("x-frame-options", "DENY")] {
@@ -62,7 +67,7 @@ priv fn doorbell(listener: std.os.Fd) -> str needs { std.sys.Net } fails { std.s
 }
 
 /// Everything an agent and a phone can do here without a real passkey.
-priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std.sys.Fs, std.tasks.Tasks, sodium.Raw } fails { std.sys.IoError } {
     assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"unpaired\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\"}\n" && ask(s, "{\"action\":\"list\"}")? == "{\"status\":\"unpaired\"}\n"
     for (line, want) in [("", "error"), ("x", "error"), ("{}", "invalid"), ("{\"action\":\"status\"}\n", "invalid"), ("{\"action\":\"pair\",\"credential\":\"x\"}", "invalid")] { assert ask(s, line)? == "{\"status\":\"$want\"}\n" }
     // One fresh connection for every request, all on the same listener.
@@ -82,8 +87,8 @@ priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std
     let some_id = std.text.repeat("A", 32)
     assert web("$home/a/$some_id", "", "")? == (200, HTML) && web("$home/app.js", "", "")? == (200, SCRIPT) && web("$home/app.css", "", "")? == (200, STYLE)
     assert web("$home/a/x", "", "")?.0 == 404 && web(home.replace("localhost", "127.0.0.1"), "", "")? == (421, "{\"error\":\"host\"}")
-    assert web("$home/api/request/$some_id", "", "")? == (404, "{\"error\":\"gone\"}") && web("$home/", "", "")? == (200, HTML) && web("$home/enroll", "", "")? == (200, HTML)
-    assert web("$home/api/waiting", "", "")? == (403, "{\"error\":\"not_yet\"}")
+    assert web("$home/api/request/$some_id", "", "")?.0 == 403 && web("$home/", "", "")? == (200, HTML) && web("$home/enroll", "", "")? == (200, HTML)
+    assert web("$home/api/waiting", "", "")? == (403, "{\"error\":\"locked\"}")
 
     // Damaged passkeys are never "no phone yet".
     let passkeys = "${s.state}/passkeys.json"
@@ -92,9 +97,12 @@ priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std
     std.sys.Fs.write(passkeys, std.sys.Fs.read("pkg/core/vectors/files/passkeys.json")?)?
     assert ask(s, STATUS)? == ready_reply()
 
+    let key = read_key(s) catch { _ => fail std.sys.io(.Invalid, "test wrapping key") }
+    defer sodium.Secret.close(move key)
+    let cookie = "$PASS=${core.list_pass(key, "id-_0")}"
     scope {
         let waiting = fork { ask(s, "{\"action\":\"test\"}")? }
-        let done = try decline(s, home, bell)
+        let done = try decline(s, home, bell, cookie)
         let got = waiting.join()
         done?
         assert got? == "{\"status\":\"denied\"}\n"
@@ -103,16 +111,18 @@ priv fn exercise(s: core.Settings, home: str, bell: std.os.Fd) needs { Real, std
 
 /// Says no on the phone to the request that is waiting. Until then lookups are answered, and another request that needs
 /// the phone isn't.
-priv fn decline(s: core.Settings, home: str, bell: std.os.Fd) needs { Real } fails { std.sys.IoError } {
+priv fn decline(s: core.Settings, home: str, bell: std.os.Fd, cookie: str) needs { Real } fails { std.sys.IoError } {
     let link = doorbell(bell)?
     assert link.starts_with("$home/a/")
     let id = link[home.len() + 3..].clone()
-    assert web("$home/api/request/$id", "", "")?.0 == 200
+    assert web("$home/api/request/$id", "", "")?.0 == 403
+    assert web_as("$home/api/request/$id", "", "", cookie)?.0 == 200
     assert ask(s, "{\"action\":\"status\"}")? == "{\"status\":\"ready\",\"version\":\"${core.VERSION}\",\"revision\":\"${core.REVISION}\",\"pending\":\"yes\"}\n" && ask(s, "{\"action\":\"test\"}")? == "{\"status\":\"busy\"}\n"
     let no = "{\"decision\":\"deny\"}"
     let cases: Vec<(str, str, u64)> = [("", no.clone(), 400), ("https://evil.example", no.clone(), 400), (home.clone(), "x", 400), (home.clone(), "{\"decision\":\"allow\"}", 403)]
-    for (origin, body, want) in cases { assert web("$home/api/decide/$id", origin, body)?.0 == want }
-    assert web("$home/api/decide/$id", home, no)? == (200, "{\"status\":\"denied\"}") && web("$home/api/decide/$id", home, no)?.0 == 404
+    for (origin, body, want) in cases { assert web_as("$home/api/decide/$id", origin, body, cookie)?.0 == want }
+    assert web("$home/api/decide/$id", home, no)?.0 == 403
+    assert web_as("$home/api/decide/$id", home, no, cookie)? == (200, "{\"status\":\"denied\"}") && web_as("$home/api/decide/$id", home, no, cookie)?.0 == 404
 }
 
 @derive(Copy)

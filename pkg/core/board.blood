@@ -78,6 +78,7 @@ priv struct Invite { name: str, secret: str, key: str, ends: u64 }
 
 /// A question that was let through, for as long as it could come again.
 priv struct Seen { id: Vec<u8>, until: u64 }
+priv struct Unlock { challenge: str, until: u64 }
 /// How many milliseconds a question's time may be off.
 priv const LATE: u64 = 120_000
 
@@ -95,6 +96,7 @@ pub struct Board {
     priv places: Vec<Place>
     priv invite: Option<Invite>
     priv setup: Option<Setup>
+    priv unlocks: Vec<Unlock> = []
     priv news: Vec<News>
     /// The latest comes first.
     priv answered: Vec<Answered>
@@ -376,6 +378,24 @@ pub fn Board.were_ended(b: Board, key: str, since: u64) -> bool {
 /// Ends the windows of the machine that says so. The host's own agents end everyone's.
 pub fn Board.revoke(mut b: Board, key: str, now: u64) {
     for p in mut b.places { if key == HOST_KEY || p.key == key { p.windows.clear(now) } }
+}
+
+// ---- restoring a browser's access to the requests
+
+/// One short-lived challenge per tap. Bound the space used by browsers we don't know yet.
+pub fn Board.start_unlock(mut b: Board, now: u64) -> str needs { sodium.Raw } {
+    b.unlocks.retain { u => u.until > now }
+    if b.unlocks.len() >= 64 { b.unlocks = b.unlocks.slice(1, b.unlocks.len()) }
+    // An approval always signs a 32-byte digest. An unlock can never be an approval.
+    let challenge = url64(sodium.random(33))
+    b.unlocks.push(Unlock { challenge: challenge.clone(), until: now + 180 * SECOND })
+    challenge
+}
+
+pub fn Board.finish_unlock(mut b: Board, signed: str, now: u64) -> bool {
+    let found = b.unlocks.any { u => u.until > now && u.challenge == signed }
+    if found { b.unlocks.retain { u => u.challenge != signed } }
+    found
 }
 
 // ---- setting up a phone

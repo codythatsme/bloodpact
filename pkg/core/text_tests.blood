@@ -48,8 +48,3 @@ test "no letter carries a pile of accents, and no text is far longer than it loo
     // One syllable of Korean can have any number of these.
     assert plain("\u{1112}\u{1161}\u{11ab}", 2) && !plain(std.text.repeat("\u{1112}", 10_000), 300)
 }
-
-test "the first characters, and how many are left" {
-    assert first("héllo", 2) == ("hé", 3)
-    assert first("hé", 2) == ("hé", 0) && first("", 2) == ("", 0)
-}

@@ -36,7 +36,7 @@ priv enum Command {
     Revoke
     @cli.Command(help: "save a new login; password on standard input")
     Create(CreateArgs)
-    @cli.Command(help: "put a secret into a command or the clipboard\n\nGive one field to a command's standard input, several to its environment, or one to the clipboard. The value is never printed.")
+    @cli.Command(help: "put a secret into a command or the clipboard\n\nGive one field to a command's standard input, several to its environment, or one to the clipboard. Bloodpact tries to hide secrets in command output. Only use commands you trust.")
     Give(GiveArgs)
     @cli.Command(help: "send a request with a login filled in by the host\n\nWrite {{username}}, {{password}}, {{credential}}, {{otp}} or {{basic}} in a header or the body. The host fills them in and sends the request only to a website saved on that login.")
     Use(UseArgs)
@@ -142,7 +142,7 @@ priv struct UseArgs {
     priv header: Vec<str>
     @cli.Command(last_wins: true, short: "d", help: "request body, or @file")
     priv data: Option<str>
-    @cli.Command(last_wins: true, short: "o", help: "write the reply to a file")
+    @cli.Command(last_wins: true, short: "o", help: "save the reply privately (replaces regular files with mode 0600, refuses symlinks)")
     priv output: Option<str>
     @cli.Command(short: "i", help: "print the status and headers to standard error")
     priv include: bool

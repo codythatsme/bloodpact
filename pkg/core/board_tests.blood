@@ -16,6 +16,19 @@ priv const NOON: u64 = 1_766_700_000_000
 priv fn request(from: Machine, item: str, now: u64, lifetime: u64) -> Challenge needs { sodium.Raw } { Challenge.new(give_action(), from, item, now, 0, lifetime) }
 priv fn joining(from: Machine, now: u64) -> Challenge needs { sodium.Raw } { Challenge.new(Action { kind: .Join }, from, "", now, 0, 180 * SECOND) }
 
+test "browser unlocks are independent, single use, bounded and expire" {
+    provide { sodium.Raw } {
+        let b = board(0, 0)?
+        let a = b.start_unlock(0)
+        let c = b.start_unlock(SECOND)
+        assert a != c && !b.finish_unlock("unknown", SECOND)
+        assert b.finish_unlock(c, SECOND) && !b.finish_unlock(c, SECOND)
+        assert !b.finish_unlock(a, 180 * SECOND)
+        for _ in 0..100 { let _ = b.start_unlock(181 * SECOND) }
+        assert b.unlocks.len() == 64
+    }
+}
+
 test "the host can see a pending approval without marking it as watched" {
     provide { sodium.Raw } {
         let b = board(0, 0)?
