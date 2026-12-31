@@ -44,7 +44,7 @@ priv fn place(h: Here, give: GiveArgs) -> Place needs { std.sys.Env, std.sys.Fs,
     if names.is_empty() { .Stdin { command } } else { .Env { command, names } }
 }
 
-/// Blood 0.0.22 hands our environment on as text, so a variable that isn't text reaches the command changed.
+/// We pass the child environment as text, so a variable that isn't text reaches the command changed.
 priv fn warn_of_changed_variables() needs { std.sys.Env, std.sys.Stdio } {
     for v in std.sys.Env.vars_bytes() {
         if (try v.key.to_str()) is .Ok(_) && (try v.value.to_str()) is .Ok(_) { continue }

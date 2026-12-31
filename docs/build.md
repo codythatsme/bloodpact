@@ -9,7 +9,7 @@ Use a trusted Git checkout on a [supported platform](install.md). Install Git, B
 - On macOS install Apple's command line tools. Use an Apple silicon shell.
 - On Linux use Clang 16 or newer, a C build environment, TLS-enabled libcurl 7.80.0+ for the certificate pin tests, CA certificates, `xz` and standard GNU utilities. On Ubuntu 24.04 start with `sudo apt install build-essential clang curl git openssl python3 ca-certificates libcurl4t64 xz-utils` and install Node 24 separately.
 
-From the repository root, install the pinned compiler in a fresh directory. Skip this step if [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) is already on your path. The same [script](../tools/toolchain.sh) verifies the archive hash in CI.
+From the repository root, install the pinned compiler in a fresh directory. Skip this step if [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) is already on your path. The same [script](../tools/toolchain.sh) verifies the archive hash in CI.
 
 ```sh
 mkdir -p .blood

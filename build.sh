@@ -16,7 +16,7 @@ else
     exit 2
 fi
 mkdir -p build/untested build/logs
-export BLOOD_TOOLCHAIN=0.0.22
+export BLOOD_TOOLCHAIN=0.0.28
 export BLOOD=${BLOOD:-$(command -v blood || echo "$HOME/.blood/bin/blood")}
 [[ $("$BLOOD" --version) == "blood $BLOOD_TOOLCHAIN "* ]] || { echo "Blood $BLOOD_TOOLCHAIN is required." >&2; exit 1; }
 # Compiler defaults for Linux can require AVX2 or ARMv8.2. Build for the baseline CPU.

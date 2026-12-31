@@ -57,8 +57,7 @@ priv fn serve_caller(h: Host, fd: std.os.Fd) needs { Work, std.sys.Net, native.P
 priv fn serve_local(h: Host, listener: std.os.Fd) needs { Work, std.sys.Net, native.Peers, std.tasks.Tasks } {
     std.tasks.parallel_for(WORKERS) { _ =>
         while !std.tasks.scope_cancelled() {
-            // `accept` can't be cancelled in Blood 0.0.22, so wait first. All the tasks wake for one caller, and all
-            // but one find nobody to accept.
+            // Wait for readiness so cancellation can stop the workers. Only one worker accepts each caller.
             let next = try {
                 if !is_ready(listener.borrow(), .Readable, 3600 * core.SECOND)? { continue }
                 std.sys.Net.accept_nonblocking(listener)?

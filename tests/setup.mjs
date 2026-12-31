@@ -19,7 +19,7 @@ const NAME = 'home.example.org', OWN = 'approve.example.org', PROMPT = 'Paste th
 
 // ---- the program, and an authority that only this test trusts. On Linux, whoever starts this says where one is that the whole computer trusts
 const trial = process.env.TRIAL ? path.resolve(process.env.TRIAL) : base + '/trial';
-if (!process.env.TRIAL) execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', trial], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.22'}, stdio: ['ignore', 'ignore', 'inherit']});
+if (!process.env.TRIAL) execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', trial], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.28'}, stdio: ['ignore', 'ignore', 'inherit']});
 const ca = process.env.TEST_CA || base, library = base + '/testroot.dylib';
 if (mac) execFileSync('/usr/bin/clang', ['-dynamiclib', 'tests/testroot.c', '-o', library, '-framework', 'Security', '-framework', 'CoreFoundation', '-lcurl']);
 

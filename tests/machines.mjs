@@ -25,7 +25,7 @@ if (linux && !(process.env.BOX && process.env.TRIAL_LINUX)) { console.error('LIN
 // ---- the program under test, and a library that lets a host's clocks jump
 const mac = process.platform === 'darwin', preload = mac ? 'DYLD_INSERT_LIBRARIES=' : 'LD_PRELOAD=';
 const {TRIAL: trial, CLOCK: clock} = worker ? process.env : {
-  TRIAL: path.resolve(process.env.TRIAL || (execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', base + '/trial'], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.22'}, stdio: ['ignore', 'ignore', 'inherit']}), base + '/trial')),
+  TRIAL: path.resolve(process.env.TRIAL || (execFileSync(os.homedir() + '/.blood/bin/blood', ['build', 'trial.main', '-o', base + '/trial'], {env: {...process.env, BLOOD_TOOLCHAIN: '0.0.28'}, stdio: ['ignore', 'ignore', 'inherit']}), base + '/trial')),
   CLOCK: (execFileSync(process.env.CC || 'clang', [...(mac ? ['-dynamiclib'] : ['-fPIC', '-shared']), 'tests/clock.c', '-o', base + '/clock', ...(mac ? [] : ['-ldl'])]), base + '/clock')};
 
 // ---- one test's hosts and computers
