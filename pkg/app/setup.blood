@@ -173,16 +173,16 @@ priv fn take_changes(mut all: Map<str, std.json.Value>, mut wanted: Map<str, std
     let lines: Vec<str> = []
     for key in wanted.keys_view().to_vec() {
         if !(key is "origin" | "name" | "port" | "pins" | "notify") { fail Refused { message: "$path has ${quoted(key)} in it, which isn't a setting. There are origin, name, port, pins and notify. Nothing was changed." } }
-        let before = all.shift_remove(key)
-        defer wipe_change(move before)
         let change = wanted.shift_remove(key) ?? .Null
-        match move change {
-            .Null if key == "pins" => all.insert("pins", std.json.object().finish()),
-            .Null if key == "port" => all.insert("port", std.json.Value.from_u64(port)),
-            .Null => ()
-            .Str { value } if key == "origin" => all.insert("origin", .Str { value: clean_origin(value)? }),
-            value => all.insert(key.clone(), move value),
+        // The installer compares the encoded files byte for byte. Keep each key in place.
+        let before = match move change {
+            .Null if key == "pins" => all.replace("pins", std.json.object().finish()),
+            .Null if key == "port" => all.replace("port", std.json.Value.from_u64(port)),
+            .Null => all.shift_remove(key)
+            .Str { value } if key == "origin" => all.replace("origin", .Str { value: clean_origin(value)? }),
+            value => all.replace(key.clone(), move value),
         }
+        defer wipe_change(move before)
         let current = all.get_view(key)
         if before is .Some(old) && current is .Some(new) && old == new { continue }
         if before.is_none() && current.is_none() { continue }
