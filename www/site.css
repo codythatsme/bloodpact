@@ -144,10 +144,6 @@ h1 {
 .try [data-icon] { border: 1.8px solid; width: 1.46em; height: 1.46em; padding: .22em; border-radius: 50% }
 .art { position: absolute; width: min(58.5%, 1070px); bottom: 0; right: -1px; mix-blend-mode: multiply; pointer-events: none }
 .art video { width: 100%; height: auto; display: block }
-.sparks { position: absolute; inset: 0; color: var(--ink); transform-origin: 66% 62% }
-.playing .sparks { display: none }
-.finished .sparks { animation: flash .33s ease-out }
-@keyframes flash { from { transform: scale(.18) } 60% { transform: scale(1.12) } }
 .replay {
   position: absolute; right: 4%; bottom: 6%; width: 44px; height: 44px;
   border: 1.5px solid currentColor; border-radius: 50%; display: grid; place-items: center;
@@ -155,8 +151,6 @@ h1 {
 .replay:hover [data-icon] { transform: rotate(-35deg) }
 .story { background: #fffcf3 url(/paper.svg); border-top: 2px solid; padding: clamp(48px, 4.5vw, 88px) 0 clamp(65px, 6vw, 110px) }
 h2 { letter-spacing: -.021em; font-weight: 810; text-align: center }
-h2 span { position: relative }
-h2 span svg { position: absolute; top: 92%; left: 0; width: 100%; color: var(--accent) }
 .sequence { display: grid; grid-template-columns: repeat(4,1fr); list-style: none; padding: 0; gap: 3%; margin-top: 52px; counter-reset: step }
 .sequence li { position: relative; text-align: center; counter-increment: step }
 .sequence li:not(:last-child)::after {

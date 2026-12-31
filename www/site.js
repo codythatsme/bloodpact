@@ -129,24 +129,23 @@ const video = document.querySelector('video')
 if (video) {
   const control = document.querySelector('.replay')
   control.hidden = false
-  function playbackState(state, label, icon) {
-    video.parentElement.className = 'art ' + state
+  function playbackState(label, icon) {
     control.title = label
     control.setAttribute('aria-label', label)
     control.firstElementChild.dataset.icon = icon
     drawIcons(control)
   }
-  video.addEventListener('play', () => playbackState('playing', 'Pause handoff', 'pause'))
+  video.addEventListener('play', () => playbackState('Pause handoff', 'pause'))
   video.addEventListener('pause', () => {
-    if (!video.ended) playbackState('playing', 'Resume handoff', 'play')
+    if (!video.ended) playbackState('Resume handoff', 'play')
   })
-  video.addEventListener('ended', () => playbackState('finished', 'Replay handoff', 'replay'))
+  video.addEventListener('ended', () => playbackState('Replay handoff', 'replay'))
   function play() {
-    video.play().catch(() => playbackState('', 'Play handoff', 'play'))
+    video.play().catch(() => playbackState('Play handoff', 'play'))
   }
   control.addEventListener('click', () => video.paused ? play() : video.pause())
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    playbackState('', 'Play handoff', 'play')
+    playbackState('Play handoff', 'play')
   } else {
     play()
   }
