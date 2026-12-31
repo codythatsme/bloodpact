@@ -1,0 +1,150 @@
+
+  <header id="home" class="wrap">
+    <a class="brand" href="#home"><img src="/key.svg" alt="" width="38" height="38">Bloodpact</a>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#install">Install</a>
+      <a class="docs" href="https://github.com/codythatsme/bloodpact/tree/main/docs">Docs <i data-icon="external"></i></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="wrap">
+        <div class="copy">
+          <h1>Bloodpact</h1>
+          <p>Your coding agent asks for a 1Password login. You approve with Face ID or Touch ID on your iPhone.</p>
+          <div class="actions">
+            <a class="cta" href="#install">Get started <i data-icon="arrow"></i></a>
+            <button class="try" hidden data-try><i data-icon="play"></i>Try the demo</button>
+          </div>
+        </div>
+      </div>
+      <div class="art">
+        <video muted playsinline preload="none" width="1088" height="800" poster="assets/handoff.webp" aria-label="A red key swings from a human pinky. A robot arm rises and grasps the key.">
+          <source src="assets/handoff.mp4" type="video/mp4">
+          <source src="assets/handoff.webm" type="video/webm">
+        </video>
+        <svg class="sparks" viewBox="0 0 1496 1100" fill="currentColor" aria-hidden="true">
+          <path d="M976 637 Q1014 588 1057 565 Q1079 554 1076 572 Q1076 582 976 637M990 671 Q1090 640 1133 648 Q1145 655 1130 667 Q1097 663 990 671M988 708 Q1056 715 1091 735 Q1097 759 1075 750Z"/>
+        </svg>
+      </div>
+      <button class="replay" hidden aria-label="Replay handoff" title="Replay handoff"><i data-icon="replay"></i></button>
+    </section>
+    <section class="story" id="how">
+      <div class="wrap">
+        <h2>How it <span>works<svg viewBox="0 0 170 13" aria-hidden="true"><path fill="currentColor" d="M3 9Q33 1 101 1Q143 1 168 7Q173 10 164 10Q88 4 6 13Q-2 14 3 9"/></svg></span></h2>
+        <ol class="sequence">
+          <li>
+            <div class="drawing">
+              <div class="console sketch">
+                <div><b></b><b></b><b></b><small>Agent session</small></div>
+                <code><strong>$</strong> bloodpact give<br>&nbsp; --title Staging …<br><em>Waiting for approval…</em></code>
+              </div>
+            </div>
+            <h3>The agent asks</h3>
+            <p>Claude Code or Codex requests a password from your dedicated 1Password vault.</p>
+          </li>
+          <li>
+            <div class="drawing">
+              <div class="mobile sketch"><div>9:41</div></div>
+              <div class="alert sketch"><img src="/key.svg" alt="" width="34" height="34"><div><b>Release Staging to Mac</b><small>An agent on Mac wants to use this.</small></div></div>
+            </div>
+            <h3>You get a notification</h3>
+            <p>Open the request from a webhook alert, or check the approval page on your iPhone.</p>
+          </li>
+          <li>
+            <div class="drawing">
+              <div class="slip sketch"><i data-icon="face"></i><span><i data-icon="check"></i> Approved</span></div>
+            </div>
+            <h3>You decide</h3>
+            <p>Review the login, computer and reason. Approve with Face ID or Touch ID, or tap Deny.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+    <dialog aria-labelledby="demo-title">
+      <button class="close" aria-label="Close demo" autofocus><i data-icon="close"></i></button>
+      <div class="demo">
+        <div class="walkthrough">
+          <small class="eyebrow">Interactive demo</small>
+          <h2 id="demo-title">Try a request</h2>
+          <div class="steps">
+            <button data-step="request"><span>1</span><strong>Agent request</strong><small>Codex needs the Staging password to sign in to a test registry.</small></button>
+            <button data-step="notification"><span>2</span><strong>Notification</strong><small>Tap the alert on the lock screen to open the request in Safari.</small></button>
+            <button data-step="approval"><span>3</span><strong>Approval</strong><small>Check the login and destination. Approve once with Face ID or deny the request.</small></button>
+          </div>
+        </div>
+        <div class="stage">
+          <div id="request">
+            <div class="terminal">
+              <div class="titlebar"><i></i><i></i><i></i>Codex · Mac</div>
+              <div class="session">
+                <p>› Check the registry login.</p>
+                <pre>$ bloodpact give --title Staging \
+  --for "Check registry login" \
+  -- docker login registry.test \
+  -u demo --password-stdin</pre>
+                <p>Ready to request the password</p>
+              </div>
+            </div>
+            <button class="cta" data-step="notification">Send request <i data-icon="arrow"></i></button>
+          </div>
+          <div class="iphone" hidden>
+            <div class="display">
+              <div class="status" aria-hidden="true">
+                <span class="clock">9:41</span>
+                <span class="island"></span>
+                <svg viewBox="0 0 66 14">
+                  <path stroke="currentColor" stroke-width="3.3" d="M2 12V9m5 3V7m5 5V4m5 8V1"/>
+                  <path fill="none" stroke="currentColor" stroke-width="2.4" d="M23 5q7-7 15 0M25.5 8q5-5 10 0m-7.6 2.8q2.6-2.4 5.2 0"/>
+                  <rect x="42" y="2" width="21" height="10" rx="3" fill="none" stroke="currentColor" opacity=".55"/>
+                  <path stroke="currentColor" stroke-width="3" d="M64.8 5.5v3"/>
+                  <rect x="43.6" y="3.6" width="17" height="6.8" rx="1.5" fill="currentColor"/>
+                </svg>
+              </div>
+              <div id="notification">
+                <div class="lock-time"><span>Tuesday, September 9</span>9:41</div>
+                <button class="notification" data-step="approval">
+                  <span class="app"><i data-icon="bell"></i></span>
+                  <span><b>Release Staging to Mac</b>An agent on Mac wants to use this.</span>
+                  <small>now</small>
+                </button>
+                <div class="shortcuts" aria-hidden="true"><i data-icon="torch"></i><i data-icon="camera"></i></div>
+              </div>
+              <div class="safari" hidden>
+                <div id="approval">
+                  <small>approve.example</small>
+                  <h3>Staging</h3>
+                  <dl>
+                    <div><dt>Type</dt><dd>Release</dd></div>
+                    <div><dt>Goes to</dt><dd>Mac</dd></div>
+                    <div><dt>Sends</dt><dd>password</dd></div>
+                    <div><dt>Agent’s reason</dt><dd>Check registry login</dd></div>
+                  </dl>
+                  <button class="approve" data-step="approved">Approve</button>
+                  <button data-step="denied">Deny</button>
+                </div>
+                <div id="result" hidden>
+                  <div role="status"></div>
+                  <button data-step="request"><i data-icon="replay"></i> Start over</button>
+                </div>
+                <div class="toolbar" aria-hidden="true">
+                  <div><i data-icon="page"></i>approve.example<i data-icon="reload"></i></div>
+                  <div><i data-icon="back"></i><i data-icon="forward"></i><i data-icon="share"></i><i data-icon="book"></i><i data-icon="tabs"></i></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+    <section class="wrap setup" id="install">
+      <h2>Install Bloodpact</h2>
+      <p>Linux with systemd or macOS 15+ on Apple silicon.</p>
+      {{availability}}
+      <a class="guide" href="https://github.com/codythatsme/bloodpact/blob/main/docs/install.md#host-prerequisites">Read the setup guide <i data-icon="arrow"></i></a>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="https://github.com/codythatsme/bloodpact"><i data-icon="github"></i>GitHub</a>
+  </footer>
