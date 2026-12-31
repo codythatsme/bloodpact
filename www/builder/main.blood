@@ -4,8 +4,7 @@ priv const TITLE: str = "Bloodpact — 1Password approvals for coding agents"
 priv const DESCRIPTION: str = "Your coding agent asks for a 1Password login. You approve with Face ID or Touch ID on your iPhone."
 priv const PAPER: str = "#fff0d6"
 
-priv fn run() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let args = std.os.args()
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let site = web_build.Site.new(args[0])
     site.origin = args[1].clone()
     site.manifest_path = "target/build-manifest.json"
@@ -64,17 +63,22 @@ priv fn run() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("Usage: render OUTPUT ORIGIN INSTALLER")
+            return 2
+        }
         try {
-            run()?
-            0u8
+            run(args)?
+            0
         } catch {
             std.Malformed { at } => {
                 std.sys.Stdio.eprintln("Invalid UTF-8 at byte $at")
-                1u8
+                1
             }
             e => {
                 std.sys.Stdio.eprintln("Website build failed: ${e}")
-                1u8
+                1
             }
         }
     }
