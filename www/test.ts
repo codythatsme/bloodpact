@@ -25,7 +25,7 @@ const browser = await chromium.launch({
 const errors: string[] = []
 async function visit(width: number, scripting = true) {
   const page = await browser.newPage({
-    viewport: { width, height: 900 },
+    viewport: { width, height: width === 320 ? 568 : 900 },
     javaScriptEnabled: scripting,
     reducedMotion: 'reduce',
     hasTouch: width < 640,
@@ -65,7 +65,7 @@ async function accessible(page: Page) {
 
 async function fits(page: Page) {
   const outside = await page.evaluate(() => {
-    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.stage,.display,.steps')
+    const items = document.querySelectorAll('h1,h2,p,nav a,pre,.actions,.stage,.display,.steps,.comparison,.steps button')
     return [...items].filter(el => {
       const box = el.getBoundingClientRect()
       return box.width && (box.left < -1 || box.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 1)
@@ -92,15 +92,57 @@ async function demo(page: Page, width: number) {
     await dialog.screenshot({ path: output + '/approval-' + width + '.png' })
     await accessible(page)
   }
-  await dialog.getByText('Approve', { exact: true }).click()
+  await dialog.getByRole('button', { name: 'Approve', exact: true }).click()
   await dialog.getByText('Approved', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: 'Add a computer' }).click()
+  let previous = ''
+  for (const machine of ['Linux laptop', 'Build server']) {
+    const invite = dialog.locator('#machines')
+    assert.ok((await invite.innerText()).includes('bloodpact invite "' + machine + '"'))
+    assert.ok((await invite.innerText()).includes('bloodpact join https://approve.example'))
+    await fits(page)
+    assert.ok(await dialog.evaluate(d => d.scrollHeight <= d.clientHeight + 1))
+    if (!previous && (width === 1440 || width === 390)) {
+      await dialog.screenshot({ path: output + '/invite-' + width + '.png' })
+      await accessible(page)
+    }
+    await invite.getByText('Compare on iPhone').click()
+    await fits(page)
+    assert.ok(await dialog.evaluate(d => d.scrollHeight <= d.clientHeight + 1))
+    assert.equal(await dialog.locator('#join h3').innerText(), machine)
+    const check = await dialog.locator('.comparison code').innerText()
+    assert.match(check, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+    assert.notEqual(check, previous)
+    assert.equal(await dialog.locator('#join code').innerText(), check)
+    assert.equal(await dialog.locator('.comparison span').innerText(), machine)
+    if (!previous && (width === 1440 || width === 390)) {
+      await dialog.screenshot({ path: output + '/join-' + width + '.png' })
+      await accessible(page)
+    }
+    await dialog.locator('#join').getByText('Approve', { exact: true }).click()
+    await dialog.getByRole('heading', { name: machine + ' joined' }).waitFor()
+    assert.equal(await dialog.locator('.roster li:visible').count(), previous ? 3 : 2)
+    if (!previous) await dialog.getByText('Add a build server').click()
+    previous = check
+  }
   await dialog.getByText('Start over').click()
   await dialog.getByText('Send request').waitFor()
   await dialog.getByText('Approval', { exact: true }).click()
-  await dialog.getByText('Deny', { exact: true }).click()
+  await dialog.getByRole('button', { name: 'Deny', exact: true }).click()
   await dialog.getByText('Denied', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await dialog.isVisible(), false)
+  await page.locator('.sequence').getByText('Try it').click()
+  await dialog.getByText('Compare on iPhone').click()
+  await dialog.locator('#join').getByText('Deny').click()
+  await dialog.getByText('Join denied').waitFor()
+  await dialog.getByText('Invite again').click()
+  await dialog.getByText('Compare on iPhone').waitFor()
+  await dialog.locator('.steps').getByText('Request', { exact: true }).click()
+  await dialog.getByText('Send request').waitFor()
+  await dialog.locator('.steps').getByText('Computers', { exact: true }).click()
+  await dialog.getByText('Compare on iPhone').waitFor()
+  await dialog.getByRole('button', { name: 'Close demo' }).click()
 }
 
 try {
@@ -124,7 +166,8 @@ try {
   const page = await visit(390, false)
   await fits(page)
   assert.equal(await page.locator('.try').isVisible(), false)
-  assert.ok(await page.locator('.guide').isVisible())
+  assert.equal(await page.locator('[data-try]:visible').count(), 0)
+  assert.ok(await page.locator('.setup .guide').isVisible())
   await page.close()
 
   const motion = await visit(1200)

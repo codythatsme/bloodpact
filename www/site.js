@@ -51,45 +51,77 @@ copy?.addEventListener('click', async () => {
 
 // Each state stays local. No requests, biometrics or credentials leave this demo.
 const dialog = document.querySelector('dialog')
-const tryDemo = document.querySelector('[data-try]')
 const phone = dialog.querySelector('.iphone')
 const result = dialog.querySelector('#result')
 const steps = dialog.querySelectorAll('.steps button')
+const roster = result.querySelector('.roster')
+const computers = roster.querySelectorAll('[data-characters]')
+let computer = 0
 
 function showStep(step, moveFocus = false) {
-  const complete = step === 'approved' || step === 'denied'
+  const machine = computers[computer]
+  const name = machine.querySelector('b').textContent
+  const outcomes = {
+    approved: ['face', 'Approved', 'Face ID confirmed. Bloodpact sent the password to Docker on your Mac.', 'Add a computer', 0],
+    denied: ['close', 'Denied', 'The agent stopped. No password was sent.', 'Add a computer', 0],
+    joined: ['check', name + ' joined', 'Each computer needs its own approval to use a login.', 'Add a build server', computer + 1],
+    refused: ['close', 'Join denied', name + ' didn’t join. You’ll need a new invitation to try again.', 'Invite again', computer],
+  }
+  const outcome = outcomes[step]
+  const enrolling = ['machines', 'join', 'joined', 'refused'].includes(step)
+  const active = enrolling ? 'machines' : outcome ? 'approval' : step
+  dialog.querySelector('#demo-title').textContent = enrolling ? 'Add a computer' : 'Try a request'
   for (const button of steps) {
-    button.setAttribute('aria-pressed', button.dataset.step === (complete ? 'approval' : step))
+    button.setAttribute('aria-pressed', button.dataset.step === active)
+  }
+  if (step === 'machines') {
+    for (const label of dialog.querySelectorAll('[data-machine]')) label.textContent = name
+    for (const code of dialog.querySelectorAll('[data-check]')) code.textContent = machine.dataset.characters
   }
   dialog.querySelector('#request').hidden = step !== 'request'
-  phone.hidden = step === 'request'
+  dialog.querySelector('#machines').hidden = step !== 'machines'
+  dialog.querySelector('.comparison').hidden = step !== 'join'
+  phone.hidden = step === 'request' || step === 'machines'
   phone.classList.toggle('locked', step === 'notification')
   phone.querySelector('#notification').hidden = step !== 'notification'
   phone.querySelector('.safari').hidden = step === 'notification'
   phone.querySelector('#approval').hidden = step !== 'approval'
-  result.hidden = !complete
-  if (complete) {
-    const approved = step === 'approved'
-    result.querySelector('[role=status]').innerHTML = approved
-      ? '<i data-icon="face"></i><h3>Approved</h3><p>Face ID confirmed. Bloodpact sent the password to Docker on your Mac.</p>'
-      : '<i data-icon="close"></i><h3>Denied</h3><p>The agent stopped. No password was sent.</p>'
+  phone.querySelector('#join').hidden = step !== 'join'
+  result.hidden = !outcome
+  if (outcome) {
+    const [icon, title, description, action, index] = outcome
+    result.querySelector('i').dataset.icon = icon
+    result.querySelector('h3').textContent = title
+    result.querySelector('p').textContent = description
+    roster.hidden = step !== 'joined'
+    computers.forEach((item, i) => { item.hidden = i > computer })
+    const next = result.querySelector('[data-step=machines]')
+    next.hidden = index >= computers.length
+    next.dataset.computer = index
+    next.textContent = action
     drawIcons(result)
   }
   if (moveFocus) {
-    const target = complete ? result : dialog.querySelector('#' + step)
-    target.querySelector('button').focus({ preventScroll: true })
+    const target = outcome ? result : dialog.querySelector('#' + step)
+    target.querySelector('button:not([hidden])').focus({ preventScroll: true })
   }
 }
 
 drawIcons(document)
-tryDemo.hidden = false
-tryDemo.addEventListener('click', () => {
-  showStep('request')
-  dialog.showModal()
-})
+for (const button of document.querySelectorAll('[data-try]')) {
+  button.hidden = false
+  button.addEventListener('click', () => {
+    computer = 0
+    showStep(button.dataset.try)
+    dialog.showModal()
+  })
+}
 dialog.addEventListener('click', event => {
   const target = event.target.closest('[data-step]')
-  if (target) showStep(target.dataset.step, !target.closest('.steps'))
+  if (target) {
+    if (target.dataset.step === 'machines') computer = Number(target.dataset.computer || 0)
+    showStep(target.dataset.step, !target.closest('.steps'))
+  }
   if (event.target === dialog || event.target.closest('.close')) dialog.close()
 })
 

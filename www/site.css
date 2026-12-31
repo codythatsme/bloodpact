@@ -157,19 +157,20 @@ h1 {
 h2 { letter-spacing: -.021em; font-weight: 810; text-align: center }
 h2 span { position: relative }
 h2 span svg { position: absolute; top: 92%; left: 0; width: 100%; color: var(--accent) }
-.sequence { display: grid; grid-template-columns: repeat(3,1fr); list-style: none; padding: 0; gap: 5%; margin-top: 52px; counter-reset: step }
+.sequence { display: grid; grid-template-columns: repeat(4,1fr); list-style: none; padding: 0; gap: 3%; margin-top: 52px; counter-reset: step }
 .sequence li { position: relative; text-align: center; counter-increment: step }
 .sequence li:not(:last-child)::after {
-  content: ""; position: absolute; top: 23%; left: 94%; width: 30%; height: 60px;
+  content: ""; position: absolute; top: 19%; left: 94%; width: 25%; height: 60px;
   background: center / contain no-repeat url(/dash.svg);
 }
 .sequence li:nth-child(2)::after { transform: scaleY(-1) }
-.sequence h3 { font-size: clamp(22px, 1.9vw, 32px); font-weight: 750 }
+.sequence h3 { font-size: clamp(22px, 1.65vw, 27px); font-weight: 750 }
 .sequence h3::before { content: counter(step) "."; color: var(--accent); margin-right: .26em }
-.sequence p { max-width: 19em; margin: 14px auto 0; font-size: clamp(16px, 1.22vw, 20px); line-height: 1.5; color: var(--subtle); text-wrap: pretty }
+.sequence p { max-width: 19em; margin: 14px auto 0; font-size: clamp(16px, 1.16vw, 19px); line-height: 1.5; color: var(--subtle); text-wrap: pretty }
+.sequence .guide { padding: 8px; gap: .3em }
 .drawing {
   position: relative; display: grid; place-items: center; margin-bottom: 28px;
-  font-size: min(1.06vw, 18px); height: 13em;
+  font-size: min(.94vw, 15.5px); height: 13em;
 }
 .sketch { border: .16em solid; border-radius: .8em; overflow: hidden; background: var(--paper); box-shadow: .22em .25em 0 var(--ink) }
 .console { width: 16.5em; transform: rotate(-4deg); text-align: left }
@@ -190,13 +191,16 @@ h2 span svg { position: absolute; top: 92%; left: 0; width: 100%; color: var(--a
 .slip { width: 12.2em; height: 10.7em; transform: rotate(4deg); display: grid; justify-items: center; align-content: center; gap: 1em; background: var(--surface) }
 .slip > i { width: 4.8em; height: 4.8em }
 .slip span { display: flex; padding: .32em 1.1em; align-items: center; font-weight: 600; gap: .5em; background: var(--accent); color: white; border-radius: .45em }
+.computers { width: 16em; filter: drop-shadow(.2em .24em 0 var(--ink)) }
+@media (max-width: 1120px) {
+  .sequence { grid-template-columns: repeat(2,1fr); gap: 42px 4% }
+  .sequence li:nth-child(2)::after { display: none }
+  .drawing { font-size: 14px }
+}
 @media (max-width: 990px) {
   .hero { min-height: 46vw; padding-block: 40px }
   .hero p { font-size: 2.1vw }
   .actions { gap: 20px; font-size: 16px }
-  .sequence { gap: 2% }
-  .sequence li:not(:last-child)::after { width: 20%; left: 93%; top: 10% }
-  .drawing { font-size: 1.27vw }
   header { font-size: 15px }
   .brand { font-size: 26px }
 }
@@ -209,9 +213,9 @@ h2 span svg { position: absolute; top: 92%; left: 0; width: 100%; color: var(--a
   .art { position: relative; width: min(94%, 540px); margin: 12px 0 0 auto }
   .replay { width: 40px; height: 40px; bottom: 24px }
   .brand { font-size: 24px }
-  .sequence { grid-template-columns: 1fr; gap: 42px; margin-top: 34px }
+  .sequence { grid-template-columns: 1fr; margin-top: 34px }
   .sequence li:not(:last-child)::after { display: none }
-  .drawing { font-size: 14px; margin-bottom: 20px }
+  .drawing { margin-bottom: 20px }
 }
 @media (max-width: 590px) {
   .cta { padding-inline: 1.1em }
@@ -234,12 +238,12 @@ dialog::backdrop { background: #150f09aa; backdrop-filter: blur(5px) }
 body:has(dialog[open]) { overflow: hidden }
 .demo { display: grid; grid-template-columns: 43% 57%; align-items: center }
 .close { position: absolute; top: 13px; right: 13px; padding: 10px; display: flex; z-index: 1 }
-.walkthrough { padding: 36px 9% }
+.walkthrough { padding: 30px 8% }
 .eyebrow { font: 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent) }
-.walkthrough h2 { font-size: clamp(34px, 3.7vw, 46px); margin: 8px 0 32px; text-align: left }
+.walkthrough h2 { font-size: clamp(32px, 3.55vw, 44px); margin: 8px 0 24px; text-align: left }
 .steps button {
   display: grid; grid-template-columns: auto 1fr; gap: 6px 14px;
-  width: 100%; text-align: left; padding: 20px 0; border-top: 1px solid #372b1b44;
+  width: 100%; text-align: left; padding: 15px 0; border-top: 1px solid #372b1b44;
 }
 .steps span {
   font: 14px var(--mono);
@@ -250,12 +254,23 @@ body:has(dialog[open]) { overflow: hidden }
 .steps [aria-pressed=true] { color: var(--accent) }
 .steps [aria-pressed=true] span { color: white; background: var(--accent); border-color: var(--accent) }
 .stage {
-  min-width: 0; align-self: stretch; display: grid; place-items: center;
+  min-width: 0; align-self: stretch; display: grid; place-items: center; align-content: center;
   padding: 35px 6%; min-height: calc(var(--device) * 2.04 + 70px);
   background: radial-gradient(#9b724229 1px, transparent 1.25px) 0 0 / 10px 10px, var(--surface);
   border-left: 1px solid #372b1b44;
 }
-#request { display: grid; justify-items: center; width: 100%; gap: 30px }
+#request, #machines { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: 100%; gap: 30px }
+#machines { gap: 14px }
+#machines > i { transform: rotate(90deg); color: var(--accent); font-size: 22px }
+#machines .cta { margin-top: 14px }
+#machines .session { padding: 16px 18px }
+#machines pre { margin: 0 0 8px; color: white }
+.comparison {
+  display: flex; align-items: center; gap: 1em; color: white; background: #19191b;
+  padding: 10px 16px; margin-bottom: 16px; border-radius: 10px; font-size: 15px;
+}
+.comparison code { font-size: 1.15em; color: #ffc790 }
+.comparison:not([hidden]) + .iphone { --device: clamp(210px, 38dvh, 266px) }
 .terminal {
   width: 100%; border-radius: 14px; background: #19191b; color: #f8f8f5;
   font: clamp(12px, 1.4vw, 15px)/1.75 var(--mono); box-shadow: 0 16px 30px #27160421;
@@ -263,7 +278,7 @@ body:has(dialog[open]) { overflow: hidden }
 .titlebar { display: flex; align-items: center; padding: 12px 18px; gap: 6px; border-bottom: 1px solid #ffffff26; font-size: 12px; color: #ddd }
 .titlebar i { width: 10px; height: 10px; border-radius: 50%; background: #ff625a }
 .titlebar i:nth-child(2) { background: #ffbe30 }
-.titlebar i:last-child { margin-right: 12px; background: #2aca43 }
+.titlebar i:last-of-type { margin-right: 12px; background: #2aca43 }
 .session { padding: 22px }
 .terminal pre { margin: 20px 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: #d5d4d3 }
 .terminal p:last-child { color: #ffc790 }
@@ -319,13 +334,16 @@ body:has(dialog[open]) { overflow: hidden }
 .shortcuts { display: flex; justify-content: space-between; padding: 15cqw 6cqw 0 }
 .shortcuts i { width: 12cqw; height: 12cqw; padding: 3cqw; border-radius: 50%; background: #11050d60 }
 .safari { flex: 1; display: flex; flex-direction: column; justify-content: space-between }
-#approval { padding: 3cqw 5cqw; flex: 1; display: flex; flex-direction: column }
-#approval small, #approval dt { color: #56625d; font-size: 3.8cqw }
-#approval h3 { margin: 2cqw 0 4cqw; font-size: 7.8cqw }
-#approval dl { background: white; border-radius: 4.4cqw; border: 1px solid #dfe4e0; margin-bottom: auto; padding: 0 4cqw }
-#approval dl > div { padding: 2.85cqw 0 }
-#approval dl > div + div { border-top: 1px solid #dfe4e0 }
-#approval dd { font-weight: 600; margin-top: .65cqw }
+.review { padding: 3cqw 5cqw; flex: 1; display: flex; flex-direction: column }
+.review small, .review dt { color: #56625d; font-size: 3.8cqw }
+.review h3 { margin: 2cqw 0 4cqw; font-size: 7.8cqw }
+.review dl { background: white; border-radius: 4.4cqw; border: 1px solid #dfe4e0; margin-bottom: auto; padding: 0 4cqw }
+.review dl > div { padding: 2.85cqw 0 }
+.review dl > div + div { border-top: 1px solid #dfe4e0 }
+.review dd { font-weight: 600; margin-top: .65cqw }
+#join code { font-size: 9cqw; letter-spacing: .05em; font-weight: bold }
+#join p { margin: 1.5cqw 0 3cqw; color: #53605c }
+#join dl > div { padding-block: 2cqw }
 .safari button {
   border: 1px solid #dfe4e0; border-radius: 3.6cqw; background: white; font-weight: 600;
   min-height: 13.5cqw; display: flex; justify-content: center; align-items: center; gap: 2cqw; margin-top: 2.3cqw;
@@ -338,6 +356,11 @@ body:has(dialog[open]) { overflow: hidden }
 #result p { color: #53605c; margin-bottom: 5cqw; line-height: 1.55 }
 #result [role=status] i { width: 20cqw; height: 20cqw; color: #0f6b55; animation: notify .3s ease-out }
 #result [role=status] [data-icon=close] { color: #a4262c }
+.roster { margin: 0 0 5cqw; padding: 0 4cqw; background: white; border-radius: 4cqw; border: 1px solid #dfe4e0 }
+.roster li { display: flex; justify-content: space-between; align-items: center; padding-block: 3cqw }
+.roster li + li { border-top: 1px solid #dfe4e0 }
+.roster li, .roster b { font-weight: 600 }
+.roster span { color: #0f6b55; font-size: 3.9cqw }
 .toolbar { padding: 2.5cqw 4.5cqw 6cqw; border-top: 1px solid #d5d6d9; background: #e8e9ec; font-size: 3.9cqw; color: #151618 }
 .toolbar div { display: flex; justify-content: space-between; align-items: center; padding: 0 3cqw; height: 12cqw }
 .toolbar div:first-child { border-radius: 3.7cqw; box-shadow: 0 .4cqw 2cqw #1e243119; background: white }
@@ -358,11 +381,20 @@ body:has(dialog[open]) { overflow: hidden }
   .steps [aria-pressed=true] { border-color: currentColor }
   .steps [aria-pressed=true] small { display: block }
   .stage { min-height: calc(var(--device) * 2.04 + 30px); padding: 15px 4%; border: none }
+  .comparison:not([hidden]) + .iphone { --device: min(70vw, clamp(208px, 31dvh, 266px)) }
+  .comparison { font-size: 14px; margin-bottom: 10px }
   .session { padding: 15px }
   .terminal { font-size: clamp(10.5px, 2.95vw, 14px) }
 }
 @media (max-width: 355px) {
   .steps { padding-bottom: 61px }
-  .steps strong { font-size: 13px }
+  .steps strong { font-size: 12px }
   nav { gap: 11px }
+}
+@media (max-width: 760px) and (max-height: 660px) {
+  .walkthrough h2 { font-size: 22px; margin-bottom: 4px }
+  .steps { padding-bottom: 6px }
+  .steps [aria-pressed=true] small { display: none }
+  .stage { min-height: calc(var(--device) * 2.04 + 12px); padding-block: 6px }
+  .comparison { margin-bottom: 6px; padding-block: 4px }
 }

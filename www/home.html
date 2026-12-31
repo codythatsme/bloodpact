@@ -15,7 +15,7 @@
           <p>Your coding agent asks for a 1Password login. You approve with Face ID or Touch ID on your iPhone.</p>
           <div class="actions">
             <a class="cta" href="#install">Get started <i data-icon="arrow"></i></a>
-            <button class="try" hidden data-try><i data-icon="play"></i>Try the demo</button>
+            <button class="try" hidden data-try="request"><i data-icon="play"></i>Try the demo</button>
           </div>
         </div>
       </div>
@@ -59,6 +59,30 @@
             <h3>You decide</h3>
             <p>Review the login, computer and reason. Approve with Face ID or Touch ID, or tap Deny.</p>
           </li>
+          <li>
+            <div class="drawing" aria-hidden="true">
+              <svg class="computers" viewBox="0 0 240 182" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="var(--paper)">
+                <g transform="rotate(-5 91 83)">
+                  <path d="M77 115h27l5 23 14 5v4H58v-4l14-5Z"/>
+                  <rect x="10" y="19" width="160" height="106" rx="9"/>
+                  <rect x="18" y="27" width="144" height="81" rx="3" fill="var(--surface)"/>
+                  <circle cx="90" cy="116" r="1"/>
+                  <image href="/key.svg" x="49" y="37" width="64" height="64"/>
+                </g>
+                <g transform="rotate(5 158 120)">
+                  <rect x="100" y="78" width="118" height="77" rx="8"/>
+                  <rect x="107" y="85" width="104" height="62" rx="3" fill="var(--surface)"/>
+                  <path d="M86 154h146l-6 9H92Z"/>
+                  <circle cx="159" cy="116" r="18" fill="var(--accent)" stroke="none"/>
+                  <path d="m150 116 6 6 12-13" stroke="white" stroke-width="4" fill="none"/>
+                </g>
+                <path d="m191 52 5-18m6 23 15-16m-7 24 19-5" stroke="var(--accent)" stroke-width="5"/>
+              </svg>
+            </div>
+            <h3>Add a computer</h3>
+            <p>Invite a laptop from your Mac. Match all eight characters on the laptop and your iPhone before approving.</p>
+            <button class="guide" data-try="machines" hidden>Try it <i data-icon="arrow"></i></button>
+          </li>
         </ol>
       </div>
     </section>
@@ -69,9 +93,10 @@
           <small class="eyebrow">Interactive demo</small>
           <h2 id="demo-title">Try a request</h2>
           <div class="steps">
-            <button data-step="request"><span>1</span><strong>Agent request</strong><small>Codex needs the Staging password to sign in to a test registry.</small></button>
+            <button data-step="request"><span>1</span><strong>Request</strong><small>Codex needs the Staging password to sign in to a test registry.</small></button>
             <button data-step="notification"><span>2</span><strong>Notification</strong><small>Tap the alert on the lock screen to open the request in Safari.</small></button>
             <button data-step="approval"><span>3</span><strong>Approval</strong><small>Check the login and destination. Approve once with Face ID or deny the request.</small></button>
+            <button data-step="machines"><span>4</span><strong>Computers</strong><small>Invite up to 16 computers, one at a time. Only the Mac hosting Bloodpact needs 1Password.</small></button>
           </div>
         </div>
         <div class="stage">
@@ -88,6 +113,27 @@
               </div>
             </div>
             <button class="cta" data-step="notification">Send request <i data-icon="arrow"></i></button>
+          </div>
+          <div id="machines" hidden>
+            <div class="terminal">
+              <div class="titlebar"><i></i><i></i><i></i>Mac · Host</div>
+              <div class="session">
+                <pre>$ bloodpact invite "<span data-machine></span>"</pre>
+                <p>Use the invite code within 10 minutes.</p>
+              </div>
+            </div>
+            <i data-icon="arrow"></i>
+            <div class="terminal">
+              <div class="titlebar"><i></i><i></i><i></i><span data-machine></span> · Client</div>
+              <div class="session">
+                <pre>$ bloodpact join https://approve.example</pre>
+                <p>Code from the host: ••••••••</p>
+              </div>
+            </div>
+            <button class="cta" data-step="join">Compare on iPhone <i data-icon="arrow"></i></button>
+          </div>
+          <div class="comparison" hidden>
+            <span data-machine></span><code data-check></code>
           </div>
           <div class="iphone" hidden>
             <div class="display">
@@ -112,7 +158,7 @@
                 <div class="shortcuts" aria-hidden="true"><i data-icon="torch"></i><i data-icon="camera"></i></div>
               </div>
               <div class="safari" hidden>
-                <div id="approval">
+                <div id="approval" class="review">
                   <small>approve.example</small>
                   <h3>Staging</h3>
                   <dl>
@@ -124,8 +170,31 @@
                   <button class="approve" data-step="approved">Approve</button>
                   <button data-step="denied">Deny</button>
                 </div>
+                <div id="join" class="review" hidden>
+                  <small>approve.example</small>
+                  <h3 data-machine></h3>
+                  <code data-check></code>
+                  <p>Approve only if all eight characters match the new computer’s screen.</p>
+                  <dl>
+                    <div><dt>Type</dt><dd>New computer</dd></div>
+                    <div><dt>Can see without asking</dt><dd>Login names and usernames</dd></div>
+                    <div><dt>Can ask for</dt><dd>Any login in this vault</dd></div>
+                  </dl>
+                  <button class="approve" data-step="joined">Approve</button>
+                  <button data-step="refused">Deny</button>
+                </div>
                 <div id="result" hidden>
-                  <div role="status"></div>
+                  <div role="status">
+                    <i data-icon="face"></i>
+                    <h3></h3>
+                    <p></p>
+                    <ul class="roster" hidden>
+                      <li>Mac <span>Host</span></li>
+                      <li data-characters="3GJ7-WXEG"><b>Linux laptop</b> <span>Joined</span></li>
+                      <li data-characters="P7FM-4KTR"><b>Build server</b> <span>Joined</span></li>
+                    </ul>
+                  </div>
+                  <button class="approve" data-step="machines">Add a computer</button>
                   <button data-step="request"><i data-icon="replay"></i> Start over</button>
                 </div>
                 <div class="toolbar" aria-hidden="true">

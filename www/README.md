@@ -1,6 +1,6 @@
 # bloodpact.tech
 
-[Blood Web](https://github.com/anomalyco/blood-web) builds the public website in a separate workspace. [The builder](builder/main.blood) wraps [the homepage](home.html) with metadata, fingerprints the styles, script and media, and emits a custom 404. The demo runs entirely in the page. It never connects to a vault, asks for a passkey or runs a command.
+[Blood Web](https://github.com/anomalyco/blood-web) builds the public website in a separate workspace. [The builder](builder/main.blood) wraps [the homepage](home.html) with metadata, fingerprints the styles, script and media, and emits a custom 404. The demo simulates a password request, then lets visitors invite a Linux laptop and a build server to the same Mac host. It runs entirely in the page. It never connects to a vault, asks for a passkey or runs a command.
 
 ## Work locally
 
