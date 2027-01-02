@@ -1,0 +1,12 @@
+{
+  "name": "bloodpact",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "infra:plan": "node infra/dev.ts plan",
+    "infra:secrets": "node infra/dev.ts secrets",
+    "infra:apply": "node infra/dev.ts apply",
+    "infra:test": "node infra/dev.ts test",
+    "infra:setup": "node infra/dev.ts setup"
+  }
+}

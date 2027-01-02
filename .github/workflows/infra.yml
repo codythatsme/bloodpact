@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'infra/**'
+      - 'package.json'
       - '.github/workflows/infra.yml'
   workflow_dispatch:
 
@@ -29,4 +30,4 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
-      - run: node infra/dev.ts test
+      - run: npm run infra:test

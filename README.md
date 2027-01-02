@@ -57,4 +57,4 @@ Add the printed line to your agent instructions. See [what an approval allows](S
 
 ## Development
 
-Run [`./build.sh --help`](build.sh) for the app or [`node www/dev.ts --help`](www/dev.ts) for the website (Node.js 22.18+). Maintainers manage GitHub and Cloudflare with [`node infra/dev.ts`](infra/README.md). Track future work in [GitHub Issues](https://github.com/codythatsme/bloodpact/issues).
+Run [`./build.sh --help`](build.sh) for the app or [`node www/dev.ts --help`](www/dev.ts) for the website (Node.js 22.18+). Run `npm run` at the repository root to list the [GitHub and Cloudflare commands](infra/README.md). Track future work in [GitHub Issues](https://github.com/codythatsme/bloodpact/issues).

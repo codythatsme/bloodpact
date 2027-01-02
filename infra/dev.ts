@@ -14,12 +14,11 @@ function fail(message: string): never {
   process.exit(1)
 }
 
-const usage = `Usage: node infra/dev.ts COMMAND
-  plan [STACK ...]   Compare GitHub and Cloudflare with infra/ and change nothing
-  apply STACK ...    Make the changes that plan showed, without asking again
-  secrets            List the deployment secrets and what is missing. Values stay on GitHub
-  test               Check types and run the offline tests
-  setup              Reinstall dependencies from the lockfile
+const usage = `npm run infra:plan [-- STACK ...]   Compare GitHub and Cloudflare with infra/ without changing them
+npm run infra:secrets               List deployment secrets and what is missing. Values stay on GitHub
+npm run infra:apply -- STACK ...    Make the changes that plan showed, without asking again
+npm run infra:test                  Check types and run the offline tests
+npm run infra:setup                 Reinstall dependencies from the lockfile
 
 Stacks are ${stacks.join(' and ')}. plan looks at both unless you name one.
 Add --new to provision a Worker that has never existed. Without it, the website needs its saved state.`
@@ -83,7 +82,7 @@ function listSecrets() {
   const compare = (place: string, live: ReturnType<typeof listed>, declared: Record<string, string>) => {
     for (const [secret, stack] of Object.entries(declared)) {
       const found = live.find(s => s.name === secret)
-      const how = 'node infra/dev.ts apply ' + stack
+      const how = 'npm run infra:apply -- ' + stack
       say(place, secret, found ? `set ${found.updated_at.slice(0, 10)} by ${how}` : 'MISSING. Run ' + how)
       if (!found) wrong = true
     }

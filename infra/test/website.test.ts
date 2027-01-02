@@ -96,7 +96,7 @@ describe('the website stack', { concurrency: 4 }, () => {
     answer('actions_secrets')
     assert.match(await run('secrets'), /CLOUDFLARE_API_TOKEN +set 2027-01-02/)
     answer('environments_www-production_secrets')
-    assert.match(await run('secrets', /./), /MISSING\. Run node infra\/dev\.ts apply website/)
+    assert.match(await run('secrets', /./), /MISSING\. Run npm run infra:apply -- website/)
     answer('environments_www-production_secrets', 'CLOUDFLARE_API_TOKEN')
     answer('actions_secrets', 'FORGOTTEN')
     assert.match(await run('secrets', /./), /\(repository\) +FORGOTTEN +UNKNOWN/)

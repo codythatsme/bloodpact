@@ -9,14 +9,16 @@ These [Alchemy](https://alchemy.run) stacks manage the Bloodpact repository on G
 
 [settings.ts](settings.ts) has the names, required checks and secrets. Everybody needs a pull request to change `main`, including admins. Force pushes and deletion are blocked. A solo maintainer can merge without a second reviewer. Only `Check website` and `Check commit attribution` are required, so wait for the other checks yourself before using auto-merge.
 
+Run `npm run` at the repository root to list the infrastructure commands. They install their dependencies in `infra/` when needed.
+
 ## Plan and apply
 
 Use Node.js 22.18 or newer. Sign in to GitHub CLI as an administrator of the repository. The website stack also needs Bloodpact and the [saved state](#state).
 
 ```sh
-node infra/dev.ts plan
-node infra/dev.ts apply github
-node infra/dev.ts plan github
+npm run infra:plan
+npm run infra:apply -- github
+npm run infra:plan -- github
 ```
 
 `plan` only reads. It compares GitHub's current rules and security settings with the policy, and the Worker with its saved state. Read it before you apply, because `apply` doesn't ask again. The last plan should say `no changes`.
@@ -29,7 +31,7 @@ Only require a check in [settings.ts](settings.ts) once its job runs on every pu
 
 ## Secrets
 
-`node infra/dev.ts secrets` compares the secrets on GitHub with [settings.ts](settings.ts). It shows names and dates. GitHub never returns values.
+`npm run infra:secrets` compares the secrets on GitHub with [settings.ts](settings.ts). It shows names and dates. GitHub never returns values.
 
 The website stack sets `CLOUDFLARE_API_TOKEN` in the `www-production` environment. It has the Individual Workers Editor permission for `bloodpact-www`, and only `main` can deploy there. If it may have leaked, revoke it in Cloudflare first.
 
@@ -53,4 +55,4 @@ Treat `infra/.alchemy/log` as private too.
 
 ## Test
 
-`node infra/dev.ts test` checks types and runs every command against simulated services. It needs no account. Run `node infra/dev.ts setup` after changing the lockfile.
+`npm run infra:test` checks types and runs every command against simulated services. It needs no account. Run `npm run infra:setup` after changing the lockfile.
