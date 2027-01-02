@@ -7,8 +7,8 @@ const assets = { notFoundHandling: '404-page' } as const
 
 export default Alchemy.Stack(
   'bloodpact',
-  // Each release adds one immutable version. The private infrastructure stack
-  // owns the parent Worker, domain, and credentials across releases.
+  // Each release adds one immutable version. infra/website.ts owns
+  // the parent Worker, domain, and credentials across releases.
   { providers: Cloudflare.providers(), state: Alchemy.inMemoryState() },
   Effect.gen(function* () {
     if ((yield* Alchemy.AlchemyContext).dev) {

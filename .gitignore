@@ -10,3 +10,7 @@ __pycache__/
 /www/.wrangler/
 /www/.env
 /www/.env.*
+/infra/node_modules/
+/infra/.alchemy/
+/infra/.env
+/infra/.env.*
